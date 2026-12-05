@@ -2416,6 +2416,104 @@ class Database:
                 (int(now_ts), int(alert_id)),
             )
 
+    def set_mesh_enabled(self, enabled: bool) -> None:
+        """Enable or disable transactional mesh-outbox creation."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE mesh_settings SET enabled = ? WHERE id = 1",
+                (int(enabled),),
+            )
+
+    def get_mesh_install_id(self) -> bytes:
+        """Return this installation's persistent eight-byte mesh identifier."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT install_id FROM mesh_settings WHERE id = 1"
+            ).fetchone()
+        if row is None:
+            raise RuntimeError("mesh settings row is missing")
+        return bytes(row["install_id"])
+
+    def next_mesh_outbox_row(self, *, now_ts: int, ack_timeout_s: int) -> dict | None:
+        """Return the oldest queued row, or a sent row whose ACK timed out."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT id, alert_id, created_ts, state, attempts, last_attempt_ts
+                FROM mesh_outbox
+                WHERE state = 'queued'
+                   OR (state = 'sent' AND last_attempt_ts < ?)
+                ORDER BY id ASC
+                LIMIT 1
+                """,
+                (int(now_ts) - int(ack_timeout_s),),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def mark_mesh_outbox_sent(self, outbox_id: int, *, now_ts: int) -> None:
+        """Record a mesh send attempt for a queued or previously sent row."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                UPDATE mesh_outbox
+                SET state = 'sent', attempts = attempts + 1, last_attempt_ts = ?
+                WHERE id = ? AND state IN ('queued', 'sent')
+                """,
+                (int(now_ts), int(outbox_id)),
+            )
+
+    def mark_mesh_outbox_acked(self, alert_id: int, *, now_ts: int) -> bool:
+        """Mark an active outbox row acknowledged, returning whether it changed."""
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                """
+                UPDATE mesh_outbox
+                SET state = 'acked', acked_ts = ?
+                WHERE alert_id = ? AND state IN ('queued', 'sent')
+                """,
+                (int(now_ts), int(alert_id)),
+            )
+            return cur.rowcount == 1
+
+    def mark_mesh_outbox_expired(self, outbox_id: int) -> None:
+        """Expire a queued or sent outbox row."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                UPDATE mesh_outbox
+                SET state = 'expired'
+                WHERE id = ? AND state IN ('queued', 'sent')
+                """,
+                (int(outbox_id),),
+            )
+
+    def mesh_outbox_counts(self) -> dict[str, int]:
+        """Return a count for each possible mesh-outbox state."""
+        counts = {state: 0 for state in ("queued", "sent", "acked", "expired")}
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT state, COUNT(*) AS count FROM mesh_outbox GROUP BY state"
+            ).fetchall()
+        for row in rows:
+            counts[row["state"]] = int(row["count"])
+        return counts
+
+    def get_mesh_alert_fields(self, alert_id: int) -> dict | None:
+        """Return the mesh-safe alert projection, never MAC, message, SSID, or evidence data."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT alerts.id AS e, alerts.ts AS t, alerts.rule_type AS rt,
+                       alerts.severity AS s, watchlist_metadata.argus_record_id AS a
+                FROM alerts
+                LEFT JOIN watchlist_metadata
+                  ON watchlist_metadata.watchlist_id = alerts.matched_watchlist_id
+                WHERE alerts.id = ?
+                """,
+                (int(alert_id),),
+            ).fetchone()
+        return dict(row) if row else None
+
     def record_alert_notify_attempt(
         self, alert_id: int, *, expected_attempts: int | None = None
     ) -> int | None:
