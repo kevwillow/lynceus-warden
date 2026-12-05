@@ -155,6 +155,29 @@ def test_mesh_outbox_state_machine_and_counts(db):
     assert db.mesh_outbox_counts() == {"queued": 0, "sent": 0, "acked": 1, "expired": 1}
 
 
+def test_future_dated_sent_row_is_due_after_a_backwards_clock_step(db):
+    """⛔ A clock that moved BACKWARDS must not stall a sent row forever.
+
+    `last_attempt_ts` is stamped from the bridge's live clock. If that clock
+    was ahead when the send happened (no RTC, NTP correcting later), the plain
+    `last_attempt_ts < now - timeout` test would stay false until real time
+    caught up, and the alert would sit undelivered and un-retried. Same guard
+    shape as the heartbeat reads (#69): a future value counts as due.
+    """
+    now = 1_000_000
+    db.set_mesh_enabled(True)
+    _add_alert(db, ts=now - 10)
+    row = db.next_mesh_outbox_row(now_ts=now, ack_timeout_s=60)
+    db.mark_mesh_outbox_sent(row["id"], now_ts=now + 86_400)
+
+    due = db.next_mesh_outbox_row(now_ts=now, ack_timeout_s=60)
+
+    assert due is not None
+    assert due["id"] == row["id"]
+    assert due["state"] == "sent"
+    assert due["last_attempt_ts"] == now + 86_400
+
+
 def test_mesh_alert_fields_exclude_sensitive_alert_content(db):
     with db._conn:
         watchlist_id = db._conn.execute(

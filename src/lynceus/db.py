@@ -2435,18 +2435,24 @@ class Database:
         return bytes(row["install_id"])
 
     def next_mesh_outbox_row(self, *, now_ts: int, ack_timeout_s: int) -> dict | None:
-        """Return the oldest queued row, or a sent row whose ACK timed out."""
+        """Return the oldest queued row, or a sent row whose ACK timed out.
+
+        A sent row whose ``last_attempt_ts`` is AFTER ``now_ts`` is also due:
+        the clock moved backwards since the send, and without this the row
+        would wait until real time caught up (clock-step guard, as #69 does
+        for heartbeats). This is the only scheduling read of the column.
+        """
         with self._lock:
             row = self._conn.execute(
                 """
                 SELECT id, alert_id, created_ts, state, attempts, last_attempt_ts
                 FROM mesh_outbox
                 WHERE state = 'queued'
-                   OR (state = 'sent' AND last_attempt_ts < ?)
+                   OR (state = 'sent' AND (last_attempt_ts < ? OR last_attempt_ts > ?))
                 ORDER BY id ASC
                 LIMIT 1
                 """,
-                (int(now_ts) - int(ack_timeout_s),),
+                (int(now_ts) - int(ack_timeout_s), int(now_ts)),
             ).fetchone()
         return dict(row) if row else None
 

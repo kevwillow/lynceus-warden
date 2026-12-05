@@ -38,6 +38,8 @@ suite; the transaction structure that produces them can, and does.
 from __future__ import annotations
 
 import logging
+import re
+import sqlite3
 import time
 from pathlib import Path
 
@@ -292,20 +294,8 @@ def test_an_incomplete_prune_WARNS_and_does_not_only_say_Pruned(db, monkeypatch,
     )
 
 
-def test_every_table_delete_in_batches_is_used_on_is_a_plain_rowid_table():
-    """⛔ The helper's contract, enforced against the schema rather than trusted.
-
-    `delete_in_batches` picks its batch with `WHERE rowid IN (SELECT rowid ...
-    LIMIT n)`. That bound is only real for an ordinary rowid table with no
-    delete-time side effects. Verified for the two tables it is used on today:
-    neither is WITHOUT ROWID, neither declares a column named `rowid` (which
-    would shadow the hidden one and, if non-unique, let one batch delete more
-    rows than the bound), the schema has no triggers at all, and nothing
-    cascades from either on delete.
-
-    ⚠️ The tables are DERIVED from the call sites, so adding a third caller puts
-    it under this check automatically instead of quietly outside it.
-    """
+def _batch_deleted_tables() -> set[str]:
+    """Every table named as the first argument of a `delete_in_batches` call."""
     import ast
 
     src = Path(__file__).resolve().parents[1] / "src" / "lynceus"
@@ -320,6 +310,117 @@ def test_every_table_delete_in_batches_is_used_on_is_a_plain_rowid_table():
                 and isinstance(node.args[0], ast.Constant)
             ):
                 tables.add(node.args[0].value)
+    return tables
+
+
+# The trigger EVENT clause: `DELETE ON t` or `UPDATE [OF cols] ON t`, with an
+# optional schema prefix and optional identifier quoting. Matched against the
+# trigger's HEADER only (text before BEGIN), so a statement in a trigger body
+# cannot be mistaken for the event.
+_TRIGGER_EVENT = re.compile(
+    r"""\b(DELETE|UPDATE)\b(?:\s+OF\s+.+?)?\s+ON\s+"""
+    r"""(?:[\"`\[]?\w+[\"`\]]?\s*\.\s*)?[\"`\[]?(\w+)""",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _delete_or_update_triggers_on(
+    conn: sqlite3.Connection, tables: set[str]
+) -> list[tuple[str, str, str]]:
+    """(trigger, event, table) for each trigger firing on DELETE/UPDATE of `tables`.
+
+    ⚠️ Why this is narrower than "no triggers at all": the batch bound breaks
+    only if deleting (or updating) a row of a PRUNED table runs more work --
+    a trigger there can delete or touch an unbounded number of rows inside one
+    batch's transaction. An AFTER INSERT trigger on a table that is never
+    batch-deleted cannot do that. Migration 029's `mesh_outbox_on_alert` is
+    exactly that: AFTER INSERT ON alerts, and alerts are not pruned by
+    `delete_in_batches`. It is allowed; a DELETE/UPDATE trigger on a pruned
+    table still fails this check (proved by the test below).
+    """
+    wanted = {t.lower() for t in tables}
+    hits = []
+    for row in conn.execute(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'trigger'"
+    ):
+        name, sql = row[0], row[1] or ""
+        header = re.split(r"\bBEGIN\b", sql, maxsplit=1, flags=re.IGNORECASE)[0]
+        for m in _TRIGGER_EVENT.finditer(header):
+            if m.group(2).lower() in wanted:
+                hits.append((name, m.group(1).upper(), m.group(2)))
+    return hits
+
+
+@pytest.mark.parametrize(
+    "event_clause",
+    [
+        "AFTER DELETE ON {t}",
+        "BEFORE DELETE ON {t}",
+        "AFTER UPDATE ON {t}",
+        "after update of ts on {t}",
+        'AFTER DELETE ON "main"."{t}"',
+        "BEFORE\n  DELETE\n  ON [{t}]",
+    ],
+)
+def test_the_trigger_check_still_bites_on_a_pruned_table(tmp_path, event_clause):
+    """⛔ Plant the defect: a DELETE/UPDATE trigger on each batch-pruned table.
+
+    The narrowed check would be inert if its parse missed the clause; this
+    proves each spelling is caught on every table the real check covers.
+    """
+    tables = _batch_deleted_tables()
+    assert tables, "no delete_in_batches call sites found; the guard is vacuous"
+    for table in sorted(tables):
+        database = Database(str(tmp_path / f"{table}.db"))
+        try:
+            conn = database._conn
+            clause = event_clause.format(t=table)
+            conn.execute(
+                f"CREATE TRIGGER planted_{table} {clause} "
+                f"BEGIN SELECT 1; END"
+            )
+            hits = _delete_or_update_triggers_on(conn, tables)
+            assert [h[0] for h in hits] == [f"planted_{table}"], (clause, hits)
+        finally:
+            database.close()
+
+
+def test_the_trigger_check_ignores_insert_triggers_and_body_statements(tmp_path):
+    """The real schema's 029 trigger, plus an INSERT trigger whose BODY deletes
+    from a pruned table, must not be flagged: neither fires on a prune."""
+    tables = _batch_deleted_tables()
+    database = Database(str(tmp_path / "schema.db"))
+    try:
+        conn = database._conn
+        names = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'trigger'"
+        )}
+        assert "mesh_outbox_on_alert" in names
+        table = sorted(tables)[0]
+        conn.execute(
+            "CREATE TRIGGER body_only AFTER INSERT ON alerts "
+            f"BEGIN DELETE FROM {table} WHERE 0; END"
+        )
+        assert _delete_or_update_triggers_on(conn, tables) == []
+    finally:
+        database.close()
+
+
+def test_every_table_delete_in_batches_is_used_on_is_a_plain_rowid_table():
+    """⛔ The helper's contract, enforced against the schema rather than trusted.
+
+    `delete_in_batches` picks its batch with `WHERE rowid IN (SELECT rowid ...
+    LIMIT n)`. That bound is only real for an ordinary rowid table with no
+    delete-time side effects. Verified for the two tables it is used on today:
+    neither is WITHOUT ROWID, neither declares a column named `rowid` (which
+    would shadow the hidden one and, if non-unique, let one batch delete more
+    rows than the bound), no trigger fires on DELETE or UPDATE of either, and
+    nothing cascades from either on delete.
+
+    ⚠️ The tables are DERIVED from the call sites, so adding a third caller puts
+    it under this check automatically instead of quietly outside it.
+    """
+    tables = _batch_deleted_tables()
     assert tables == {"sightings", "evidence_snapshots"}, (
         f"the call sites changed: {tables}. Re-check the schema facts below for "
         f"any new table before adding it here."
@@ -330,9 +431,11 @@ def test_every_table_delete_in_batches_is_used_on_is_a_plain_rowid_table():
     database = Database(str(Path(tempfile.mkdtemp()) / "schema.db"))
     try:
         conn = database._conn
-        assert not conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='trigger'"
-        ).fetchall(), "the schema now has triggers; re-check the batch bound"
+        offending = _delete_or_update_triggers_on(conn, tables)
+        assert not offending, (
+            f"trigger(s) now fire on DELETE/UPDATE of a batch-pruned table: "
+            f"{offending}; re-check the batch bound"
+        )
         for table in sorted(tables):
             create = conn.execute(
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)
