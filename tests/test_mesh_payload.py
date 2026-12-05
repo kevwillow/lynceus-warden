@@ -213,11 +213,22 @@ def test_encoders_match_pinned_golden_bytes():
     assert _decode(GOLDEN_ALERT) == _alert_message()
 
 
-def test_hand_seeded_yaml_argus_id_is_accepted():
-    """seed_watchlist writes ``yaml-<16hex>`` ids; an alert on one must still encode."""
-    yaml_id = "yaml-0123456789abcdef"
-    assert _decode(_encode_alert(fields=_alert_fields(a=yaml_id)))["a"] == yaml_id
-    assert _decode(_signed(_alert_message(a=yaml_id)))["a"] == yaml_id
+def test_hand_seeded_yaml_argus_id_is_omitted_not_sent():
+    """``yaml-<16hex>`` is sha256 of the operator's own MAC/SSID pattern, so it
+    must never go on air; the alert still encodes, without ``a``."""
+    from lynceus.cli.seed_watchlist import _synthetic_argus_record_id
+
+    yaml_id = _synthetic_argus_record_id(SYNTHETIC_MAC, "mac")
+    decoded = _decode(_encode_alert(fields=_alert_fields(a=yaml_id)))
+    assert "a" not in decoded
+    assert _encode_alert(fields=_alert_fields(a=yaml_id)) == _encode_alert(
+        fields=_alert_fields(a=None)
+    )
+
+
+def test_decode_rejects_signed_yaml_argus_id():
+    with pytest.raises(Malformed):
+        _decode(_signed(_alert_message(a="yaml-0123456789abcdef")))
 
 
 def test_rule_type_test_is_accepted_for_send_test():
@@ -231,7 +242,7 @@ def test_largest_valid_messages_fit_the_radio_limit():
     longest_rt = max(RULE_TYPES, key=len)
     alert = _encode_alert(
         node="z" * 16,
-        fields=_alert_fields(e=big, t=big, rt=longest_rt, s="high", a="yaml-" + "f" * 16),
+        fields=_alert_fields(e=big, t=big, rt=longest_rt, s="high", a="f" * 16),
         tq="ntp",
         ir=big,
     )
@@ -279,6 +290,9 @@ def test_rule_types_cannot_drift_from_rules_module():
         pytest.param(_alert_fields(a=ARGUS_ID + SYNTHETIC_MAC), id="hex-then-mac-a"),
         pytest.param(_alert_fields(a="yaml-" + SYNTHETIC_MAC), id="yaml-then-mac-a"),
         pytest.param(_alert_fields(a="yaml-0123456789abcde"), id="yaml-15-hex-a"),
+        pytest.param(_alert_fields(a="yaml-0123456789abcdef0"), id="yaml-17-hex-a"),
+        pytest.param(_alert_fields(a="YAML-0123456789abcdef"), id="upper-yaml-a"),
+        pytest.param(_alert_fields(a="argus-0123456789abcdef"), id="other-prefix-a"),
         pytest.param(_alert_fields(s="critical"), id="bad-severity"),
     ],
 )

@@ -31,9 +31,12 @@ _ALERT_FIELDS = frozenset({"e", "t", "rt", "s", "a"})
 
 #: Node-ID grammar, shared with ``lynceus-mesh-keygen``. Always use ``fullmatch``.
 NODE_ID_RE = re.compile(r"[a-z0-9-]{1,16}")
-#: Argus record ids are 16 lowercase hex digits; ids that ``lynceus-seed-watchlist``
-#: synthesises for hand-seeded entries carry a ``yaml-`` prefix. Always use ``fullmatch``.
-ARGUS_ID_RE = re.compile(r"(?:yaml-)?[0-9a-f]{16}")
+#: Argus record ids are 16 lowercase hex digits. Always use ``fullmatch``.
+ARGUS_ID_RE = re.compile(r"[0-9a-f]{16}")
+#: Ids ``lynceus-seed-watchlist`` synthesises for hand-seeded entries. They are an
+#: unsalted hash of the operator's own MAC or SSID pattern, so they could be
+#: brute-forced back to it: ``encode_alert`` leaves ``a`` out for them.
+SYNTHETIC_ARGUS_ID_RE = re.compile(r"yaml-[0-9a-f]{16}")
 
 ALL_KINDS = frozenset({"al", "hb", "ack"})
 
@@ -116,8 +119,9 @@ def encode_alert(
     ``fields`` may contain only the five columns returned by
     ``Database.get_mesh_alert_fields``. Rejecting every other key is the guard
     that keeps raw MACs, SSIDs, and message text off the radio link; the value
-    checks (``rt`` from a fixed set, ``a`` matching ``ARGUS_ID_RE``) keep them out of
-    the allowed keys too.
+    checks (``rt`` from a fixed set, ``a`` as 16 hex digits) keep them out of
+    the allowed keys too. A synthetic ``yaml-`` id (``SYNTHETIC_ARGUS_ID_RE``) is
+    a hash of the operator's own pattern, so ``a`` is omitted for it.
     """
     unexpected = set(fields) - _ALERT_FIELDS
     if unexpected:
@@ -135,8 +139,11 @@ def encode_alert(
         "rt": fields["rt"],
         "s": fields["s"],
     }
-    if fields.get("a") is not None:
-        message["a"] = fields["a"]
+    argus_id = fields.get("a")
+    if argus_id is not None and not (
+        isinstance(argus_id, str) and SYNTHETIC_ARGUS_ID_RE.fullmatch(argus_id)
+    ):
+        message["a"] = argus_id
     if ir is not None:
         message["ir"] = ir
     return _encode(message, key)
@@ -251,10 +258,7 @@ def _validate_alert(message: dict[Any, Any]) -> None:
     if "a" in message:
         _require_type(message, "a", str)
         if not ARGUS_ID_RE.fullmatch(message["a"]):
-            raise Malformed(
-                f"a must be 16 lowercase hex digits, optionally prefixed 'yaml-', "
-                f"got {message['a']!r}"
-            )
+            raise Malformed(f"a must be 16 lowercase hex digits, got {message['a']!r}")
     if "ir" in message:
         _require_uint(message, "ir")
 

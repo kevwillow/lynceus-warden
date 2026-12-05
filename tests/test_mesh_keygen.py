@@ -125,7 +125,7 @@ def test_keygen_force_dir_fsync_failure_reports_the_new_key(tmp_path, monkeypatc
 
     assert output.read_bytes() != original
     captured = capsys.readouterr()
-    assert "replaced" in captured.err
+    assert "was written" in captured.err
     assert "sync" in captured.err
     assert "cannot write" not in captured.err
     assert "Next steps:" in captured.out
