@@ -3,21 +3,22 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import os
-import re
 import stat
 import sys
+import tempfile
 from pathlib import Path
 
-from lynceus.mesh.payload import generate_key
+from lynceus.mesh.payload import NODE_ID_RE, generate_key
 
 DEFAULT_KEY_PATH = Path("/etc/lynceus/mesh-node.key")
 DEFAULT_COLLECTOR_KEYS_DIR = Path("/etc/lynceus/mesh-keys")
-_NODE_ID_RE = re.compile(r"[a-z0-9-]{1,16}\Z")
+_KEY_BYTES = 32
 
 
 def _node_id(value: str) -> str:
-    if not _NODE_ID_RE.fullmatch(value):
+    if not NODE_ID_RE.fullmatch(value):
         raise argparse.ArgumentTypeError(
             "node_id must be 1-16 characters using only lowercase a-z, 0-9, and '-'"
         )
@@ -44,33 +45,105 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _write_key(path: Path, key: bytes, *, force: bool) -> None:
-    flags = os.O_WRONLY | os.O_CREAT
-    flags |= os.O_TRUNC if force else os.O_EXCL
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    fd = os.open(path, flags, 0o600)
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        view = view[written:]
+
+
+def _fsync_dir(directory: Path) -> None:
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "wb") as output:
-            fd = -1
-            output.write(key)
+        os.fsync(fd)
     finally:
-        if fd >= 0:
+        os.close(fd)
+
+
+def _write_key(path: Path, key: bytes, *, force: bool) -> None:
+    if not force:
+        # O_EXCL | O_NOFOLLOW: never clobber, never follow a planted symlink.
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            try:
+                os.fchmod(fd, 0o600)
+                _write_all(fd, key)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except BaseException:
+            # We created this file exclusively, so a partial key is ours to remove.
+            path.unlink(missing_ok=True)
+            raise
+        return
+
+    # --force: write a private temp file beside the target, fsync it, then
+    # atomically rename over the old key. A failure at any point before the
+    # rename leaves the old key untouched. rename() replaces a symlink at
+    # ``path`` rather than following it.
+    directory = path.parent if str(path.parent) else Path(".")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=directory)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+            _write_all(fd, key)
+            os.fsync(fd)
+        finally:
             os.close(fd)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except FileNotFoundError:
+            pass
+        raise
+    _fsync_dir(directory)
 
 
 def load_key(path: str | Path) -> bytes:
-    """Load a 32-byte key whose file mode is no broader than 0640."""
+    """Load a 32-byte mesh key, refusing anything but a private regular file.
+
+    The file must be a regular file (not a symlink, FIFO, device or
+    directory), owned by root or the current user, with no group-write and no
+    "other" access (``mode & 0o027 == 0``, so 0600 and 0640 pass). It is opened
+    with ``O_NOFOLLOW | O_NONBLOCK`` so a symlink or FIFO cannot redirect or
+    block the read, and checks run on the opened descriptor (``fstat``), not
+    the path, so the file cannot be swapped between check and read.
+    """
     key_path = Path(path)
-    mode = stat.S_IMODE(key_path.stat().st_mode)
-    if mode & 0o027:
-        raise ValueError(
-            f"mesh key {key_path} has insecure mode {mode:04o}; fix with: chmod 640 {key_path}"
-        )
-    key = key_path.read_bytes()
-    if len(key) != 32:
-        raise ValueError(f"mesh key {key_path} must contain exactly 32 bytes")
+    try:
+        fd = os.open(key_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError(f"mesh key {key_path} is a symlink; refusing to follow it") from None
+        raise
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"mesh key {key_path} is not a regular file")
+        mode = stat.S_IMODE(info.st_mode)
+        if mode & 0o027:
+            raise ValueError(
+                f"mesh key {key_path} has insecure mode {mode:04o}; fix with: chmod 640 {key_path}"
+            )
+        if info.st_uid not in {0, os.geteuid()}:
+            raise ValueError(
+                f"mesh key {key_path} is owned by uid {info.st_uid}; "
+                f"it must be owned by root or uid {os.geteuid()}"
+            )
+        chunks = []
+        remaining = _KEY_BYTES + 1
+        while remaining:
+            chunk = os.read(fd, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    finally:
+        os.close(fd)
+    key = b"".join(chunks)
+    if len(key) != _KEY_BYTES:
+        raise ValueError(f"mesh key {key_path} must contain exactly {_KEY_BYTES} bytes")
     return key
 
 
@@ -91,8 +164,13 @@ def main(argv: list[str] | None = None) -> int:
 
     collector_path = DEFAULT_COLLECTOR_KEYS_DIR / f"{args.node_id}.key"
     print(f"Wrote mesh key to {args.out} (mode 0600).")
-    print("Next, copy it to the collector's keys_dir under the node ID:")
-    print(f"  scp {args.out} <collector>:{collector_path}")
+    print("Next steps:")
+    print("  1. For a system install (the services run as User=lynceus), let them read it:")
+    print(f"       sudo chown root:lynceus {args.out} && sudo chmod 640 {args.out}")
+    print("  2. Copy it to the collector's keys_dir under the node ID:")
+    print(f"       scp {args.out} <collector>:{collector_path}")
+    print("     then on the collector:")
+    print(f"       sudo chown root:lynceus {collector_path} && sudo chmod 640 {collector_path}")
     return 0
 
 
