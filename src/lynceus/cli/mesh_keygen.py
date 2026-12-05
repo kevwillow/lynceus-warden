@@ -81,7 +81,7 @@ def _write_key(path: Path, key: bytes, *, force: bool) -> None:
     # atomically rename over the old key. A failure at any point before the
     # rename leaves the old key untouched. rename() replaces a symlink at
     # ``path`` rather than following it.
-    directory = path.parent if str(path.parent) else Path(".")
+    directory = path.parent
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=directory)
     try:
         try:
@@ -103,7 +103,7 @@ def _write_key(path: Path, key: bytes, *, force: bool) -> None:
         _fsync_dir(directory)
     except OSError as exc:
         print(
-            f"lynceus-mesh-keygen: warning: {path} was replaced, but syncing its "
+            f"lynceus-mesh-keygen: warning: {path} was written, but syncing its "
             f"directory failed ({exc}); run `sync` before powering off.",
             file=sys.stderr,
         )
