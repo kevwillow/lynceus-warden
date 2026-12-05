@@ -110,6 +110,27 @@ def test_keygen_force_failure_keeps_old_key(tmp_path, monkeypatch, capsys, faili
     assert "cannot write" in capsys.readouterr().err
 
 
+def test_keygen_force_dir_fsync_failure_reports_the_new_key(tmp_path, monkeypatch, capsys):
+    """After the rename the old key is gone: say so, print next steps, exit 0."""
+    output = tmp_path / "mesh-node.key"
+    original = b"z" * 32
+    output.write_bytes(original)
+
+    def boom(_directory):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(mesh_keygen, "_fsync_dir", boom)
+
+    assert mesh_keygen.main(["o1", "--out", str(output), "--force"]) == 0
+
+    assert output.read_bytes() != original
+    captured = capsys.readouterr()
+    assert "replaced" in captured.err
+    assert "sync" in captured.err
+    assert "cannot write" not in captured.err
+    assert "Next steps:" in captured.out
+
+
 @pytest.mark.parametrize(
     "node_id",
     ["", "UPPER", "with_underscore", "space here", "x" * 17, "o1.example", "o1\n", "../x"],

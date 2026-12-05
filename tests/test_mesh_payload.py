@@ -20,12 +20,11 @@ import inspect
 import typing
 from pathlib import Path
 
+import cbor2
 import pytest
 
-cbor2 = pytest.importorskip("cbor2")
-
-from lynceus.mesh import payload  # noqa: E402
-from lynceus.mesh.payload import (  # noqa: E402
+from lynceus.mesh import payload
+from lynceus.mesh.payload import (
     ALL_KINDS,
     NODE_ID_RE,
     RULE_TYPES,
@@ -37,7 +36,7 @@ from lynceus.mesh.payload import (  # noqa: E402
     encode_alert,
     encode_heartbeat,
 )
-from lynceus.rules import RuleType  # noqa: E402
+from lynceus.rules import RuleType
 
 KEY = bytes(range(32))
 OTHER_KEY = bytes(range(32, 64))
@@ -189,6 +188,38 @@ def test_encoders_match_an_independent_implementation_of_the_tag():
     assert _encode_ack() == _signed(_ack_message())
 
 
+# Wire bytes pinned for the fixtures above, under KEY. The other tag tests use
+# cbor2 on both sides, so only these catch a cbor2 upgrade that changes the
+# canonical bytes (and with them every tag) between outpost and collector.
+GOLDEN_ALERT = bytes.fromhex(
+    "ac61617030313233343536373839616263646566616248696e7374616c6c316165182a"
+    "616850cc172d4e9eab77f9dacc189237e353d2616b62616c616e626f3161736468696768"
+    "61741a6b49d200617601626972116272746d77617463686c6973745f6d6163627471636e7470"
+)
+GOLDEN_HEARTBEAT = bytes.fromhex(
+    "a9616248696e7374616c6c31616850e88aadd0dc86601d68f07c4e10e0dfb5616b6268"
+    "62616e626f3161710761741a6b49d201617601626f7103626f7801"
+)
+GOLDEN_ACK = bytes.fromhex(
+    "a6616248696e7374616c6c316165182a616850ad44f38211e9388ed08b3a59cb62e690"
+    "616b6361636b616e626f31617601"
+)
+
+
+def test_encoders_match_pinned_golden_bytes():
+    assert _encode_alert() == GOLDEN_ALERT
+    assert _encode_heartbeat(ir=None) == GOLDEN_HEARTBEAT
+    assert _encode_ack() == GOLDEN_ACK
+    assert _decode(GOLDEN_ALERT) == _alert_message()
+
+
+def test_hand_seeded_yaml_argus_id_is_accepted():
+    """seed_watchlist writes ``yaml-<16hex>`` ids; an alert on one must still encode."""
+    yaml_id = "yaml-0123456789abcdef"
+    assert _decode(_encode_alert(fields=_alert_fields(a=yaml_id)))["a"] == yaml_id
+    assert _decode(_signed(_alert_message(a=yaml_id)))["a"] == yaml_id
+
+
 def test_rule_type_test_is_accepted_for_send_test():
     encoded = _encode_alert(fields=_alert_fields(rt="test", a=None))
     assert _decode(encoded)["rt"] == "test"
@@ -200,7 +231,7 @@ def test_largest_valid_messages_fit_the_radio_limit():
     longest_rt = max(RULE_TYPES, key=len)
     alert = _encode_alert(
         node="z" * 16,
-        fields=_alert_fields(e=big, t=big, rt=longest_rt, s="high", a="f" * 16),
+        fields=_alert_fields(e=big, t=big, rt=longest_rt, s="high", a="yaml-" + "f" * 16),
         tq="ntp",
         ir=big,
     )
@@ -245,6 +276,9 @@ def test_rule_types_cannot_drift_from_rules_module():
         pytest.param(_alert_fields(a="argus-0000123"), id="non-hex-a"),
         pytest.param(_alert_fields(a="0123456789ABCDEF"), id="uppercase-a"),
         pytest.param(_alert_fields(a="0123456789abcde"), id="15-hex-a"),
+        pytest.param(_alert_fields(a=ARGUS_ID + SYNTHETIC_MAC), id="hex-then-mac-a"),
+        pytest.param(_alert_fields(a="yaml-" + SYNTHETIC_MAC), id="yaml-then-mac-a"),
+        pytest.param(_alert_fields(a="yaml-0123456789abcde"), id="yaml-15-hex-a"),
         pytest.param(_alert_fields(s="critical"), id="bad-severity"),
     ],
 )
@@ -275,6 +309,7 @@ def test_encode_refuses_bad_tq_and_install_id():
         pytest.param(_alert_message(rt=SYNTHETIC_MAC), id="mac-in-rt"),
         pytest.param(_alert_message(a=SYNTHETIC_MAC), id="mac-in-a"),
         pytest.param(_alert_message(a="argus-0000123"), id="non-hex-a"),
+        pytest.param(_alert_message(a=ARGUS_ID + "0"), id="17-hex-a"),
         pytest.param(_alert_message(tq="gps"), id="bad-tq"),
         pytest.param(_alert_message(s="critical"), id="bad-severity"),
     ],

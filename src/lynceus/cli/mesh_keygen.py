@@ -97,7 +97,16 @@ def _write_key(path: Path, key: bytes, *, force: bool) -> None:
         except FileNotFoundError:
             pass
         raise
-    _fsync_dir(directory)
+    # The rename has happened: the new key is live and the old one is gone.
+    # A failed directory sync must not be reported as "cannot write".
+    try:
+        _fsync_dir(directory)
+    except OSError as exc:
+        print(
+            f"lynceus-mesh-keygen: warning: {path} was replaced, but syncing its "
+            f"directory failed ({exc}); run `sync` before powering off.",
+            file=sys.stderr,
+        )
 
 
 def load_key(path: str | Path) -> bytes:
