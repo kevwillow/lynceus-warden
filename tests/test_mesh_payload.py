@@ -96,7 +96,7 @@ def test_all_message_kinds_round_trip(capsys):
 @pytest.mark.parametrize("forbidden", ["mac", "message"])
 def test_alert_refuses_fields_that_could_leak_radio_identifiers(forbidden):
     fields = _alert_fields()
-    fields[forbidden] = "00:00:5E:00:53:01"
+    fields[forbidden] = "02:00:00:00:00:01"
 
     with pytest.raises(ValueError, match="unexpected alert field"):
         encode_alert(
@@ -110,7 +110,7 @@ def test_alert_refuses_fields_that_could_leak_radio_identifiers(forbidden):
 
 
 def test_mac_like_message_has_no_allowed_route_into_alert():
-    fields = _alert_fields(message="seen 00:00:5E:00:53:02 nearby")
+    fields = _alert_fields(message="seen 02:00:00:00:00:02 nearby")
 
     with pytest.raises(ValueError, match="message"):
         encode_alert(
