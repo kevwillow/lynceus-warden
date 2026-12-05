@@ -8,7 +8,7 @@ import pytest
 
 from lynceus.db import Database
 
-MAC = "00:00:5E:00:53:01"
+MAC = "02:00:00:00:00:01"
 SSID = "test-ssid"
 
 

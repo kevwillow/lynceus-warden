@@ -12,7 +12,6 @@
 # makes it acceptable.
 #
 # format:  <mac>: <reason>
-00:00:5e:00:53:01: IANA documentation range 00-00-5E-00-53-00..FF reserved by RFC 7042; synthetic, never off a radio
 00:0c:41:82:b2:53: Wireshark public wpa-Induction.pcap sample; provenance in tests/test_kismet_real_capture.py
 00:0c:41:82:b2:55: Wireshark public wpa-Induction.pcap sample; provenance in tests/test_kismet_real_capture.py
 00:0d:93:82:36:3a: Wireshark public wpa-Induction.pcap sample; provenance in tests/test_kismet_real_capture.py
@@ -111,3 +110,4 @@ f4:f5:e8:dd:ee:ff: shipped demo data; real vendor OUI with a hand-written NIC po
 commit 6d8ea11d: rig adapter MAC in the message body; redacted from files, history kept by the 2026-09-16 decision in docs/AUDIT_REGISTER.md
 commit d1e80cce: two rig adapter MACs in the message body, same decision
 commit fb65d27c: synthetic MACs quoted in a fixture-refresh message; vendor OUIs with hand-written NIC portions
+commit 468ae555: quotes 00:00:5e:00:53:01, the RFC 7042 documentation-range MAC first used in the mesh outbox tests; synthetic, never off a radio, since replaced by 02:00:00:00:00:01; already pushed, so not rewritten
