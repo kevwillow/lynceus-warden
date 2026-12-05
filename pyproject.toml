@@ -63,6 +63,9 @@ dependencies = [
 ble = [
     "bleak>=3.0.2,<4.0",
 ]
+mesh = [
+    "cbor2>=5.6",
+]
 dev = [
     "pytest>=9.1.1",
     "pytest-mock>=3.15.1",
@@ -91,6 +94,7 @@ lynceus-bootstrap-kismet = "lynceus.cli.bootstrap_kismet:main"
 lynceus-export-config = "lynceus.cli.export_config:main"
 lynceus-export-case = "lynceus.cli.export_case:main"
 lynceus-reset-config = "lynceus.cli.reset_config:main"
+lynceus-mesh-keygen = "lynceus.cli.mesh_keygen:main"
 
 [project.urls]
 Homepage = "https://github.com/kevwillow/lynceus-warden"
