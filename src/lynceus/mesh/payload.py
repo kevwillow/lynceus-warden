@@ -31,8 +31,9 @@ _ALERT_FIELDS = frozenset({"e", "t", "rt", "s", "a"})
 
 #: Node-ID grammar, shared with ``lynceus-mesh-keygen``. Always use ``fullmatch``.
 NODE_ID_RE = re.compile(r"[a-z0-9-]{1,16}")
-#: Argus record ids are 16 lowercase hex digits. Always use ``fullmatch``.
-ARGUS_ID_RE = re.compile(r"[0-9a-f]{16}")
+#: Argus record ids are 16 lowercase hex digits; ids that ``lynceus-seed-watchlist``
+#: synthesises for hand-seeded entries carry a ``yaml-`` prefix. Always use ``fullmatch``.
+ARGUS_ID_RE = re.compile(r"(?:yaml-)?[0-9a-f]{16}")
 
 ALL_KINDS = frozenset({"al", "hb", "ack"})
 
@@ -115,7 +116,7 @@ def encode_alert(
     ``fields`` may contain only the five columns returned by
     ``Database.get_mesh_alert_fields``. Rejecting every other key is the guard
     that keeps raw MACs, SSIDs, and message text off the radio link; the value
-    checks (``rt`` from a fixed set, ``a`` as 16 hex digits) keep them out of
+    checks (``rt`` from a fixed set, ``a`` matching ``ARGUS_ID_RE``) keep them out of
     the allowed keys too.
     """
     unexpected = set(fields) - _ALERT_FIELDS
@@ -250,7 +251,10 @@ def _validate_alert(message: dict[Any, Any]) -> None:
     if "a" in message:
         _require_type(message, "a", str)
         if not ARGUS_ID_RE.fullmatch(message["a"]):
-            raise Malformed(f"a must be 16 lowercase hex digits, got {message['a']!r}")
+            raise Malformed(
+                f"a must be 16 lowercase hex digits, optionally prefixed 'yaml-', "
+                f"got {message['a']!r}"
+            )
     if "ir" in message:
         _require_uint(message, "ir")
 

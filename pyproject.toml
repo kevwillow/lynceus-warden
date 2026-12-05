@@ -63,10 +63,15 @@ dependencies = [
 ble = [
     "bleak>=3.0.2,<4.0",
 ]
+# Pinned to one major: the canonical CBOR bytes are the signed bytes, so a
+# cbor2 change could break outpost/collector interop (golden-vector tests).
 mesh = [
-    "cbor2>=5.6",
+    "cbor2>=6.3,<7",
 ]
 dev = [
+    # The mesh payload tests need cbor2; in `dev` so every `.[dev]` install
+    # (CI, weekly, Makefile) runs them instead of skipping them.
+    "cbor2>=6.3,<7",
     "pytest>=9.1.1",
     "pytest-mock>=3.15.1",
     # Coverage is measurement, not a gate on quality -- see the note on
