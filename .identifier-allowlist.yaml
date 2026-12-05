@@ -12,6 +12,7 @@
 # makes it acceptable.
 #
 # format:  <mac>: <reason>
+00:00:5e:00:53:01: IANA documentation range 00-00-5E-00-53-00..FF reserved by RFC 7042; synthetic, never off a radio
 00:0c:41:82:b2:53: Wireshark public wpa-Induction.pcap sample; provenance in tests/test_kismet_real_capture.py
 00:0c:41:82:b2:55: Wireshark public wpa-Induction.pcap sample; provenance in tests/test_kismet_real_capture.py
 00:0d:93:82:36:3a: Wireshark public wpa-Induction.pcap sample; provenance in tests/test_kismet_real_capture.py

@@ -474,6 +474,14 @@ def test_every_timestamp_column_is_classified(db):
         "heartbeats.notified_at": "bounded by not_after= at every scheduling read (#69)",
         "heartbeats.ts": "bounded by not_after= at every scheduling read (#69)",
         "import_runs.exported_at": "provenance of an external file",
+        "mesh_outbox.acked_ts": "display/audit only; never compared to a clock",
+        "mesh_outbox.created_ts":
+            "copied from alerts.ts by the 029 trigger (written by the gated "
+            "poller); the bridge's TTL expiry is additionally capped by "
+            "max_attempts, so a wrong value cannot stall delivery",
+        "mesh_outbox.last_attempt_ts":
+            "bounded at the only scheduling read: next_mesh_outbox_row treats "
+            "a future value as due (clock-step guard)",
         "import_runs.imported_at": "provenance of a CLI run",
         "rule_type_snoozes.added_at":
             "PROVENANCE marker the repairs key on; must not be clamped",
