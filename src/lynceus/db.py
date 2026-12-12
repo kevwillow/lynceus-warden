@@ -2626,6 +2626,31 @@ class Database:
         ).fetchone()
         return int(row["n"]) if row else 0
 
+    def list_retryable_alerts(
+        self, *, since_ts: int, until_ts: int, max_attempts: int, limit: int
+    ) -> list[dict]:
+        """Undelivered alerts a tick-level retry may claim, oldest first.
+
+        Only rows that already had at least one failed attempt: a row at 0
+        attempts belongs to the writer that just created it. Watchful
+        escalations are excluded because ``_retry_watchful_escalation`` owns
+        their retry, with its own priority. Acknowledged rows are excluded:
+        the operator has already seen them.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, ts, severity, message, notify_attempts, matched_watchlist_id "
+                "FROM alerts "
+                "WHERE notified_at IS NULL AND notify_abandoned_at IS NULL "
+                "AND acknowledged = 0 "
+                "AND notify_attempts >= 1 AND notify_attempts < ? "
+                "AND ts >= ? AND ts <= ? "
+                "AND (rule_type IS NULL OR rule_type != 'watchful_recurrence') "
+                "ORDER BY ts LIMIT ?",
+                (int(max_attempts), int(since_ts), int(until_ts), int(limit)),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
     def count_undelivered_alerts(self, *, since_ts: int | None = None) -> int:
         """Alerts written, never successfully notified, and not abandoned.
 

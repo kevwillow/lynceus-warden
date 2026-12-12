@@ -37,6 +37,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   so an unauthenticated `POST /login` with a self-issued cookie and header could
   send a body of any size and have it buffered in memory. The ceiling now
   applies to both ways of presenting the token.
+- **A failed ntfy send for a device seen only once was never retried.** The
+  only retry rode on the same rule firing for the same device again, which a
+  passing device, or the first-seen rule, never does. Each poll tick now
+  retries undelivered alerts that are between 30 seconds and an hour old,
+  unacknowledged, and under the 4-attempt cap. It stops at the first failure,
+  so an ntfy outage costs one timeout per tick. A late push says it is
+  delayed and when the alert was detected.
 
 ## [1.5.1] - 2026-09-17
 
