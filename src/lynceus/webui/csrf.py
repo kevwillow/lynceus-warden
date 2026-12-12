@@ -89,6 +89,17 @@ def _parse_form_token(body: bytes) -> str | None:
     return values[0]
 
 
+#: Ceiling on a body this middleware will buffer, in bytes.
+#:
+#: ⭐ **Derived from the app's own cap, not invented.** The largest legitimate
+#: POST is ``/alerts/bulk-ack``, which refuses more than 1000 ``alert_ids``
+#: (``app.py``) — about 17 KB on the wire — plus a free-text note. 1 MiB is
+#: roughly 60x that, so this cannot refuse a real form, while still bounding
+#: what an unauthenticated caller can make the process allocate. No route
+#: accepts an upload; every POST here is ``application/x-www-form-urlencoded``.
+MAX_CSRF_BODY_BYTES = 1024 * 1024
+
+
 # --- Body read-and-replay -----------------------------------------------------
 # The request body can only be read once: the ASGI `receive` callable hands out
 # each chunk a single time and then it's gone. To validate the CSRF token from
@@ -100,25 +111,8 @@ def _parse_form_token(body: bytes) -> str | None:
 # Do not remove the replay wrapper. Without it, the route's form parser will
 # wait forever on a stream that's already been drained — the failure shows up
 # as a hang, not an exception, so a regression test would just time out and
-#: Ceiling on a body this middleware will buffer, in bytes.
-#:
-#: ⭐ **Derived from the app's own cap, not invented.** The largest legitimate
-#: POST is ``/alerts/bulk-ack``, which refuses more than 1000 ``alert_ids``
-#: (``app.py``) — about 17 KB on the wire — plus a free-text note. 1 MiB is
-#: roughly 60x that, so this cannot refuse a real form, while still bounding
-#: what an unauthenticated caller can make the process allocate. No route
-#: accepts an upload; every POST here is ``application/x-www-form-urlencoded``.
-MAX_CSRF_BODY_BYTES = 1024 * 1024
-
-# get killed by CI rather than fail loudly. Verified empirically.
-#
-# ASGI receive is single-shot. To validate the CSRF token from the request
-# body (form field) AND let the downstream route also read the body via
-# FastAPI Form() / Starlette request.form(), we read the body once here
-# and replay it via a fresh receive callable. Removing this replay will
-# cause downstream form parsing to hang indefinitely waiting on an
-# exhausted stream. Verified empirically; do not "simplify" without
-# re-validating with a manual hang test.
+# get killed by CI rather than fail loudly. Verified empirically; do not
+# "simplify" without re-validating with a manual hang test.
 async def _read_body(receive, *, limit: int = MAX_CSRF_BODY_BYTES) -> bytes | None:
     """Read the request body, or return ``None`` if it exceeds ``limit``.
 
