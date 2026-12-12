@@ -31,7 +31,7 @@ from fastapi.testclient import TestClient
 
 from lynceus.casefile.bundle import build_artifacts, write_directory
 from lynceus.casefile.query import build_case_file
-from lynceus.config import Config
+from lynceus.config import Config, CoObservationConfig
 from lynceus.webui.app import create_app
 from tests.test_casefile_query import BYSTANDER, NESTED_BYSTANDER, TARGET, _add_evidence, _seed
 
@@ -45,7 +45,10 @@ def rig(tmp_path, monkeypatch):
     monkeypatch.setattr(time, "time", lambda: float(FROZEN))
     db, alert_id = _seed(tmp_path)
     _add_evidence(db, alert_id, TARGET)
-    config = Config(db_path=str(tmp_path / "case.db"))
+    config = Config(
+        db_path=str(tmp_path / "case.db"),
+        co_observation=CoObservationConfig(enabled=True),
+    )
     app = create_app(config, db)
     with TestClient(app) as client:
         yield db, client, tmp_path, config

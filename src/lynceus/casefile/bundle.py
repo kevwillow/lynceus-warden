@@ -228,15 +228,23 @@ def _readme(case) -> bytes:
         "",
         "WHAT WAS DELIBERATELY LEFT OUT",
         "",
-        f"  {named} device(s) seen alongside this one are named in the document, because",
-        "  they matched a rule in the operator's watchlist. ⚠️ That is a rule match,",
-        "  not an identification: a watchlist rule can cover a whole manufacturer",
-        "  prefix or address range, so a named device is one the watchlist SELECTED",
-        "  and not one that has been individually verified.",
-        f"  {aggregate} further device(s) were seen alongside it and are NOT named. On this",
-        "  record they are members of the public, and this product will not put",
-        "  their addresses in a document that may be handed to a third party.",
     ]
+    if not case.co_observers_computed:
+        lines += [
+            "  co-observation is not enabled for this export, so devices seen",
+            "  alongside this one were not looked up and none are named or counted.",
+        ]
+    else:
+        lines += [
+            f"  {named} device(s) seen alongside this one are named in the document, because",
+            "  they matched a rule in the operator's watchlist. ⚠️ That is a rule match,",
+            "  not an identification: a watchlist rule can cover a whole manufacturer",
+            "  prefix or address range, so a named device is one the watchlist SELECTED",
+            "  and not one that has been individually verified.",
+            f"  {aggregate} further device(s) were seen alongside it and are NOT named. On this",
+            "  record they are members of the public, and this product will not put",
+            "  their addresses in a document that may be handed to a third party.",
+        ]
     if withheld:
         lines += [
             "",

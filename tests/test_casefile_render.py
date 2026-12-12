@@ -14,7 +14,14 @@ import lynceus.casefile.render as render_mod
 from lynceus.casefile.query import build_case_file
 from lynceus.casefile.render import render_html
 from lynceus.db import Database
-from tests.test_casefile_query import NOW, TARGET, WATCHLISTED_NEIGHBOUR, _add_evidence, _seed
+from tests.test_casefile_query import (
+    CO_OBS_ON,
+    NOW,
+    TARGET,
+    WATCHLISTED_NEIGHBOUR,
+    _add_evidence,
+    _seed,
+)
 
 #: A real Argus metadata row carries a source URL. The self-contained
 #: guard below is only worth anything if the fixture actually has one to
@@ -38,7 +45,7 @@ def sample_case_file(tmp_path):
             "source, source_url) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (neighbour_id, "argus-1", "body_camera", 90, "Axon", "Argus", SOURCE_URL),
         )
-    return build_case_file(db, TARGET, now_ts=NOW)
+    return build_case_file(db, TARGET, now_ts=NOW, config=CO_OBS_ON)
 
 
 @pytest.fixture
@@ -51,7 +58,7 @@ def empty_case_file(tmp_path):
         is_randomized=0,
         now_ts=NOW - 100,
     )
-    return build_case_file(db, TARGET, now_ts=NOW)
+    return build_case_file(db, TARGET, now_ts=NOW, config=CO_OBS_ON)
 
 
 def test_the_renderer_cannot_reach_the_database():

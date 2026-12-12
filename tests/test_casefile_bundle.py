@@ -17,14 +17,22 @@ import pytest
 from lynceus.casefile.bundle import build_artifacts, build_zip_bytes, write_directory
 from lynceus.casefile.manifest import build_manifest
 from lynceus.casefile.query import build_case_file
-from tests.test_casefile_query import BYSTANDER, NESTED_BYSTANDER, NOW, TARGET, _add_evidence, _seed
+from tests.test_casefile_query import (
+    BYSTANDER,
+    CO_OBS_ON,
+    NESTED_BYSTANDER,
+    NOW,
+    TARGET,
+    _add_evidence,
+    _seed,
+)
 
 
 @pytest.fixture
 def sample_case_file(tmp_path):
     db, alert_id = _seed(tmp_path)
     _add_evidence(db, alert_id, TARGET)
-    return build_case_file(db, TARGET, now_ts=NOW)
+    return build_case_file(db, TARGET, now_ts=NOW, config=CO_OBS_ON)
 
 
 def test_directory_and_zip_contain_identical_artifacts(sample_case_file, tmp_path):
@@ -104,7 +112,7 @@ def test_an_empty_record_still_produces_a_complete_bundle(tmp_path):
     db.upsert_device(
         mac=TARGET, device_type="wifi", oui_vendor="Acme", is_randomized=0, now_ts=NOW - 10
     )
-    artifacts = build_artifacts(build_case_file(db, TARGET, now_ts=NOW))
+    artifacts = build_artifacts(build_case_file(db, TARGET, now_ts=NOW, config=CO_OBS_ON))
     assert "case-file.html" in artifacts
     assert "manifest.json" in artifacts
     assert "README.txt" in artifacts

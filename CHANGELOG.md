@@ -26,6 +26,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (the default), location keys are now stripped from the stored record too.
   ⚠️ Evidence rows written before this release still hold it until
   `evidence_retention_days` prunes them.
+- **The case-file download ignored `co_observation.enabled: false`.** That
+  setting hides the co-observation panel because the association graph is
+  sensitive, but `GET /devices/{mac}/case-file.zip` still computed and shipped
+  co-observers for any MAC. Case files, from the web and from
+  `lynceus-export-case`, now look up co-observers only when it is enabled, and
+  otherwise say they were not looked up.
 
 ## [1.5.1] - 2026-09-17
 

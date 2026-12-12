@@ -1561,3 +1561,16 @@ is unknown. `_DRONE_ID_PATHS` is unchanged until a live capture proves it.
   mirror are all in place and tested; this is the one runtime fact that can only
   come from real hardware. Likely confirmed alongside the BLE advertisement-
   payload bridge above.
+
+## Case files name co-observers matched by generic watchlist prefixes (2026-12-12)
+
+Found by a blind review (glm-5.4 finding 2, part 2) and confirmed in code:
+`casefile/query.py:_resolve_co_observers` names a co-observed device in full when
+`db.resolve_matched_watchlist_id(mac=...)` finds any row. That includes the ~17.8k generic
+`mac_range` and `oui` rows that have `device_category=unknown` and whose rules ship commented
+out. So with `co_observation.enabled: true`, a bystander's phone that matches a generic
+manufacturer prefix can be named in a document meant for a third party. The bundle README
+already says a named device is "one the watchlist SELECTED, not one individually verified",
+so this is a design call, not a silent bug: name only matches reachable by an enabled rule, or
+exclude `unknown`-category prefix rows. Needs Kev's decision. The capability is off by
+default, and since 2026-12-12 a case file respects that.
