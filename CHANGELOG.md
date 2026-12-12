@@ -27,6 +27,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Evidence RSSI history was stored newest-first** although its docstring
+  promised oldest-first. It is oldest-first now; each sample keeps the same
+  timestamp. Rows already stored keep their order. Found by a cold review
+  (2026-12-12).
 - **BLE bridge: `new_non_randomized_device` read about half of public addresses
   as randomized.** The bridge guessed from the address's top two bits, which
   for a public address are just part of the vendor prefix, so those devices
