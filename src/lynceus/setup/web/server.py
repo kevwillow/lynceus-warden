@@ -169,6 +169,12 @@ def run_wizard_server(
     print(f"lynceus-setup web wizard listening on http://{host}:{port}")
     print("open this URL in your browser:")
     print(f"  http://{host}:{port}/?token={setup_token}")
+    if host not in _LOOPBACK_HOSTS:
+        print(
+            "WARNING: the wizard is plain HTTP, so on this bind the setup token "
+            "crosses the network unencrypted. On an untrusted network, bind to "
+            "127.0.0.1 and use an SSH tunnel instead."
+        )
 
     # access_log stays OFF for the wizard specifically. The setup token rides
     # in the query string (that is how the operator gets it into a browser),

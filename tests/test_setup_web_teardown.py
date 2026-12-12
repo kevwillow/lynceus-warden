@@ -50,7 +50,8 @@ def _make_app_with_fake_server(**overrides):
 
 
 def _client(app):
-    return TestClient(app, follow_redirects=False)
+    # Holds the cookie a browser gets on its first visit (the ?token= swap).
+    return TestClient(app, follow_redirects=False, cookies={"lynceus_setup_token": TOKEN})
 
 
 def _csrf_get(client, path):

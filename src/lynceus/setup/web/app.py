@@ -141,18 +141,6 @@ def create_wizard_app(
     templates = Jinja2Templates(directory=str(_resolve_wizard_templates_dir()))
     templates.env.globals["csrf_token"] = lambda request: get_csrf_token(request)
 
-    # url_with_token: helper so templates can produce token-bearing
-    # links without hand-concatenating ``?token=``. Bound per-request
-    # because the token comes from app.state, not the request.
-    def _url_with_token(path: str) -> str:
-        # Tokens are URL-safe base64 (token_urlsafe), so no escaping is
-        # needed. Strip any leading slash dup so call sites can pass
-        # either form.
-        if not path.startswith("/"):
-            path = "/" + path
-        return f"{path}?token={setup_token}"
-
-    templates.env.globals["url_with_token"] = _url_with_token
     app.state.templates = templates
 
     app.mount(
@@ -215,7 +203,7 @@ def create_wizard_app(
         session = app.state.session_store.get_or_create(setup_token)
         if session.apply_state == "running":
             return RedirectResponse(
-                f"/apply-progress?token={setup_token}",
+                "/apply-progress",
                 status_code=303,
             )
         # Clear in-flight session state on cancel. The session store is

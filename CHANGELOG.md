@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **The setup wizard's token no longer stays in the URL.** Every wizard link,
+  form and redirect carried `?token=<secret>`, so the token sat in browser
+  history on every page. The printed URL still carries it once; the first page
+  load now trades it for an `HttpOnly`, `SameSite=Strict` cookie and redirects
+  to the same page without it. Every wizard response also sends
+  `Referrer-Policy: no-referrer`, and a `--bind` to a non-loopback address
+  prints a warning that the wizard is plain HTTP. Found by a cold review
+  (2026-12-12).
+
 ### Fixed
 
 - **The daemon crashed at startup when `allowlist.yaml` was corrupt and ntfy was
