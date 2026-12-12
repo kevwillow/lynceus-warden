@@ -49,6 +49,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `lynceus`, and root runs those commands via `sudo`. The daemon never writes
   there, so the venv is now `root:root`, and re-running the installer repairs
   an existing install.
+- **`suppress_pattern_categories: {ble_uuid: [...]}` suppressed nothing.** The
+  engine looked BLE UUID rows up under `ble_service_uuid`, while the docs, the
+  watchlist and `/settings` all say `ble_uuid`. So `/settings` showed those rows
+  as suppressed while they kept alerting. `ble_uuid` now works, and
+  `ble_service_uuid` keeps working as an alias.
 
 ## [1.5.1] - 2026-09-17
 

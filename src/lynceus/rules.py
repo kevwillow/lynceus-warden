@@ -407,12 +407,19 @@ class RuntimeSeverityOverride(BaseModel):
                 normalized_key = normalize_override_key(raw_key)
                 if normalized_key is None:
                     continue
+                # The engine used to look BLE UUID rows up as
+                # "ble_service_uuid"; that spelling keeps working as an alias
+                # of the documented "ble_uuid".
+                if normalized_key == "ble_service_uuid":
+                    normalized_key = "ble_uuid"
                 if not isinstance(raw_value, (list, tuple, set, frozenset)):
                     continue
                 normalized_set = frozenset(
                     v for v in (normalize_override_key(x) for x in raw_value) if v is not None
                 )
-                normalized_pairs[normalized_key] = normalized_set
+                normalized_pairs[normalized_key] = (
+                    normalized_pairs.get(normalized_key, frozenset()) | normalized_set
+                )
             out["suppress_pattern_categories"] = normalized_pairs
         return out
 
@@ -1381,7 +1388,7 @@ def evaluate(
                     continue
                 effective_severity = _apply_runtime_overrides(
                     match_severity=match.severity,
-                    match_pattern_type="ble_service_uuid",
+                    match_pattern_type="ble_uuid",
                     match_device_category=match.device_category,
                     match_manufacturer=match.manufacturer,
                     match_argus_record_id=match.argus_record_id,
