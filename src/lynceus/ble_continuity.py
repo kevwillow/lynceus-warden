@@ -90,6 +90,15 @@ def classify(company_id: int, payload: bytes) -> str | None:
     return None
 
 
+def stronger_class(a: str | None, b: str | None) -> str | None:
+    """The higher-priority of two classes; None never wins over a class."""
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return a if _PRIORITY.index(a) <= _PRIORITY.index(b) else b
+
+
 def classify_manufacturer_data(manufacturer_data) -> str | None:
     """Highest-priority class across every company-id entry in an advert.
 

@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from .. import paths
 from ..allowlist import Allowlist
 from ..ble_bridge_checks import bridge_source_name
-from ..ble_continuity import classify_manufacturer_data
+from ..ble_continuity import classify_manufacturer_data, stronger_class
 from ..ble_odid import decode_service_data
 from ..config import load_config
 from ..db import Database
@@ -178,7 +178,14 @@ def _derive_is_randomized(mac: str) -> bool:
 
 @dataclass
 class _BufferEntry:
-    """Latest advert seen for a MAC within the current flush window."""
+    """Every advert seen for a MAC within the current flush window, merged.
+
+    A device sends several advert types and a scan response per window, and
+    each carries only part of the picture, so fields accumulate rather than
+    the latest packet winning: the highest-priority Continuity class, the
+    union of UUIDs and company ids, and the strongest RSSI (how close the
+    device came, not where its last packet was).
+    """
 
     first_seen: int
     last_seen: int
@@ -279,7 +286,7 @@ class BleBridge:
         service_data,
         local_name=None,
     ) -> None:
-        """Fold one advertisement into the per-MAC buffer (latest wins)."""
+        """Fold one advertisement into the per-MAC buffer (merged; see _BufferEntry)."""
         try:
             mac = normalize_mac(mac_raw)  # lowercases + validates against _MAC_RE
         except ValueError:
@@ -318,10 +325,15 @@ class BleBridge:
         else:
             # Keep the latest advert's fields; preserve the window's first_seen.
             existing.last_seen = now
-            existing.rssi = rssi
-            existing.manufacturer_ids = manufacturer_ids
-            existing.service_uuids = uuids
-            existing.device_class = device_class
+            if rssi is not None and (existing.rssi is None or rssi > existing.rssi):
+                existing.rssi = rssi
+            existing.manufacturer_ids = existing.manufacturer_ids + tuple(
+                m for m in manufacturer_ids if m not in existing.manufacturer_ids
+            )
+            existing.service_uuids = existing.service_uuids + tuple(
+                u for u in uuids if u not in existing.service_uuids
+            )
+            existing.device_class = stronger_class(existing.device_class, device_class)
             # STICKY, unlike every other field here. An ODID transmitter
             # rotates Basic ID / Location / System / Operator ID, and only the
             # Basic ID carries the serial — so most adverts in a window decode

@@ -61,6 +61,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   carried that vendor and confidence, and `/alerts/{id}` linked to it. Each hit
   now carries the row it actually matched. An observation that trips two rules
   also no longer gives the second alert the first one's row.
+- **The BLE bridge kept only the last advert from each device per flush
+  window.** A Find My tracker's "separated" advert followed by a plain one lost
+  its class before the rules saw it, and a scan response without service UUIDs
+  wiped the UUIDs. Adverts are now merged: the highest-priority class, the union
+  of UUIDs and company ids, and the strongest RSSI in the window.
 
 ## [1.5.1] - 2026-09-17
 
