@@ -44,6 +44,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   unacknowledged, and under the 4-attempt cap. It stops at the first failure,
   so an ntfy outage costs one timeout per tick. A late push says it is
   delayed and when the alert was detected.
+- **`install.sh --system` made the service user own the code root runs.** It
+  chowned `/opt/lynceus` (the venv behind `/usr/local/bin/lynceus-*`) to
+  `lynceus`, and root runs those commands via `sudo`. The daemon never writes
+  there, so the venv is now `root:root`, and re-running the installer repairs
+  an existing install.
 
 ## [1.5.1] - 2026-09-17
 

@@ -452,10 +452,14 @@ install_system() {
 
     run mkdir -p "$SYSTEM_PREFIX"
     create_or_update_venv "$SYSTEM_VENV" 0  # non-editable: $HOME-independent
-    # Ownership is set after pip install so the installed package tree in
-    # the venv (site-packages + dist-info) ends up owned by the daemon
-    # user too.
-    run chown -R lynceus:lynceus "$SYSTEM_PREFIX"
+    # root:root, not the daemon user. root runs these entry points
+    # (sudo lynceus-setup, lynceus-import-argus, lynceus-bootstrap-kismet via
+    # the /usr/local/bin symlinks), so a lynceus-owned venv let the service
+    # account rewrite code root executes. The units never write here:
+    # ProtectSystem=strict, and /opt is not in ReadWritePaths. Explicit rather
+    # than implied so an update also repairs an install that an earlier
+    # release chowned to lynceus.
+    run chown -R root:root "$SYSTEM_PREFIX"
 
     create_symlinks "$SYSTEM_VENV" "$SYSTEM_BIN_DIR"
 
