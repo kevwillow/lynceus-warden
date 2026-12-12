@@ -402,3 +402,12 @@ def test_a_header_token_post_still_reaches_the_route_with_its_body(tmp_path):
         assert db.get_alert(aid)["acknowledged"]
     finally:
         db.close()
+
+
+def test_constant_time_compare_survives_non_ascii():
+    """A non-ASCII X-CSRF-Token of the cookie's length raised TypeError out of
+    secrets.compare_digest, so the request answered 500. Blind review 2026-12-12."""
+    from lynceus.webui.csrf import constant_time_compare
+
+    assert constant_time_compare("abc", "é" * 3) is False
+    assert constant_time_compare("été", "été") is True

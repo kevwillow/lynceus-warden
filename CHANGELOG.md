@@ -75,6 +75,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   handler for the second one checked for text SQLite never produces, so the
   database error escaped. The second click now gets the normal "already has an
   active watchful entry" refusal.
+- **A non-ASCII CSRF or setup token gave a 500 instead of a 403.** Python's
+  constant-time compare raises on non-ASCII text, so tokens are now compared
+  as bytes.
+- **CSV exports let a formula through behind a tab, CR or leading spaces.**
+  Cells starting with a tab or carriage return, or with spaces before `=`, `+`,
+  `-` or `@`, are now neutralised like the four plain prefixes.
 
 ## [1.5.1] - 2026-09-17
 
