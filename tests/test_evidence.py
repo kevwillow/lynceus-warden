@@ -813,6 +813,37 @@ def test_capture_includes_gps_when_evidence_store_gps_true(db, alert_id):
     assert row["gps_captured_at"] == 1700000095
 
 
+def test_capture_strips_location_from_record_json_when_store_gps_false(db, alert_id):
+    """The four gps_* columns were NULLed but the same fix was stored verbatim
+    inside kismet_record_json (and rendered on /alerts/{id}), including the
+    per-source copy under seenby. Blind review 2026-12-12."""
+    record = _kismet_record()
+    record["kismet.device.base.seenby"] = [
+        {
+            "kismet.common.seenby.uuid": "src-1",
+            "kismet.common.seenby.location": {
+                "kismet.common.location.geopoint": [-122.4194, 37.7749],
+            },
+        }
+    ]
+    rid = capture_evidence(db, alert_id, MAC, record, store_gps=False)
+    stored = db._conn.execute(
+        "SELECT kismet_record_json FROM evidence_snapshots WHERE id = ?", (rid,)
+    ).fetchone()["kismet_record_json"]
+    assert "37.7749" not in stored
+    assert "122.4194" not in stored
+    assert "kismet.device.base.location" not in stored
+    assert "src-1" in stored  # only the location is stripped, not the source
+
+
+def test_capture_keeps_location_in_record_json_when_store_gps_true(db, alert_id):
+    rid = capture_evidence(db, alert_id, MAC, _kismet_record(), store_gps=True)
+    stored = db._conn.execute(
+        "SELECT kismet_record_json FROM evidence_snapshots WHERE id = ?", (rid,)
+    ).fetchone()["kismet_record_json"]
+    assert "37.7749" in stored
+
+
 def test_config_evidence_store_gps_defaults_false():
     assert Config().evidence_store_gps is False
 

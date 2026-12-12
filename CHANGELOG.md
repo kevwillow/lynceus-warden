@@ -20,6 +20,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   file and scrubbed only the secret keys, so `https://user:pass@host` came back
   intact. The check that a redacted file is really clean now inspects the two
   URL keys too, and the fallback strips their userinfo, query and fragment.
+- **`evidence_store_gps: false` still stored your GPS position.** The four
+  `gps_*` columns were left empty, but the full Kismet record saved beside them
+  kept its location block, and `/alerts/{id}` showed it. With the setting off
+  (the default), location keys are now stripped from the stored record too.
+  ⚠️ Evidence rows written before this release still hold it until
+  `evidence_retention_days` prunes them.
 
 ## [1.5.1] - 2026-09-17
 
