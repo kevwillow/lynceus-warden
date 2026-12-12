@@ -27,6 +27,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A case file reported a dropped co-observer that was not dropped** when one
+  device was co-observed at two locations: the cap check compared location rows
+  with distinct devices. Found by a cold review (2026-12-12).
 - **Evidence RSSI history was stored newest-first** although its docstring
   promised oldest-first. It is oldest-first now; each sample keeps the same
   timestamp. Rows already stored keep their order. Found by a cold review

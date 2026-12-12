@@ -397,9 +397,11 @@ def _resolve_co_observers(db, norm, *, now_ts, since_ts, until_ts):
             # checkable: the criterion is per-location and never pooled.
             entry["pairs"].append({**pair, "location_id": candidate["location_id"]})
 
+    # Rows against rows: total_candidates counts (mac, location) rows, so
+    # counting distinct MACs here reported a device seen at two locations as
+    # a dropped co-observer (cold review 2026-12-12).
     total = result.get("total_candidates", 0)
-    listed = len({c["mac"] for c in result["candidates"]})
-    over_cap = max(0, int(total) - listed)
+    over_cap = max(0, int(total) - len(result["candidates"]))
 
     named = sorted(by_mac.values(), key=lambda e: e["mac"])
     return named, len(aggregate_macs), {
