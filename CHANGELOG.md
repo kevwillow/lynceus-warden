@@ -71,6 +71,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Bluetooth service UUIDs came out as `...-8000-[address withheld]` and the
   redaction count was inflated. A MAC written `aa-bb-cc-dd-ee-ff` was not caught
   at all. UUIDs now pass through intact and the hyphen spelling is redacted.
+- **Two near-simultaneous "watch" clicks on one device gave a 500.** The
+  handler for the second one checked for text SQLite never produces, so the
+  database error escaped. The second click now gets the normal "already has an
+  active watchful entry" refusal.
 
 ## [1.5.1] - 2026-09-17
 

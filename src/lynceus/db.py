@@ -6197,7 +6197,10 @@ class Database:
                     ),
                 )
         except sqlite3.IntegrityError as exc:
-            if "idx_watchful_one_active_per_mac" not in str(exc):
+            # SQLite names the column, never the index:
+            # "UNIQUE constraint failed: watchful_recurrence.mac". Matching the
+            # index name made this handler dead code and the race a 500.
+            if "watchful_recurrence.mac" not in str(exc):
                 raise
             winner = self.get_active_watchful_recurrence_by_mac(mac)
             raise ValueError(
