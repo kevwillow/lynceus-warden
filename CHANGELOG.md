@@ -66,6 +66,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   its class before the rules saw it, and a scan response without service UUIDs
   wiped the UUIDs. Adverts are now merged: the highest-priority class, the union
   of UUIDs and company ids, and the strongest RSSI in the window.
+- **Case files mangled every 128-bit UUID and missed hyphenated MACs.** The
+  address net matched the last 12 hex digits of a UUID as a bare MAC, so
+  Bluetooth service UUIDs came out as `...-8000-[address withheld]` and the
+  redaction count was inflated. A MAC written `aa-bb-cc-dd-ee-ff` was not caught
+  at all. UUIDs now pass through intact and the hyphen spelling is redacted.
 
 ## [1.5.1] - 2026-09-17
 
