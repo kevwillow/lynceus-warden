@@ -329,7 +329,15 @@ class CSRFMiddleware:
             return
 
         if header_token and constant_time_compare(cookie_value, header_token):
-            await self.app(scope, receive, send)
+            # The body ceiling applies here too. The token is self-issued, so a
+            # header match proves nothing about the caller, and passing the
+            # request straight through let Form(...) buffer a body of any size
+            # on the auth-exempt POST /login.
+            body = await _read_body(receive)
+            if body is None:
+                await _send_413(send)
+                return
+            await self.app(scope, _replay_receive(body), send)
             return
 
         if content_type.startswith("application/x-www-form-urlencoded"):

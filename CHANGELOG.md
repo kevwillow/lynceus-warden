@@ -32,6 +32,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   co-observers for any MAC. Case files, from the web and from
   `lynceus-export-case`, now look up co-observers only when it is enabled, and
   otherwise say they were not looked up.
+- **The 1 MiB request-body ceiling did not apply when the CSRF token came in
+  the `X-CSRF-Token` header.** That path passed the request straight through,
+  so an unauthenticated `POST /login` with a self-issued cookie and header could
+  send a body of any size and have it buffered in memory. The ceiling now
+  applies to both ways of presenting the token.
 
 ## [1.5.1] - 2026-09-17
 

@@ -352,3 +352,53 @@ def test_a_body_just_under_the_ceiling_is_not_refused(tmp_path):
         assert r.status_code != 413, "a body exactly at the ceiling was refused"
     finally:
         db.close()
+
+
+@pytest.mark.webui
+def test_an_oversized_body_is_refused_when_the_token_rides_in_the_header(tmp_path):
+    """The header-token path skipped the body ceiling entirely: the middleware
+    passed the request straight through, and Form(...) then buffered any size.
+    The double-submit token is self-issued, so this needed no credentials.
+    Blind review 2026-12-12."""
+    app, db = _make_app(tmp_path)
+    try:
+        aid = db.add_alert(ts=100, rule_name="r", mac=None, message="m", severity="low")
+        with TestClient(app) as client:
+            client.get("/")
+            token = client.cookies.get(CSRF_COOKIE_NAME)
+            assert token
+            r = client.post(
+                f"/alerts/{aid}/ack",
+                content=b"x" * (MAX_CSRF_BODY_BYTES + 1),
+                headers={
+                    "content-type": "application/x-www-form-urlencoded",
+                    "x-csrf-token": token,
+                },
+            )
+        assert r.status_code == 413, r.status_code
+    finally:
+        db.close()
+
+
+@pytest.mark.webui
+def test_a_header_token_post_still_reaches_the_route_with_its_body(tmp_path):
+    """Reading the body for the size check must replay it, not swallow it."""
+    app, db = _make_app(tmp_path)
+    try:
+        aid = db.add_alert(ts=100, rule_name="r", mac=None, message="m", severity="low")
+        with TestClient(app) as client:
+            client.get("/")
+            token = client.cookies.get(CSRF_COOKIE_NAME)
+            r = client.post(
+                f"/alerts/{aid}/ack",
+                content=b"",
+                headers={
+                    "content-type": "application/x-www-form-urlencoded",
+                    "x-csrf-token": token,
+                },
+                follow_redirects=False,
+            )
+        assert r.status_code in (200, 303), r.status_code
+        assert db.get_alert(aid)["acknowledged"]
+    finally:
+        db.close()
