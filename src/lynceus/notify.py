@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import logging
 import uuid
 from abc import ABC, abstractmethod
@@ -23,6 +24,19 @@ SEVERITY_TO_TAGS: dict[str, str] = {
     "high": "rotating_light",
 }
 DEFAULT_TIMEOUT = 10.0
+
+
+def _header_value(text: str) -> str:
+    """Make ``text`` safe to send as an HTTP header value.
+
+    http.client encodes header values as latin-1 and rejects CR/LF, so a title
+    with an em-dash raised out of ``send`` and a title with a newline was
+    refused. Plain printable ASCII goes through unchanged; anything else is
+    sent as one RFC 2047 encoded-word, which ntfy decodes back to the original.
+    """
+    if all(" " <= ch <= "~" for ch in text):
+        return text
+    return "=?UTF-8?B?" + base64.b64encode(text.encode("utf-8")).decode("ascii") + "?="
 
 
 class Notifier(ABC):
@@ -146,7 +160,7 @@ class NtfyNotifier(Notifier):
             else SEVERITY_TO_PRIORITY[severity]
         )
         headers = {
-            "Title": title,
+            "Title": _header_value(title),
             "Priority": str(priority),
             "Tags": SEVERITY_TO_TAGS[severity],
             # Unique id per alert so each detection lands as its own ntfy

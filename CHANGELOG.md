@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The daemon crashed at startup when `allowlist.yaml` was corrupt and ntfy was
+  configured.** The page it sends in that case has an em-dash in its title, and
+  HTTP headers are latin-1, so the send raised `UnicodeEncodeError` out of
+  `Poller.__init__` instead of telling you. Titles that are not plain printable
+  ASCII are now sent RFC 2047-encoded, which also stops a CR/LF in a title from
+  being refused. Found by a blind review (2026-12-12).
+
 ## [1.5.1] - 2026-09-17
 
 ### Fixed
