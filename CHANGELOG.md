@@ -14,6 +14,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `Poller.__init__` instead of telling you. Titles that are not plain printable
   ASCII are now sent RFC 2047-encoded, which also stops a CR/LF in a title from
   being refused. Found by a blind review (2026-12-12).
+- **`lynceus-export-config` could ship a password from `kismet_url` or
+  `ntfy_url` while its manifest said it was redacted.** When a secret in another
+  key forced the parse-and-rewrite fallback, that fallback re-read the original
+  file and scrubbed only the secret keys, so `https://user:pass@host` came back
+  intact. The check that a redacted file is really clean now inspects the two
+  URL keys too, and the fallback strips their userinfo, query and fragment.
 
 ## [1.5.1] - 2026-09-17
 
