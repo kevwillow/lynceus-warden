@@ -672,6 +672,10 @@ def build_kismet_client(config: Config) -> KismetClient:
     )
 
 
+#: Rule types that never match a watchlist row, so an alert from one links to none.
+_RULE_TYPES_WITHOUT_A_ROW = frozenset({"new_non_randomized_device", "ble_device_class"})
+
+
 def process_observation(
     obs,
     db,
@@ -1188,8 +1192,15 @@ def process_observation(
     )
     if shadow_hits:
         _record_shadow_hits(db, shadow_hits, now_ts)
+    # A DB-delegating rule already knows the row it matched (hit.matched_watchlist_id).
+    # Only an inline-pattern hit needs a lookup, and rule types that match no
+    # watchlist row get none: re-resolving across every field of the
+    # observation stamped Find My alerts with the generic Apple 0x004C row.
     matched_watchlist_id: int | None = None
-    if any(h.rule_type != "new_non_randomized_device" for h in hits):
+    if any(
+        h.matched_watchlist_id is None and h.rule_type not in _RULE_TYPES_WITHOUT_A_ROW
+        for h in hits
+    ):
         matched_watchlist_id = db.resolve_matched_watchlist_id(
             mac=obs.mac,
             ssid=obs.ssid,
@@ -1263,9 +1274,12 @@ def process_observation(
                     recent["id"],
                     int(recent.get("notify_attempts") or 0) + 1,
                 )
-        hit_match_id = (
-            matched_watchlist_id if hit.rule_type != "new_non_randomized_device" else None
-        )
+        if hit.matched_watchlist_id is not None:
+            hit_match_id = hit.matched_watchlist_id
+        elif hit.rule_type in _RULE_TYPES_WITHOUT_A_ROW:
+            hit_match_id = None
+        else:
+            hit_match_id = matched_watchlist_id
         if retry_alert is not None:
             # Reuse the row; do NOT re-capture evidence, which is keyed to the
             # original alert id and already stored.

@@ -261,3 +261,39 @@ def test_paired_find_my_advert_raises_nothing_but_persists_the_class(bridge):
         "negative case must be silent end to end, not just silent on the "
         "alert table"
     )
+
+
+def test_a_find_my_alert_is_not_stamped_with_the_generic_apple_watchlist_row(bridge):
+    """apple_find_my matches no watchlist row, but the poller re-resolved one
+    from every field of the observation, found the bundled Argus 0x004C row
+    (Apple, category unknown) by manufacturer id, and stamped the alert and its
+    push with it. Blind review 2026-12-12 (glm finding 7)."""
+    b, db, notifier, _ruleset = bridge
+    with db._conn:
+        db._conn.execute(
+            "INSERT INTO watchlist(pattern, pattern_type, severity, description) "
+            "VALUES ('004c', 'ble_manufacturer_id', 'low', 'Apple, Inc.')"
+        )
+        wid = db._conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        db.upsert_metadata(
+            wid,
+            {
+                "argus_record_id": "a1b2c3d4e5f60708",
+                "vendor": "Apple, Inc.",
+                "device_category": "unknown",
+            },
+        )
+    b._record_advert(
+        mac_raw=MAC_SEPARATED,
+        rssi=_RSSI,
+        manufacturer_data=ADVERT_SEPARATED,
+        service_uuids=(),
+        service_data={},
+    )
+    assert b._flush(int(time.time())) == 1
+    rows = db._conn.execute(
+        "SELECT matched_watchlist_id FROM alerts WHERE rule_name = 'apple_find_my'"
+    ).fetchall()
+    assert len(rows) == 1
+    assert rows[0]["matched_watchlist_id"] is None
+    assert notifier.calls and "Apple, Inc." not in notifier.calls[-1][2]

@@ -907,7 +907,10 @@ def _ble_uuid_hits(db, overrides):
 
 
 def test_ble_uuid_row_alerts_without_an_override(db_with_ble_uuid_row):
-    assert len(_ble_uuid_hits(db_with_ble_uuid_row, None)) == 1
+    hits = _ble_uuid_hits(db_with_ble_uuid_row, None)
+    assert len(hits) == 1
+    # A delegating hit carries the row it matched, so the poller need not guess.
+    assert hits[0].matched_watchlist_id is not None
 
 
 @pytest.mark.parametrize("key", ["ble_uuid", "ble_service_uuid"])

@@ -272,6 +272,10 @@ class RuleHit(BaseModel):
     severity: Severity
     message: str
     mac: str
+    #: The watchlist row this hit matched, for rules that delegate to the DB.
+    #: None for inline-pattern rules and for rules that match no row
+    #: (new_non_randomized_device, ble_device_class).
+    matched_watchlist_id: int | None = None
 
 
 _VALID_SEVERITIES = ("low", "med", "high")
@@ -1124,6 +1128,7 @@ def evaluate(
                         severity=effective_severity,
                         message=msg,
                         mac=obs.mac,
+                        matched_watchlist_id=match.watchlist_id,
                     )
                 )
         elif rule.rule_type == "watchlist_oui":
@@ -1202,6 +1207,7 @@ def evaluate(
                         severity=effective_severity,
                         message=msg,
                         mac=obs.mac,
+                        matched_watchlist_id=match.watchlist_id,
                     )
                 )
         elif rule.rule_type == "watchlist_ssid":
@@ -1282,6 +1288,7 @@ def evaluate(
                         severity=effective_severity,
                         message=msg,
                         mac=obs.mac,
+                        matched_watchlist_id=match.watchlist_id,
                     )
                 )
         elif rule.rule_type == "watchlist_mac_range":
@@ -1345,6 +1352,7 @@ def evaluate(
                     severity=effective_severity,
                     message=msg,
                     mac=obs.mac,
+                    matched_watchlist_id=match.watchlist_id,
                 )
             )
         elif rule.rule_type == "ble_uuid":
@@ -1410,6 +1418,7 @@ def evaluate(
                         severity=effective_severity,
                         message=msg,
                         mac=obs.mac,
+                        matched_watchlist_id=match.watchlist_id,
                     )
                 )
         elif rule.rule_type == "watchlist_ble_manufacturer_id":
@@ -1478,6 +1487,7 @@ def evaluate(
                         severity=effective_severity,
                         message=msg,
                         mac=obs.mac,
+                        matched_watchlist_id=match.watchlist_id,
                     )
                 )
         elif rule.rule_type == "watchlist_drone_id_prefix":
@@ -1550,6 +1560,7 @@ def evaluate(
                         severity=effective_severity,
                         message=msg,
                         mac=obs.mac,
+                        matched_watchlist_id=match.watchlist_id,
                     )
                 )
         elif rule.rule_type == "watchlist_ble_local_name":
@@ -1621,6 +1632,7 @@ def evaluate(
                         severity=effective_severity,
                         message=msg,
                         mac=obs.mac,
+                        matched_watchlist_id=match.watchlist_id,
                     )
                 )
         elif rule.rule_type == "new_non_randomized_device":

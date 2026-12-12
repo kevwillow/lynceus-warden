@@ -54,6 +54,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   watchlist and `/settings` all say `ble_uuid`. So `/settings` showed those rows
   as suppressed while they kept alerting. `ble_uuid` now works, and
   `ble_service_uuid` keeps working as an alias.
+- **Find My alerts were labelled with the generic Apple watchlist row.** The
+  poller re-resolved a watchlist row from every field of the observation, so an
+  `apple_find_my` alert, which matches no row, picked up the bundled Argus
+  `0x004C` (Apple, category unknown) entry by manufacturer id. The push then
+  carried that vendor and confidence, and `/alerts/{id}` linked to it. Each hit
+  now carries the row it actually matched. An observation that trips two rules
+  also no longer gives the second alert the first one's row.
 
 ## [1.5.1] - 2026-09-17
 
