@@ -19,6 +19,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **BLE bridge: `new_non_randomized_device` read about half of public addresses
+  as randomized.** The bridge guessed from the address's top two bits, which
+  for a public address are just part of the vendor prefix, so those devices
+  never alerted, and a non-resolvable random address could. It now uses
+  BlueZ's own `AddressType` when bleak passes it, and keeps the bit guess only
+  as a fallback. Found by a cold review (2026-12-12).
 - **The daemon crashed at startup when `allowlist.yaml` was corrupt and ntfy was
   configured.** The page it sends in that case has an em-dash in its title, and
   HTTP headers are latin-1, so the send raised `UnicodeEncodeError` out of
