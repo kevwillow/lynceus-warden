@@ -589,6 +589,23 @@ def test_non_latin1_title_is_delivered_not_raised():
     assert str(make_header(decode_header(sent))) == title
 
 
+def test_encoded_title_words_stay_within_the_rfc_2047_limit():
+    """RFC 2047 caps an encoded-word at 75 characters. The allowlist title
+    encoded as one 92-character word; a strict decoder may refuse it."""
+    from email.header import decode_header, make_header
+
+    port, captured = _serve_once()
+    n = NtfyNotifier(f"http://127.0.0.1:{port}", "t", timeout=5)
+    title = "Lynceus: allowlist failed to load — suppression DISABLED " + "é" * 40 + " 🚨"
+
+    assert n.send("high", title, "body") is True
+    sent = _title_header(captured[0])
+    words = sent.split(" ")
+    assert len(words) > 1
+    assert all(len(w) <= 75 for w in words), [len(w) for w in words]
+    assert str(make_header(decode_header(sent))) == title
+
+
 def test_ascii_title_is_sent_verbatim():
     port, captured = _serve_once()
     n = NtfyNotifier(f"http://127.0.0.1:{port}", "t", timeout=5)

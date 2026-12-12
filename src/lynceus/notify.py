@@ -32,11 +32,23 @@ def _header_value(text: str) -> str:
     http.client encodes header values as latin-1 and rejects CR/LF, so a title
     with an em-dash raised out of ``send`` and a title with a newline was
     refused. Plain printable ASCII goes through unchanged; anything else is
-    sent as one RFC 2047 encoded-word, which ntfy decodes back to the original.
+    sent as RFC 2047 encoded-words, which ntfy decodes back to the original.
+    RFC 2047 caps a word at 75 characters, so the text is cut into chunks of
+    at most 45 UTF-8 bytes (60 base64 chars plus 12 of wrapper), never
+    splitting a character; decoders join adjacent words and drop the spaces
+    between them.
     """
     if all(" " <= ch <= "~" for ch in text):
         return text
-    return "=?UTF-8?B?" + base64.b64encode(text.encode("utf-8")).decode("ascii") + "?="
+    chunks: list[bytes] = [b""]
+    for ch in text:
+        encoded = ch.encode("utf-8")
+        if len(chunks[-1]) + len(encoded) > 45:
+            chunks.append(b"")
+        chunks[-1] += encoded
+    return " ".join(
+        "=?UTF-8?B?" + base64.b64encode(chunk).decode("ascii") + "?=" for chunk in chunks
+    )
 
 
 class Notifier(ABC):
