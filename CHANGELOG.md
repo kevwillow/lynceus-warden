@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **`/watchlist.csv` wrote `pattern` and `argus_record_id` without the formula
+  guard** the alerts CSV already applies to the same field, so an SSID pattern
+  starting with `=` became a live formula in a spreadsheet. Both are escaped now.
+  Found by a cold review (2026-12-12).
+- **An imported `source_url` that was not http(s) became a live link** on the
+  alert and watchlist detail pages (for example `javascript:`). Only `http://`
+  and `https://` URLs are links now; anything else shows as text. Found by a
+  cold review (2026-12-12).
 - **The setup wizard's token no longer stays in the URL.** Every wizard link,
   form and redirect carried `?token=<secret>`, so the token sat in browser
   history on every page. The printed URL still carries it once; the first page

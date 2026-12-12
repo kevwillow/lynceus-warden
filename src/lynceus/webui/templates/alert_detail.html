@@ -61,7 +61,12 @@
       <p><a href="/watchlist/{{ alert.matched_watchlist_id }}">View matched watchlist entry</a></p>
       {% if alert.watchlist_metadata %}
         {% if alert.watchlist_metadata.source_url %}
+          {# Only http(s) becomes a link: source_url comes from an Argus import. #}
+          {% if alert.watchlist_metadata.source_url.strip().lower().startswith(("http://", "https://")) %}
           <p><a href="{{ alert.watchlist_metadata.source_url }}" target="_blank" rel="noopener noreferrer">View source evidence</a></p>
+          {% else %}
+          <p>Source evidence: {{ alert.watchlist_metadata.source_url }}</p>
+          {% endif %}
         {% endif %}
         {% if alert.watchlist_metadata.source_excerpt %}
           {% if alert.watchlist_metadata.source_excerpt | length > 200 %}

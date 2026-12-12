@@ -6128,7 +6128,7 @@ def create_app(
                 writer.writerow(
                     [
                         row["id"],
-                        row.get("pattern") or "",
+                        _csv_safe_cell(row.get("pattern") or ""),
                         row.get("pattern_type") or "",
                         row.get("severity") or "",
                         _csv_safe_cell(row.get("description") or ""),
@@ -6136,7 +6136,7 @@ def create_app(
                         row.get("mac_range_prefix_length")
                         if row.get("mac_range_prefix_length") is not None
                         else "",
-                        row.get("argus_record_id") or "",
+                        _csv_safe_cell(row.get("argus_record_id") or ""),
                         _csv_safe_cell(row.get("device_category") or ""),
                         row.get("confidence") if row.get("confidence") is not None else "",
                         _csv_safe_cell(row.get("vendor") or ""),

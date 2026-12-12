@@ -1141,3 +1141,44 @@ def test_watchlist_csv_xss_field_values_csv_escaped(tmp_path):
         assert data_rows[0][20] == "line1\nline2 with comma, end"
     finally:
         db.close()
+
+
+@pytest.mark.webui
+@pytest.mark.parametrize(
+    "url", ["javascript:alert(1)", "  JavaScript:alert(1)", "data:text/html,x"]
+)
+def test_watchlist_detail_non_http_source_url_is_text_not_a_link(tmp_path, url):
+    """source_url comes from an Argus import; only http(s) becomes a link.
+    Cold review 2026-12-12."""
+    app, db = _make_app(tmp_path)
+    try:
+        wid = _add_watchlist(db, "aa:bb:cc:dd:ee:01", "mac", "med", "x")
+        _add_meta(db, wid, source_url=url)
+        with TestClient(app) as client:
+            r = client.get(f"/watchlist/{wid}")
+        assert r.status_code == 200
+        assert 'href="javascript' not in r.text.lower()
+        assert 'href="  javascript' not in r.text.lower()
+        assert 'href="data:' not in r.text
+        assert "alert(1)" in r.text or "data:text/html" in r.text  # still shown as text
+    finally:
+        db.close()
+
+
+@pytest.mark.webui
+def test_watchlist_csv_neutralises_formula_patterns(tmp_path):
+    """An SSID pattern can start with '='; the alerts CSV already escapes the
+    same field. Cold review 2026-12-12."""
+    import csv as _csv
+    import io
+
+    app, db = _make_app(tmp_path)
+    try:
+        _add_watchlist(db, '=HYPERLINK("http://x")', "ssid", "med", "row")
+        with TestClient(app) as client:
+            r = client.get("/watchlist.csv")
+        rows = list(_csv.reader(io.StringIO(r.text)))
+        header, row = rows[0], rows[1]
+        assert row[header.index("pattern")] == '\'=HYPERLINK("http://x")'
+    finally:
+        db.close()
