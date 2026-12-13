@@ -1650,3 +1650,24 @@ ref check, scrypt on the event loop, and `lynceus-ui-passwd` on `--system`. Alre
 - **Checked, no change:** `_atomic_write` has no `O_NOFOLLOW`, but its targets sit in the
   root-owned `/etc/lynceus`; `redact_yaml_config` skips names other than `lynceus.yaml`, but its
   only caller passes the archive's fixed key, so a renamed config is still redacted.
+
+## Audit 2026-12-12 (audit-2): not fixed
+
+Fixed in the same branch: the BLE address buffer cap, `nosniff` and `Referrer-Policy` on the web
+UI, literal matching in the search boxes, no redirects for Kismet and ntfy, and `GET /cancel`.
+Already fixed: the DB chown and `--from-github` limits (this branch), `/opt/lynceus` ownership and
+the ntfy non-ASCII crash (#300), `?token=` in the Referer (#301).
+
+- **Reads on the shared sqlite3 connection take no lock** (`db.py`, e.g. `iter_watchlist_filtered`).
+  Writes take `self._lock`. Python's sqlite3 here is serialized (`threadsafety` 3), so no crash;
+  a read can see another thread's uncommitted unit. Fix with thread-local connections in WAL mode.
+- **`KismetClient.get_devices_since` has no payload or record ceiling.** A broken or hostile Kismet
+  can make the daemon parse an unbounded response.
+- **`sightings_retention_days` defaults to `None`** (`config.py`): sightings grow forever unless
+  the operator sets it. A default changes what existing installs keep. Kev's call.
+- **`systemd/lynceus.service` has no `MemoryMax`/`CPUQuota`**; `deploy/lynceus.service` has them.
+  Part of the `systemd/` versus `deploy/` drift above. Kev's call on the values.
+- **The Argus import does not verify a checksum or signature.** The size cap and ref check landed;
+  Argus publishes no checksum to verify against yet.
+- **GitHub Actions are pinned by tag (`@v4`, `@v7`), not by commit SHA.** Kev's call.
+- **Checked, no change:** dot-segments in wizard paths do not bypass the token gate.
