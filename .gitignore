@@ -24,6 +24,9 @@ scripts/smoke_wizard.py
 # this every gate run leaves an untracked directory that `git add -A` would
 # happily commit -- a whole second checkout, venv symlink and all.
 .claude/worktrees/
+# Personal Claude Code slash commands. .claude/gates.md stays tracked: README,
+# CONTRIBUTING and AGENTS.md point contributors at it.
+.claude/commands/
 
 # Tests: publish the suite, except the files that describe the operator's own
 # rig. The withheld ones embed the capture adapter's MAC (as the wlx<mac>
