@@ -40,6 +40,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A login attempt froze the web UI for the length of its password hash.**
+  scrypt ran on the event loop, so on a Pi a burst of attempts stalled every
+  other page. It now runs in the threadpool; the existing global budget still
+  caps how many run. Found by a cold review (2026-12-12).
 - **A case file reported a dropped co-observer that was not dropped** when one
   device was co-observed at two locations: the cap check compared location rows
   with distinct devices. Found by a cold review (2026-12-12).
