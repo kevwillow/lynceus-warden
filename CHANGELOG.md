@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **`lynceus-import-argus --from-github` read the export whole, with no size
+  limit, and used the release tag unchecked** in the download URL and the cache
+  filename. Downloads now stream to a temporary file with a 256 MiB ceiling
+  (the export is about 27 MB) and are renamed into place only when complete.
+  A ref with a `.` or `..` segment, or a character outside
+  `A-Za-z0-9._/-`, is refused. Found by a cold review (2026-12-12).
 - **`lynceus-setup --system` followed symlinks when it handed the database to
   the daemon.** It runs as root and gave every `lynceus.db*` in the data
   directory to `lynceus:lynceus` 0640, but that directory is owned by the
