@@ -1602,8 +1602,6 @@ the leaks, the bypasses, the lost-alert retry and the other higher items; these 
 - **`--purge` leaves `/var/log/lynceus` and the `/opt/lynceus` directory** (glm 12.3).
 - **`systemd/lynceus.service` has no `SupplementaryGroups=bluetooth`** (glm 12.5). Plausible
   D-Bus denial for the BLE bridge under system scope. Not run. Matters for home presence.
-- **`lynceus-ui-passwd` is shown without `sudo -u lynceus`** in `webui/server.py:69` and
-  `docs/CONFIGURATION.md:298` (glm 12.1); run as root it writes a `ui_auth.json` the UI can't read.
 - **Migrations:** the column-loss check runs after `executescript` has committed, and the two
   daemons can migrate concurrently on upgrade (glm 5.3, 5.4).
 - **The CSRF cookie parser doesn't strip quotes like the session parser does** (opus). It
@@ -1638,3 +1636,17 @@ glm 10 (unlocked reads on the shared connection; blocking calls in async handler
 loop), glm 11 (connection state after a failed migration rollback), glm 12 (shadow-counter
 read-modify-write, `allowlist_ui.yaml` re-parse per tick, case-file N+1, missing composite
 indexes), and the `deploy/` versus `systemd/` unit drift.
+
+## Cold review 2026-12-12, third pass (glm-cold): not fixed
+
+Fixed in the same branch: the DB chown following symlinks, the `--from-github` size limit and
+ref check, scrypt on the event loop, and `lynceus-ui-passwd` on `--system`. Already fixed by
+#300: `/opt/lynceus` ownership, URL fields in redaction, the CSV guard, hyphenated MACs.
+
+- **`bootstrap_kismet` installs Kismet's apt key without a pinned fingerprint**
+  (`cli/bootstrap_kismet.py`, `_download_kismet_gpg_key`). It fetches over HTTPS from
+  kismetwireless.net, the method Kismet documents. Pinning needs the fingerprint from a source
+  independent of that URL; a wrong pin breaks every install.
+- **Checked, no change:** `_atomic_write` has no `O_NOFOLLOW`, but its targets sit in the
+  root-owned `/etc/lynceus`; `redact_yaml_config` skips names other than `lynceus.yaml`, but its
+  only caller passes the archive's fixed key, so a renamed config is still redacted.
