@@ -23,10 +23,14 @@ from ..csv_safety import csv_safe_cell
 from .manifest import build_manifest
 from .render import render_html
 
-#: Any MAC-shaped run of text, in either of the two spellings this
-#: product writes. Deliberately loose: this is a net, not a parser.
+#: Any MAC-shaped run of text: colon, hyphen or bare spelling. Deliberately
+#: loose: this is a net, not a parser. ⛔ The hyphen and bare forms must not
+#: touch a hyphen or another hex digit on either side, or the last segment of
+#: every 128-bit UUID (8-4-4-4-12) is caught as a bare MAC.
 _MAC_SHAPED = re.compile(
-    r"\b(?:[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}|[0-9a-fA-F]{12})\b"
+    r"\b[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}\b"
+    r"|(?<![0-9a-fA-F-])[0-9a-fA-F]{2}(?:-[0-9a-fA-F]{2}){5}(?![0-9a-fA-F-])"
+    r"|(?<![0-9a-fA-F-])[0-9a-fA-F]{12}(?![0-9a-fA-F-])"
 )
 
 #: What replaces an address the document is not allowed to disclose.
@@ -228,15 +232,23 @@ def _readme(case) -> bytes:
         "",
         "WHAT WAS DELIBERATELY LEFT OUT",
         "",
-        f"  {named} device(s) seen alongside this one are named in the document, because",
-        "  they matched a rule in the operator's watchlist. ⚠️ That is a rule match,",
-        "  not an identification: a watchlist rule can cover a whole manufacturer",
-        "  prefix or address range, so a named device is one the watchlist SELECTED",
-        "  and not one that has been individually verified.",
-        f"  {aggregate} further device(s) were seen alongside it and are NOT named. On this",
-        "  record they are members of the public, and this product will not put",
-        "  their addresses in a document that may be handed to a third party.",
     ]
+    if not case.co_observers_computed:
+        lines += [
+            "  co-observation is not enabled for this export, so devices seen",
+            "  alongside this one were not looked up and none are named or counted.",
+        ]
+    else:
+        lines += [
+            f"  {named} device(s) seen alongside this one are named in the document, because",
+            "  they matched a rule in the operator's watchlist. ⚠️ That is a rule match,",
+            "  not an identification: a watchlist rule can cover a whole manufacturer",
+            "  prefix or address range, so a named device is one the watchlist SELECTED",
+            "  and not one that has been individually verified.",
+            f"  {aggregate} further device(s) were seen alongside it and are NOT named. On this",
+            "  record they are members of the public, and this product will not put",
+            "  their addresses in a document that may be handed to a third party.",
+        ]
     if withheld:
         lines += [
             "",
@@ -323,7 +335,7 @@ def _redact_unapproved_addresses(payload: bytes, approved: set[str]) -> tuple[by
 
     def _sub(match):
         nonlocal count
-        found = match.group(0).lower()
+        found = match.group(0).lower().replace("-", ":")
         canonical = found if ":" in found else ":".join(
             found[i : i + 2] for i in range(0, 12, 2)
         )

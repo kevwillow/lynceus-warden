@@ -158,11 +158,13 @@ If notifications aren't arriving:
   notifications it sent. The audit trail is the alerts table in the local
   database, not the notification history. ntfy.sh's default is 12 hours of
   retention. Self-hosted ntfy retention is configurable.
-- **Lossy by design.** lynceus treats notification delivery as best-effort.
-  If ntfy is unreachable when an alert fires, the alert still lands in the
-  database (that's the source of truth) but no notification goes out and
-  no retry happens. This is a deliberate v0.2 design. See BACKLOG for
-  the queued-delivery work.
+- **Retried, within limits.** If ntfy is unreachable when an alert fires,
+  the alert still lands in the database (that's the source of truth). A
+  failed send is retried when the same device trips the same rule again, and
+  otherwise once per poll tick, for up to an hour, at most 4 attempts in all.
+  A late push says "delayed" and when the alert was first detected. An alert
+  that is acknowledged first is not pushed. Whatever is still undelivered is
+  counted on `/settings` and in the heartbeat.
 
 ## Recommended setup for first deployment
 

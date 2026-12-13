@@ -18,7 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lynceus.casefile import bundle as bundle_mod
-from lynceus.config import Config
+from lynceus.config import Config, CoObservationConfig
 from lynceus.db import Database
 from lynceus.webui.app import create_app
 from tests.test_casefile_query import BYSTANDER, NESTED_BYSTANDER, TARGET, _add_evidence, _seed
@@ -30,7 +30,11 @@ pytestmark = pytest.mark.webui
 def client(tmp_path):
     db, alert_id = _seed(tmp_path)
     _add_evidence(db, alert_id, TARGET)
-    app = create_app(Config(db_path=str(tmp_path / "case.db")), db)
+    cfg = Config(
+        db_path=str(tmp_path / "case.db"),
+        co_observation=CoObservationConfig(enabled=True),
+    )
+    app = create_app(cfg, db)
     with TestClient(app) as c:
         yield c
     db.close()
@@ -125,3 +129,38 @@ def test_the_route_and_the_cli_agree_on_what_is_disclosed(client, tmp_path):
     with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
         streamed = set(zf.namelist())
     assert streamed == on_disk
+
+
+def _all_bundle_bytes(resp) -> bytes:
+    with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
+        assert zf.namelist(), "an empty zip would make this vacuous"
+        return b"".join(zf.read(n) for n in zf.namelist())
+
+
+def test_co_observers_are_not_exported_when_the_capability_is_disabled(tmp_path):
+    """co_observation.enabled is a security control: with it off the panel 404s,
+    and the case-file download was still a way round it. Blind review
+    2026-12-12. The default Config has it off."""
+    from tests.test_casefile_query import WATCHLISTED_NEIGHBOUR
+
+    db, alert_id = _seed(tmp_path)
+    with TestClient(create_app(Config(db_path=str(tmp_path / "case.db")), db)) as c:
+        body = _all_bundle_bytes(c.get(f"/devices/{TARGET}/case-file.zip"))
+    db.close()
+    assert WATCHLISTED_NEIGHBOUR.encode() not in body
+    assert b"co-observation is not enabled" in body
+
+
+def test_co_observers_are_exported_when_the_capability_is_enabled(tmp_path):
+    from lynceus.config import CoObservationConfig
+    from tests.test_casefile_query import WATCHLISTED_NEIGHBOUR
+
+    db, alert_id = _seed(tmp_path)
+    cfg = Config(
+        db_path=str(tmp_path / "case.db"),
+        co_observation=CoObservationConfig(enabled=True),
+    )
+    with TestClient(create_app(cfg, db)) as c:
+        body = _all_bundle_bytes(c.get(f"/devices/{TARGET}/case-file.zip"))
+    db.close()
+    assert WATCHLISTED_NEIGHBOUR.encode() in body

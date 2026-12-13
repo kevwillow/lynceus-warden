@@ -29,9 +29,12 @@ def generate_token() -> str:
 def constant_time_compare(a: str, b: str) -> bool:
     if not isinstance(a, str) or not isinstance(b, str):
         return False
-    if len(a) != len(b):
+    # Bytes, not str: compare_digest raises TypeError on non-ASCII str, which
+    # turned a junk token into a 500 instead of a 403.
+    a_bytes, b_bytes = a.encode("utf-8"), b.encode("utf-8")
+    if len(a_bytes) != len(b_bytes):
         return False
-    return secrets.compare_digest(a, b)
+    return secrets.compare_digest(a_bytes, b_bytes)
 
 
 def get_csrf_token(request) -> str:
@@ -329,7 +332,15 @@ class CSRFMiddleware:
             return
 
         if header_token and constant_time_compare(cookie_value, header_token):
-            await self.app(scope, receive, send)
+            # The body ceiling applies here too. The token is self-issued, so a
+            # header match proves nothing about the caller, and passing the
+            # request straight through let Form(...) buffer a body of any size
+            # on the auth-exempt POST /login.
+            body = await _read_body(receive)
+            if body is None:
+                await _send_413(send)
+                return
+            await self.app(scope, _replay_receive(body), send)
             return
 
         if content_type.startswith("application/x-www-form-urlencoded"):

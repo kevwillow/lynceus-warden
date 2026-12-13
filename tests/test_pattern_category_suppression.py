@@ -869,3 +869,53 @@ def test_plant_suppress_pattern_categories_suppresses_when_both_halves_match(
     assert hits == [], (
         f"the conjunction is supposed to suppress this row, but it fired: {hits}"
     )
+
+
+# ---------------------------------------------------------------------------
+# ble_uuid: the engine looked the key up as "ble_service_uuid" (blind review
+# 2026-12-12). The documented key, the DB pattern_type and /settings all say
+# "ble_uuid", so an operator who wrote it saw the rows reported suppressed
+# while the engine kept alerting. Driven through evaluate(), not the helper.
+# ---------------------------------------------------------------------------
+
+_UUID = "0000fd5a-0000-1000-8000-00805f9b34fb"
+
+
+@pytest.fixture
+def db_with_ble_uuid_row(tmp_path):
+    db = Database(str(tmp_path / "pkt_suppress_uuid.db"))
+    with db._conn:
+        db._conn.execute(
+            "INSERT INTO watchlist(pattern, pattern_type, severity, description) "
+            f"VALUES ('{_UUID}', 'ble_uuid', 'high', 'tracker uuid')"
+        )
+        wid = db._conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        db.upsert_metadata(
+            wid, {"argus_record_id": "feedfacecafebeef", "device_category": CATEGORY}
+        )
+    yield db
+    db.close()
+
+
+def _ble_uuid_hits(db, overrides):
+    obs = DeviceObservation(
+        mac=MAC, device_type="ble", first_seen=1, last_seen=2, rssi=-60,
+        ssid=None, oui_vendor=None, is_randomized=False, ble_service_uuids=(_UUID,),
+    )
+    rs = Ruleset(rules=[Rule(name="del_uuid", rule_type="ble_uuid", severity="low", patterns=[])])
+    return evaluate(rs, obs, is_new_device=False, db=db, severity_overrides=overrides)
+
+
+def test_ble_uuid_row_alerts_without_an_override(db_with_ble_uuid_row):
+    hits = _ble_uuid_hits(db_with_ble_uuid_row, None)
+    assert len(hits) == 1
+    # A delegating hit carries the row it matched, so the poller need not guess.
+    assert hits[0].matched_watchlist_id is not None
+
+
+@pytest.mark.parametrize("key", ["ble_uuid", "ble_service_uuid"])
+def test_ble_uuid_pattern_category_suppression_reaches_the_engine(db_with_ble_uuid_row, key):
+    """'ble_uuid' is the documented key; 'ble_service_uuid' is the one that
+    happened to work before the fix, so it keeps working as an alias."""
+    cfg = RuntimeSeverityOverride(suppress_pattern_categories={key: frozenset({CATEGORY})})
+    assert _ble_uuid_hits(db_with_ble_uuid_row, cfg) == []

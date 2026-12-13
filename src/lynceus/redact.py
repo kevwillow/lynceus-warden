@@ -167,6 +167,17 @@ def _strip_url_userinfo(raw: str) -> str | None:
     return f"{quote}{new_url}{quote}{comment}"
 
 
+def _url_has_credential(value: object) -> bool:
+    """True when a URL-field value still carries userinfo, a query or a fragment."""
+    if not isinstance(value, str) or value.strip() in _EMPTY_VALUE_TOKENS:
+        return False
+    try:
+        parts = urlsplit(value.strip())
+    except ValueError:
+        return True  # unparseable: can't prove it clean
+    return "@" in parts.netloc or bool(parts.query) or bool(parts.fragment)
+
+
 def redact_yaml_config(filename: str, content: str) -> tuple[str, list[str]]:
     """Return ``(redacted_content, redacted_field_names)`` for a config file.
 
@@ -315,6 +326,8 @@ def _secret_values_surviving(text: str) -> list[str]:
         if isinstance(node, dict):
             for key, value in node.items():
                 child = f"{path}.{key}" if path else str(key)
+                if str(key) in _URL_FIELDS and _url_has_credential(value):
+                    survivors.append(child)
                 if str(key) in _SECRET_FIELDS and not isinstance(value, (dict, list)):
                     rendered = "" if value is None else str(value)
                     if (
@@ -356,7 +369,12 @@ def _redact_semantically(
                 value = node[key]
                 # Scrubbed by VALUE as well as by key name, so a credential
                 # parked under an innocent key via a YAML anchor goes too.
-                if not isinstance(value, (dict, list)) and str(value) in known:
+                # URL fields are cleaned, not blanked: the host stays useful.
+                if str(key) in _URL_FIELDS and _url_has_credential(value):
+                    cleaned = _strip_url_userinfo(value.strip())
+                    node[key] = cleaned if cleaned is not None else REDACTED_PLACEHOLDER
+                    changed.append(f"{key}:userinfo")
+                elif not isinstance(value, (dict, list)) and str(value) in known:
                     node[key] = REDACTED_PLACEHOLDER
                     changed.append(str(key))
                 elif str(key) in _SECRET_FIELDS and not isinstance(value, (dict, list)):

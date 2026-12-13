@@ -6,6 +6,82 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The daemon crashed at startup when `allowlist.yaml` was corrupt and ntfy was
+  configured.** The page it sends in that case has an em-dash in its title, and
+  HTTP headers are latin-1, so the send raised `UnicodeEncodeError` out of
+  `Poller.__init__` instead of telling you. Titles that are not plain printable
+  ASCII are now sent RFC 2047-encoded, which also stops a CR/LF in a title from
+  being refused. Found by a blind review (2026-12-12).
+- **`lynceus-export-config` could ship a password from `kismet_url` or
+  `ntfy_url` while its manifest said it was redacted.** When a secret in another
+  key forced the parse-and-rewrite fallback, that fallback re-read the original
+  file and scrubbed only the secret keys, so `https://user:pass@host` came back
+  intact. The check that a redacted file is really clean now inspects the two
+  URL keys too, and the fallback strips their userinfo, query and fragment.
+- **`evidence_store_gps: false` still stored your GPS position.** The four
+  `gps_*` columns were left empty, but the full Kismet record saved beside them
+  kept its location block, and `/alerts/{id}` showed it. With the setting off
+  (the default), location keys are now stripped from the stored record too.
+  ⚠️ Evidence rows written before this release still hold it until
+  `evidence_retention_days` prunes them.
+- **The case-file download ignored `co_observation.enabled: false`.** That
+  setting hides the co-observation panel because the association graph is
+  sensitive, but `GET /devices/{mac}/case-file.zip` still computed and shipped
+  co-observers for any MAC. Case files, from the web and from
+  `lynceus-export-case`, now look up co-observers only when it is enabled, and
+  otherwise say they were not looked up.
+- **The 1 MiB request-body ceiling did not apply when the CSRF token came in
+  the `X-CSRF-Token` header.** That path passed the request straight through,
+  so an unauthenticated `POST /login` with a self-issued cookie and header could
+  send a body of any size and have it buffered in memory. The ceiling now
+  applies to both ways of presenting the token.
+- **A failed ntfy send for a device seen only once was never retried.** The
+  only retry rode on the same rule firing for the same device again, which a
+  passing device, or the first-seen rule, never does. Each poll tick now
+  retries undelivered alerts that are between 30 seconds and an hour old,
+  unacknowledged, and under the 4-attempt cap. It stops at the first failure,
+  so an ntfy outage costs one timeout per tick. A late push says it is
+  delayed and when the alert was detected.
+- **`install.sh --system` made the service user own the code root runs.** It
+  chowned `/opt/lynceus` (the venv behind `/usr/local/bin/lynceus-*`) to
+  `lynceus`, and root runs those commands via `sudo`. The daemon never writes
+  there, so the venv is now `root:root`, and re-running the installer repairs
+  an existing install.
+- **`suppress_pattern_categories: {ble_uuid: [...]}` suppressed nothing.** The
+  engine looked BLE UUID rows up under `ble_service_uuid`, while the docs, the
+  watchlist and `/settings` all say `ble_uuid`. So `/settings` showed those rows
+  as suppressed while they kept alerting. `ble_uuid` now works, and
+  `ble_service_uuid` keeps working as an alias.
+- **Find My alerts were labelled with the generic Apple watchlist row.** The
+  poller re-resolved a watchlist row from every field of the observation, so an
+  `apple_find_my` alert, which matches no row, picked up the bundled Argus
+  `0x004C` (Apple, category unknown) entry by manufacturer id. The push then
+  carried that vendor and confidence, and `/alerts/{id}` linked to it. Each hit
+  now carries the row it actually matched. An observation that trips two rules
+  also no longer gives the second alert the first one's row.
+- **The BLE bridge kept only the last advert from each device per flush
+  window.** A Find My tracker's "separated" advert followed by a plain one lost
+  its class before the rules saw it, and a scan response without service UUIDs
+  wiped the UUIDs. Adverts are now merged: the highest-priority class, the union
+  of UUIDs and company ids, and the strongest RSSI in the window.
+- **Case files mangled every 128-bit UUID and missed hyphenated MACs.** The
+  address net matched the last 12 hex digits of a UUID as a bare MAC, so
+  Bluetooth service UUIDs came out as `...-8000-[address withheld]` and the
+  redaction count was inflated. A MAC written `aa-bb-cc-dd-ee-ff` was not caught
+  at all. UUIDs now pass through intact and the hyphen spelling is redacted.
+- **Two near-simultaneous "watch" clicks on one device gave a 500.** The
+  handler for the second one checked for text SQLite never produces, so the
+  database error escaped. The second click now gets the normal "already has an
+  active watchful entry" refusal.
+- **A non-ASCII CSRF or setup token gave a 500 instead of a 403.** Python's
+  constant-time compare raises on non-ASCII text, so tokens are now compared
+  as bytes.
+- **CSV exports let a formula through behind a tab, CR or leading spaces.**
+  Cells starting with a tab or carriage return, or with spaces before `=`, `+`,
+  `-` or `@`, are now neutralised like the four plain prefixes.
+
 ## [1.5.1] - 2026-09-17
 
 ### Fixed

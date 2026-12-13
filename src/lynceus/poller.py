@@ -550,8 +550,9 @@ def _retry_watchful_escalation(
 ) -> None:
     """Re-send an escalation the operator was never actually told about.
 
-    ⭐ The main alert path gets its retry for free: the rule fires again next
-    tick and the dedup lookup finds the undelivered row. The escalation has no
+    ⭐ The main alert path is retried when the rule fires again (the dedup
+    lookup finds the undelivered row) and, for hits that never recur, by
+    ``retry_undelivered_alerts`` once per tick. The escalation has no
     such driver, because `escalate_watchful_recurrence` fires exactly once per
     entry. So the retry has to be driven by the thing that is still happening —
     seeing the device again.
@@ -669,6 +670,10 @@ def build_kismet_client(config: Config) -> KismetClient:
         api_key=config.kismet_api_key,
         timeout=config.kismet_timeout_seconds,
     )
+
+
+#: Rule types that never match a watchlist row, so an alert from one links to none.
+_RULE_TYPES_WITHOUT_A_ROW = frozenset({"new_non_randomized_device", "ble_device_class"})
 
 
 def process_observation(
@@ -1187,8 +1192,15 @@ def process_observation(
     )
     if shadow_hits:
         _record_shadow_hits(db, shadow_hits, now_ts)
+    # A DB-delegating rule already knows the row it matched (hit.matched_watchlist_id).
+    # Only an inline-pattern hit needs a lookup, and rule types that match no
+    # watchlist row get none: re-resolving across every field of the
+    # observation stamped Find My alerts with the generic Apple 0x004C row.
     matched_watchlist_id: int | None = None
-    if any(h.rule_type != "new_non_randomized_device" for h in hits):
+    if any(
+        h.matched_watchlist_id is None and h.rule_type not in _RULE_TYPES_WITHOUT_A_ROW
+        for h in hits
+    ):
         matched_watchlist_id = db.resolve_matched_watchlist_id(
             mac=obs.mac,
             ssid=obs.ssid,
@@ -1262,9 +1274,12 @@ def process_observation(
                     recent["id"],
                     int(recent.get("notify_attempts") or 0) + 1,
                 )
-        hit_match_id = (
-            matched_watchlist_id if hit.rule_type != "new_non_randomized_device" else None
-        )
+        if hit.matched_watchlist_id is not None:
+            hit_match_id = hit.matched_watchlist_id
+        elif hit.rule_type in _RULE_TYPES_WITHOUT_A_ROW:
+            hit_match_id = None
+        else:
+            hit_match_id = matched_watchlist_id
         if retry_alert is not None:
             # Reuse the row; do NOT re-capture evidence, which is keyed to the
             # original alert id and already stored.
@@ -1670,6 +1685,78 @@ def _compose_heartbeat(db: Database, config: Config, *, now_ts: int) -> tuple[bo
         + "; ".join(problems)
         + f". ({seen} sighting(s) in the last {window}, {last_alert}.)"
     )
+
+
+#: A row younger than this may still be mid-send by the writer that created it
+#: (the ntfy timeout is 10 s), so the sweep leaves it alone.
+_RETRY_SWEEP_MIN_AGE_SECONDS = 30
+#: Past this, a push would arrive too late to act on; the alert stays visible
+#: as undelivered on /settings and in the heartbeat instead.
+_RETRY_SWEEP_MAX_AGE_SECONDS = 3600
+_RETRY_SWEEP_LIMIT = 10
+
+
+def retry_undelivered_alerts(db: Database, notifier: Notifier, *, now_ts: int) -> int:
+    """Retry alerts whose send failed, once per tick. Returns how many were delivered.
+
+    The retry inside ``process_observation`` rides on the same hit firing
+    again, which a device seen once, or a first-seen rule, never does. This
+    sweep covers those. It claims each row through the same compare-and-swap
+    as that path, so the two never send one alert twice, and it stops at the
+    first failure: if ntfy is still down, one bounded attempt per tick is
+    enough, rather than one timeout per pending row.
+    """
+    try:
+        rows = db.list_retryable_alerts(
+            since_ts=now_ts - _RETRY_SWEEP_MAX_AGE_SECONDS,
+            until_ts=now_ts - _RETRY_SWEEP_MIN_AGE_SECONDS,
+            max_attempts=NOTIFY_MAX_ATTEMPTS,
+            limit=_RETRY_SWEEP_LIMIT,
+        )
+    except Exception as e:
+        logger.warning("undelivered-alert retry lookup failed: %s", e)
+        return 0
+    delivered = 0
+    for row in rows:
+        alert_id = int(row["id"])
+        try:
+            if db.record_alert_notify_attempt(
+                alert_id, expected_attempts=int(row["notify_attempts"])
+            ) is None:
+                continue  # another writer claimed it
+        except Exception as e:
+            logger.warning("retry claim failed for alert %s: %s", alert_id, e)
+            continue
+        suffix = ""
+        if row.get("matched_watchlist_id") is not None:
+            try:
+                md = db.get_metadata_by_watchlist_id(int(row["matched_watchlist_id"]))
+                suffix = build_metadata_suffix(md)
+            except Exception:
+                suffix = ""
+        detected = time.strftime("%Y-%m-%d %H:%M", time.localtime(int(row["ts"])))
+        try:
+            ok = notifier.send(
+                severity=row["severity"],
+                title=f"lynceus: {str(row['severity']).upper()} alert",
+                message=f"{row['message']}{suffix} (delayed: detected {detected})",
+            )
+        except Exception as e:
+            logger.warning("retry send raised for alert %s: %s", alert_id, e)
+            ok = False
+        if not ok:
+            logger.warning(
+                "retry of undelivered alert %s failed; leaving the rest for the next tick",
+                alert_id,
+            )
+            break
+        try:
+            db.mark_alert_notified(alert_id, now_ts=now_ts)
+        except Exception as e:
+            logger.warning("Delivered alert %s but failed to stamp it: %s", alert_id, e)
+        delivered += 1
+        logger.info("delivered previously undelivered alert %s", alert_id)
+    return delivered
 
 
 def maybe_emit_heartbeat(
@@ -2623,6 +2710,9 @@ def poll_once(
         maybe_emit_heartbeat(db, config, notifier, now_ts=now_ts)
     except Exception as e:
         logger.warning("Heartbeat emit failed: %s", e)
+    # Alerts whose send failed and whose hit will not recur (a device seen
+    # once, a first-seen rule) get their retry here. Self-guarding.
+    retry_undelivered_alerts(db, notifier, now_ts=now_ts)
     # Same daily cadence for sightings, and a no-op unless the operator has
     # opted in -- sightings_retention_days defaults to None, meaning never
     # prune, which is what every install has always done. Wrapped defensively

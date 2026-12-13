@@ -1561,3 +1561,57 @@ is unknown. `_DRONE_ID_PATHS` is unchanged until a live capture proves it.
   mirror are all in place and tested; this is the one runtime fact that can only
   come from real hardware. Likely confirmed alongside the BLE advertisement-
   payload bridge above.
+
+## Case files name co-observers matched by generic watchlist prefixes (2026-12-12)
+
+Found by a blind review (glm-5.4 finding 2, part 2) and confirmed in code:
+`casefile/query.py:_resolve_co_observers` names a co-observed device in full when
+`db.resolve_matched_watchlist_id(mac=...)` finds any row. That includes the ~17.8k generic
+`mac_range` and `oui` rows that have `device_category=unknown` and whose rules ship commented
+out. So with `co_observation.enabled: true`, a bystander's phone that matches a generic
+manufacturer prefix can be named in a document meant for a third party. The bundle README
+already says a named device is "one the watchlist SELECTED, not one individually verified",
+so this is a design call, not a silent bug: name only matches reachable by an enabled rule, or
+exclude `unknown`-category prefix rows. Needs Kev's decision. The capability is off by
+default, and since 2026-12-12 a case file respects that.
+
+## Blind review 2026-12-12: confirmed, not fixed in the first batch
+
+Six blind reviews (claude-opus, claude-sonnet, codex, gemini-cli, glm-5.4, glm-5.4-skeptical) of v1.5.1.
+Each item below was checked against main a15e503 and holds. The first batch fixed the crash,
+the leaks, the bypasses, the lost-alert retry and the other higher items; these remain.
+
+- **A second writer can send an in-flight alert again** (codex). The claim CAS increments
+  attempts before the send, so the BLE bridge and the poller can each win a claim on the same
+  row within one send window. Worst case: a duplicate push. Needs a claim lease (a column, so a
+  migration).
+- **ntfy sends are synchronous in the poll tick** (codex). With a 10 s timeout, a batch of new
+  hits during an ntfy outage delays the tick by N × 10 s. The retry sweep stops at its first
+  failure; the first-send path does not.
+- **Unauthenticated `/healthz.json` names suppressed vendors and categories and inert or snoozed
+  pattern types** (glm 11.1), which maps detection blind spots. `app.py` around line 2250.
+- **The soft-allowlist override path re-runs every rule** (opus), so `new_non_randomized_device`
+  also fires for a device whose soft match was overridden. `poller.py` around line 830.
+- **The web wizard's `POST /apply` builds the config without `previous_heartbeat`** (glm 9.2),
+  unlike review and preview: `setup/web/review.py:204`. On `--web --reconfigure` it can write
+  `heartbeat_enabled: false` over `true`. Items 9.1, 9.3 and 9.4 are not checked.
+- **The Argus import commits twice per row** (glm 13.1), watchlist then metadata, so it is slow
+  on SD cards and not atomic per row.
+- **`import fcntl` at the top level of `allowlist.py`** (glm 14) breaks Windows dev, which
+  `docs/WINDOWS_DEV.md` documents.
+- **`--purge` leaves `/var/log/lynceus` and the `/opt/lynceus` directory** (glm 12.3).
+- **`systemd/lynceus.service` has no `SupplementaryGroups=bluetooth`** (glm 12.5). Plausible
+  D-Bus denial for the BLE bridge under system scope. Not run. Matters for home presence.
+- **`lynceus-ui-passwd` is shown without `sudo -u lynceus`** in `webui/server.py:69` and
+  `docs/CONFIGURATION.md:298` (glm 12.1); run as root it writes a `ui_auth.json` the UI can't read.
+- **Migrations:** the column-loss check runs after `executescript` has committed, and the two
+  daemons can migrate concurrently on upgrade (glm 5.3, 5.4).
+- **The CSRF cookie parser doesn't strip quotes like the session parser does** (opus). It
+  fails closed.
+- **Doc drift:** the README badge and status say v1.2.0 (the package is 1.5.1); the `auth.py`
+  docstring says 42 routes (there are 45); the `rules.yaml` header omits `ble_device_class`;
+  `rules.yaml` still says "63 rows"; placeholder rules (`DE:AD:BE:EF:00:01`, rogue SSIDs) ship
+  enabled (opus, sonnet).
+
+Not checked, so not claimed either way: glm 5.1, 9.1, 9.3, 9.4, 11.2, 12.2, 12.4, 13.2, 13.3 and the
+"minutiae" in 14; glm-skeptical 10, 13, 15, 16 and 17 to 20.

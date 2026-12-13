@@ -109,8 +109,9 @@ def test_token_validated_via_compare_digest(monkeypatch):
         resp = client.get(f"/?token={TOKEN}")
     assert resp.status_code == 200
     assert calls, "compare_digest was not invoked on a valid token"
-    # Both arguments must equal the configured token.
-    assert all(provided == TOKEN and stored == TOKEN for provided, stored in calls)
+    # Both arguments must equal the configured token (compared as UTF-8 bytes).
+    expected = TOKEN.encode()
+    assert all(provided == expected and stored == expected for provided, stored in calls)
 
 
 @pytest.mark.webui
@@ -505,3 +506,12 @@ def test_run_wizard_server_auto_opens_by_default(monkeypatch, tmp_path):
     assert fired.wait(timeout=3.0), "browser auto-open never fired"
     assert len(opened) == 1
     assert opened[0].startswith("http://127.0.0.1:8766/?token=")
+
+
+def test_a_non_ascii_token_of_the_right_length_is_403_not_500():
+    """compare_digest raises TypeError on non-ASCII str. Blind review 2026-12-12."""
+    app = _make_app()
+    bad = "é" * len(TOKEN)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        resp = client.get("/", params={"token": bad})
+    assert resp.status_code == 403
