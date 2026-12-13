@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **Kismet and ntfy requests followed redirects.** A redirect from the Kismet
+  URL carried the API key cookie to the redirect target, and a redirected ntfy
+  POST was re-sent as a GET elsewhere and counted as delivered. Neither follows
+  redirects now: Kismet reports a failed fetch, and ntfy reports the 3xx as a
+  failed send. Found by an audit (2026-12-12).
 - **The web UI sent no `Referrer-Policy` or `X-Content-Type-Options`.** Following
   the footer's source-code link sent the current page's URL, which can name a
   device's MAC, to another site. Responses now carry

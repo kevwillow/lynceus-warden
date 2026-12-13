@@ -452,7 +452,7 @@ def test_send_ACTUALLY_uses_the_maps_rather_than_merely_declaring_them(monkeypat
     class _Response:
         status_code = 200
 
-    def _fake_post(url, data=None, headers=None, timeout=None):
+    def _fake_post(url, data=None, headers=None, timeout=None, allow_redirects=True):
         captured["headers"] = headers
         return _Response()
 
@@ -502,7 +502,7 @@ def test_a_priority_override_does_not_silently_discard_the_severity_tag():
 
     monkeypatch_target = notify_module.requests
 
-    def _fake_post(url, data=None, headers=None, timeout=None):
+    def _fake_post(url, data=None, headers=None, timeout=None, allow_redirects=True):
         captured["headers"] = headers
         return _Response()
 

@@ -804,6 +804,12 @@ class KismetClient:
         # tick. Auth (4xx) failures are caller's problem — retrying won't
         # change the answer — so they are NOT in status_forcelist.
         self._session = requests.Session()
+        # ⛔ No redirects. The API key rides in a per-request cookie, and
+        # requests re-sends those to a redirect target on another host. Kismet
+        # does not redirect its API, so a redirect is a misconfiguration or an
+        # attack; TooManyRedirects surfaces it as a failed fetch (audit
+        # 2026-12-12).
+        self._session.max_redirects = 0
         retry = Retry(
             total=3,
             backoff_factor=0.5,

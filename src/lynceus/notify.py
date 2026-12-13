@@ -193,6 +193,10 @@ class NtfyNotifier(Notifier):
                 data=message.encode("utf-8"),
                 headers=headers,
                 timeout=self.timeout,
+                # A redirect is a failed send, not one to follow: requests
+                # turns a redirected POST into a GET elsewhere and reported it
+                # delivered (audit 2026-12-12). Only a 2xx counts, below.
+                allow_redirects=False,
             )
         except requests.exceptions.RequestException as e:
             logger.warning("ntfy POST to %s failed: %s", safe_url, type(e).__name__)
