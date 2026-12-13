@@ -1673,3 +1673,20 @@ the ntfy non-ASCII crash (#300), `?token=` in the Referer (#301).
 - **GitHub Actions are pinned by tag (`@v4`, `@v7`), not by commit SHA.** Kev's call.
 - **Checked, no change:** `/static/../<route>` matches the wizard's static exemption, but
   the router then answers 404; no wizard route is reached without the token.
+
+## Codex cold review 2026-12-13: not fixed
+
+Fixed in the same branch: a total deadline on each ntfy send.
+
+- **Alert delivery still runs on the poll path.** Each send now stops at its 10 s deadline, but a
+  tick with many alerts against a dead ntfy server waits up to 10 s per alert. Moving delivery to
+  its own worker is a design change. Kev's call.
+- **Two operator notices ignore a failed send** (`poller.py`): the allowlist-failed-to-load notice
+  and the "Kismet reachable again" notice. The recovery path logs "sent recovery notification"
+  whatever `send` returned, then clears its state, so a failed recovery notice is never retried.
+  Predates this branch.
+- **`--reconfigure` repoints a relocated DB or allowlist at the defaults.** Already registered:
+  Finding 36, decision 8 under "Reserved for Kev" in `docs/AUDIT_REGISTER.md`.
+- **Checked, already handled:** the plain-HTTP remote UI warns at start and is documented in
+  `docs/DEPLOYMENT.md`; the narrow default rule coverage is stated in the README and flagged
+  on `/settings`.
