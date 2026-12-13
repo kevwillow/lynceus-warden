@@ -185,6 +185,8 @@ def test_capture_extracts_rssi_history_60_samples(db, alert_id):
     timestamps = [e["ts"] for e in history]
     assert max(timestamps) == 2000
     assert min(timestamps) == 2000 - 59
+    # Oldest-first, as the docstring promises (cold review 2026-12-12).
+    assert timestamps == sorted(timestamps)
 
 
 def test_capture_rssi_history_null_when_signal_rrd_absent(db, alert_id):

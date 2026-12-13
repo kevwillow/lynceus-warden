@@ -18,14 +18,14 @@
     <p id="wizard-progress-error" class="wizard-error" hidden>
       Lost the progress stream. The apply may still be running;
       reload this page or jump to the
-      <a href="{{ url_with_token('/apply-complete') }}">completion
+      <a href="/apply-complete">completion
       summary</a> if it has finished.
     </p>
   </article>
   <script nonce="{{ request.state.csp_nonce }}">
     (function () {
-      var streamUrl = {{ url_with_token('/apply-stream') | tojson }};
-      var completeUrl = {{ url_with_token('/apply-complete') | tojson }};
+      var streamUrl = "/apply-stream";
+      var completeUrl = "/apply-complete";
       var stepsList = document.getElementById("wizard-progress-steps");
       var connecting = document.getElementById("wizard-progress-connecting");
       var errorMsg = document.getElementById("wizard-progress-error");

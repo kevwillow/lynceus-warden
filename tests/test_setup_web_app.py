@@ -196,11 +196,11 @@ def test_cancel_redirects_to_progress_when_apply_running():
     session.apply_state = "running"
     # Touch a piece of session state so we can prove it survived.
     session.answers["kismet_url"] = "http://localhost:2501"
-    with TestClient(app, follow_redirects=False) as client:
-        resp = client.get(f"/cancel?token={TOKEN}")
+    with TestClient(app, follow_redirects=False, cookies={"lynceus_setup_token": TOKEN}) as client:
+        resp = client.get("/cancel")
     assert resp.status_code == 303
     assert resp.headers["location"].startswith("/apply-progress")
-    assert f"token={TOKEN}" in resp.headers["location"]
+    assert "token=" not in resp.headers["location"]
     # Session not cleared.
     surviving = app.state.session_store.get(TOKEN)
     assert surviving is not None
@@ -219,8 +219,8 @@ def test_cancel_clears_session_from_non_running_states(state):
     session = app.state.session_store.get_or_create(TOKEN)
     session.apply_state = state
     session.answers["kismet_url"] = "http://localhost:2501"
-    with TestClient(app, follow_redirects=False) as client:
-        resp = client.get(f"/cancel?token={TOKEN}")
+    with TestClient(app, follow_redirects=False, cookies={"lynceus_setup_token": TOKEN}) as client:
+        resp = client.get("/cancel")
     assert resp.status_code == 200
     assert "cancelled" in resp.text.lower() or "cancel" in resp.text.lower()
     # Session cleared: a fresh get_or_create yields an empty session.
@@ -515,3 +515,57 @@ def test_a_non_ascii_token_of_the_right_length_is_403_not_500():
     with TestClient(app, raise_server_exceptions=False) as client:
         resp = client.get("/", params={"token": bad})
     assert resp.status_code == 403
+
+
+# ---- token leaves the URL after the first request (cold review 2026-12-12) ----
+
+
+def test_query_token_is_swapped_for_a_cookie_and_stripped_from_the_url():
+    """A token in the URL lands in browser history. The first GET trades it for
+    a cookie and redirects to the same path without it."""
+    app = _make_app()
+    with TestClient(app) as client:
+        resp = client.get("/step/1", params={"token": TOKEN, "x": "1"}, follow_redirects=False)
+        assert resp.status_code == 303
+        assert resp.headers["location"] == "/step/1?x=1"
+        set_cookie = resp.headers["set-cookie"]
+        assert set_cookie.startswith(f"lynceus_setup_token={TOKEN};")
+        assert "httponly" in set_cookie.lower()
+        assert "samesite=strict" in set_cookie.lower()
+        # The cookie alone now authenticates.
+        assert client.get("/").status_code == 200
+
+
+def test_a_wrong_cookie_is_403():
+    app = _make_app()
+    with TestClient(app) as client:
+        client.cookies.set("lynceus_setup_token", "x" * len(TOKEN))
+        assert client.get("/").status_code == 403
+
+
+def test_pages_do_not_put_the_token_in_links():
+    app = _make_app()
+    with TestClient(app) as client:
+        body = client.get("/", headers={"X-Setup-Token": TOKEN}).text
+    assert TOKEN not in body
+    assert "token=" not in body
+
+
+def test_every_response_sends_referrer_policy_no_referrer():
+    app = _make_app()
+    with TestClient(app) as client:
+        ok = client.get("/", headers={"X-Setup-Token": TOKEN})
+        denied = client.get("/")
+    assert ok.headers["referrer-policy"] == "no-referrer"
+    assert denied.headers["referrer-policy"] == "no-referrer"
+
+
+@pytest.mark.parametrize(("host", "warned"), [("0.0.0.0", True), ("127.0.0.1", False)])
+def test_run_wizard_server_warns_plain_http_on_a_remote_bind(
+    monkeypatch, tmp_path, capsys, host, warned
+):
+    _patch_uvicorn_server(monkeypatch)
+    run_wizard_server(
+        host=host, port=8766, scope="user", target_path=tmp_path / "lynceus.yaml", no_browser=True
+    )
+    assert ("plain HTTP" in capsys.readouterr().out) is warned

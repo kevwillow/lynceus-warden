@@ -292,7 +292,12 @@
         {% endif %}
         {% if metadata.source_url %}
           <dt>source_url</dt>
+          {# Only http(s) becomes a link: source_url comes from an Argus import. #}
+          {% if metadata.source_url.strip().lower().startswith(("http://", "https://")) %}
           <dd><a href="{{ metadata.source_url }}" target="_blank" rel="noopener noreferrer">{{ metadata.source_url }}</a></dd>
+          {% else %}
+          <dd>{{ metadata.source_url }}</dd>
+          {% endif %}
         {% endif %}
         {% if metadata.source_excerpt %}
           <dt>source_excerpt</dt>

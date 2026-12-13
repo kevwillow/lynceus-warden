@@ -39,7 +39,8 @@ def _make_app(**overrides):
 
 
 def _client(app):
-    return TestClient(app, follow_redirects=False)
+    # Holds the cookie a browser gets on its first visit (the ?token= swap).
+    return TestClient(app, follow_redirects=False, cookies={"lynceus_setup_token": TOKEN})
 
 
 def _csrf_get(client, path):
@@ -374,7 +375,7 @@ def test_legacy_step_13_redirects_to_step_12():
         resp = c.get(f"/step/13?token={TOKEN}")
     assert resp.status_code == 303
     assert "/step/12" in resp.headers["location"]
-    assert f"token={TOKEN}" in resp.headers["location"]
+    assert "token=" not in resp.headers["location"]
 
 
 @pytest.mark.webui
@@ -483,7 +484,7 @@ def test_rules_page_carries_select_all_rule_types_checkbox():
 @pytest.mark.parametrize("path", ["/step/11", "/step/12"])
 def test_severity_rules_routes_require_token(path):
     app = _make_app()
-    with _client(app) as c:
+    with TestClient(app, follow_redirects=False) as c:
         assert c.get(path).status_code == 403
         assert c.post(path).status_code == 403
 

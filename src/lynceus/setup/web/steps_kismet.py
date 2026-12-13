@@ -53,14 +53,13 @@ def _session(request: Request):
 
 
 def _redirect(request: Request, path: str) -> RedirectResponse:
-    """303 redirect that carries the setup token forward.
+    """303 redirect; the setup-token cookie authenticates the follow-up GET.
 
     303 (not 302) because the operator just submitted a form; we want
     the browser to issue a GET on follow-through so a refresh on the
     next page doesn't resubmit.
     """
-    token = request.app.state.setup_token
-    return RedirectResponse(f"{path}?token={token}", status_code=303)
+    return RedirectResponse(path, status_code=303)
 
 
 def _render(request: Request, name: str, **context) -> HTMLResponse:

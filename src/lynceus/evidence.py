@@ -189,7 +189,8 @@ def _extract_rssi_history(kismet_record: dict) -> list[dict] | None:
     last_time = rrd.get(_RRD_LAST_TIME_KEY)
     if not isinstance(minute_vec, list) or not isinstance(last_time, int):
         return None
-    return [{"ts": last_time - i, "rssi": v} for i, v in enumerate(reversed(minute_vec))]
+    newest_first = [{"ts": last_time - i, "rssi": v} for i, v in enumerate(reversed(minute_vec))]
+    return newest_first[::-1]
 
 
 def _extract_gps(kismet_record: dict) -> dict[str, Any]:

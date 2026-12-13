@@ -35,7 +35,8 @@ def _make_app(**overrides):
 
 
 def _client(app):
-    return TestClient(app, follow_redirects=False)
+    # Holds the cookie a browser gets on its first visit (the ?token= swap).
+    return TestClient(app, follow_redirects=False, cookies={"lynceus_setup_token": TOKEN})
 
 
 def _seed(app, *, state: str, report: ApplyReport | None):
@@ -373,8 +374,8 @@ def test_complete_rerun_button_posts_to_apply():
     with _client(app) as c:
         resp = c.get(f"/apply-complete?token={TOKEN}")
     body = resp.text
-    # Form action carries the token so the POST is gated.
-    assert f'action="/apply?token={TOKEN}"' in body
+    # The setup-token cookie gates the POST; the token stays out of the URL.
+    assert 'action="/apply"' in body
     # Method is POST.
     assert 'method="post"' in body
 
@@ -453,7 +454,7 @@ def test_complete_done_button_posts_to_done():
     with _client(app) as c:
         resp = c.get(f"/apply-complete?token={TOKEN}")
     body = resp.text
-    assert f'action="/done?token={TOKEN}"' in body
+    assert 'action="/done"' in body
 
 
 # ---- Re-run disable-on-click (Finding 4.3) -------------------------------
@@ -536,5 +537,5 @@ def test_complete_done_form_disables_button_on_submit():
 @pytest.mark.webui
 def test_complete_requires_token():
     app = _make_app()
-    with _client(app) as c:
+    with TestClient(app, follow_redirects=False) as c:
         assert c.get("/apply-complete").status_code == 403

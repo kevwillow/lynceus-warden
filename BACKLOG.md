@@ -1615,3 +1615,26 @@ the leaks, the bypasses, the lost-alert retry and the other higher items; these 
 
 Not checked, so not claimed either way: glm 5.1, 9.1, 9.3, 9.4, 11.2, 12.2, 12.4, 13.2, 13.3 and the
 "minutiae" in 14; glm-skeptical 10, 13, 15, 16 and 17 to 20.
+
+## Cold review 2026-12-12 (main a15e503): confirmed or checked, not fixed
+
+Two reviews (opus-brief, glm-brief). Fixed in the same branch: the setup token in the URL, the
+split CSRF comment, BLE `is_randomized`, `/watchlist.csv` formula cells, non-http `source_url`
+links, the RSSI history order and the co-observer `over_cap` count.
+
+- **The BLE bridge skips `min_rssi` and the `kismet_sources` filter** (glm 7). Both run only in
+  `poll_once` (`poller.py` around line 2243); the bridge calls `process_observation` directly
+  (`bridges/ble.py` around line 448). `ble_bridge_checks.py` warns that `kismet_sources` will drop
+  bridge observations, which it does not. Turning the source gate on changes live BLE behaviour
+  for anyone relying on the skip, and home presence needs an RSSI floor on this same path, so
+  design them together.
+- **Checked, no change:** the poller's 52 `except Exception` blocks all log or fall back on
+  purpose (display-only suffixes, the banner flush); the setup wizard's `_is_exempt` has no
+  dot-segment guard, but a client resolves `..` before sending and an encoded `%2e%2e` reaches only
+  `StaticFiles`, which returns 404.
+
+Not checked, so not claimed either way: glm 2 (`redact.py:199` skips non-`lynceus.yaml` names),
+glm 10 (unlocked reads on the shared connection; blocking calls in async handlers and the BLE
+loop), glm 11 (connection state after a failed migration rollback), glm 12 (shadow-counter
+read-modify-write, `allowlist_ui.yaml` re-parse per tick, case-file N+1, missing composite
+indexes), and the `deploy/` versus `systemd/` unit drift.

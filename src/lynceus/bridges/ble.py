@@ -161,19 +161,33 @@ def _is_monitor_already_gone(exc: BaseException) -> bool:
     return getattr(exc, "dbus_error", None) == _MONITOR_GONE_DBUS_ERROR
 
 
-def _derive_is_randomized(mac: str) -> bool:
-    """Spike-grade randomized-address guess from the address MSBs.
+def _derive_is_randomized(mac: str, address_type: str | None = None) -> bool:
+    """Whether a BLE address is random rather than public.
 
-    BLE address randomness is signalled by the HCI address-type field, which
-    bleak's AdvertisementData does not surface here; this is a heuristic on the
-    top two bits of the most-significant octet: 0b11 (static random) and 0b01
-    (resolvable private) are treated as randomized. Imperfect for public
-    addresses by design — but is_randomized only feeds the
-    new_non_randomized_device rule, which this increment does not enable, so it
-    has no bearing on capture. Promoted from scripts/spike_ble_bridge.py:106-118.
+    ⛔ BlueZ's ``AddressType`` ("public" or "random") decides when present.
+    is_randomized feeds ``new_non_randomized_device``, which runs on bridge
+    observations, and the bit guess below is wrong for about half of public
+    addresses: their top two bits are just part of the OUI. Cold review
+    2026-12-12.
+
+    Without it (another backend, or BlueZ omitting the property), fall back to
+    the top two bits of the most-significant octet: 0b11 (static random) and
+    0b01 (resolvable private) are treated as randomized.
     """
+    if address_type == "public":
+        return False
+    if address_type == "random":
+        return True
     first_octet = int(mac[:2], 16)
     return (first_octet >> 6) in (0b11, 0b01)
+
+
+def _address_type(device) -> str | None:
+    """BlueZ's ``Device1.AddressType`` from a bleak device, or None."""
+    details = getattr(device, "details", None)
+    props = details.get("props") if isinstance(details, dict) else None
+    value = props.get("AddressType") if isinstance(props, dict) else None
+    return value if isinstance(value, str) else None
 
 
 @dataclass
@@ -202,6 +216,8 @@ class _BufferEntry:
     # rather than in every advertisement, so most adverts in a window decode to
     # None and clearing on those would blank the name before the flush.
     local_name: str | None = None
+    # BlueZ's AddressType for this MAC ("public"/"random"), when bleak gave it.
+    address_type: str | None = None
 
 
 class BleBridge:
@@ -285,6 +301,7 @@ class BleBridge:
         service_uuids,
         service_data,
         local_name=None,
+        address_type: str | None = None,
     ) -> None:
         """Fold one advertisement into the per-MAC buffer (merged; see _BufferEntry)."""
         try:
@@ -321,10 +338,13 @@ class BleBridge:
                 device_class=device_class,
                 drone_id_prefix=drone_id_prefix,
                 local_name=name,
+                address_type=address_type,
             )
         else:
-            # Keep the latest advert's fields; preserve the window's first_seen.
+            # Merge into the window's entry; preserve its first_seen.
             existing.last_seen = now
+            if address_type is not None:
+                existing.address_type = address_type
             if rssi is not None and (existing.rssi is None or rssi > existing.rssi):
                 existing.rssi = rssi
             existing.manufacturer_ids = existing.manufacturer_ids + tuple(
@@ -387,7 +407,7 @@ class BleBridge:
             rssi=entry.rssi,
             ssid=None,
             oui_vendor=None,
-            is_randomized=_derive_is_randomized(mac),
+            is_randomized=_derive_is_randomized(mac, entry.address_type),
             ble_manufacturer_id=self._select_manufacturer_id(entry.manufacturer_ids),
             ble_service_uuids=self._normalize_uuids(entry.service_uuids),
             # ⛔ Gated on capture.ble_friendly_names, mirroring the Kismet path
@@ -486,6 +506,7 @@ class BleBridge:
             # were being captured. That rule's whole corpus is Flock Safety
             # device names, 12 rows and 100% actionable.
             local_name=getattr(advertisement_data, "local_name", None),
+            address_type=_address_type(device),
         )
 
     def _make_scanner(self):  # pragma: no cover - rig-only path
