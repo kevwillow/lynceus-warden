@@ -188,7 +188,24 @@ def create_wizard_app(
             },
         )
 
+    # GET only asks; POST cancels. Cancelling clears the wizard session, and
+    # a GET that changes state can be fired by a prefetch or a stray link
+    # (audit 2026-12-12). The footer's Cancel link lands on the question.
     @app.get("/cancel")
+    async def cancel_confirm(request: Request):
+        return templates.TemplateResponse(
+            request=request,
+            name="cancel_confirm.html",
+            context={
+                "version": __version__,
+                "target_path": str(target_path),
+                "step_titles": STEP_TITLES,
+                "total_steps": TOTAL_STEPS,
+                "step_index": 0,
+            },
+        )
+
+    @app.post("/cancel")
     async def cancel(request: Request):
         # Finding 1.6: refuse Cancel while an apply is mid-pipeline.
         # session_store.clear() would orphan the running

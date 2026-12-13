@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **Opening `/cancel` cancelled the setup wizard.** A plain GET cleared the
+  wizard session, so a link or prefetch could throw away the operator's
+  progress. `GET /cancel` now shows a confirm page, and only its form (a POST
+  with the CSRF token) cancels. Found by an audit (2026-12-12).
 - **Kismet and ntfy requests followed redirects.** A redirect from the Kismet
   URL carried the API key cookie to the redirect target, and a redirected ntfy
   POST was re-sent as a GET elsewhere and counted as delivered. Neither follows
