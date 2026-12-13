@@ -25,7 +25,7 @@
     wizard. You can pre-enable any rule types you want here; the apply step
     will respect them and the counts will populate afterward.
   </article>
-  <form method="post" action="{{ url_with_token('/step/12') }}">
+  <form method="post" action="/step/12">
     <input type="hidden" name="_csrf" value="{{ csrf_token(request) }}">
 
     <section>
@@ -167,7 +167,7 @@
     </section>
 
     <div class="wizard-footer">
-      <a href="{{ url_with_token('/step/11') }}" role="button" class="secondary">&larr; Previous</a>
+      <a href="/step/11" role="button" class="secondary">&larr; Previous</a>
       <button type="submit">Review &rarr;</button>
     </div>
   </form>

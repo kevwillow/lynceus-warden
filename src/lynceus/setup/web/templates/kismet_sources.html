@@ -27,7 +27,7 @@
     </article>
   {% endif %}
 
-  <form method="post" action="{{ url_with_token('/step/4') }}">
+  <form method="post" action="/step/4">
     <input type="hidden" name="_csrf" value="{{ csrf_token(request) }}">
 
     {% if adapter_rows %}
@@ -180,7 +180,7 @@
     {% if unmatched_sources|default([]) %}<input type="hidden" name="confirm_sources" value="1">{% endif %}
 
     <div class="wizard-footer">
-      <a href="{{ url_with_token('/step/3') }}" role="button" class="secondary">&larr; Previous</a>
+      <a href="/step/3" role="button" class="secondary">&larr; Previous</a>
       <button type="submit">{% if unmatched_sources|default([]) %}Continue anyway &rarr;{% else %}Next &rarr;{% endif %}</button>
     </div>
   </form>

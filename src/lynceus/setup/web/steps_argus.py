@@ -3,8 +3,8 @@
 Step 13 (Argus watchlist loading) merged into step 12 (now "Argus
 configuration") in v0.7.7. The route stays mounted so bookmarks and
 browser back-buttons from prior sessions don't dead-end: both GET
-and POST now redirect to /step/12 (with the setup token carried
-forward).
+and POST now redirect to /step/12 (the setup-token cookie authenticates
+it).
 
 The pre-merge body lived here through v0.7.6 Tier 4; the argus
 fields are now captured in the unified rules_post handler in
@@ -24,8 +24,7 @@ if TYPE_CHECKING:
 
 
 def _redirect(request: Request) -> RedirectResponse:
-    token = request.app.state.setup_token
-    return RedirectResponse(f"/step/12?token={token}", status_code=303)
+    return RedirectResponse("/step/12", status_code=303)
 
 
 async def argus_get(request: Request) -> RedirectResponse:

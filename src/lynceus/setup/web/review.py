@@ -109,8 +109,7 @@ def _session(request: Request) -> WizardSession:
 
 
 def _redirect(request: Request, path: str) -> RedirectResponse:
-    token = request.app.state.setup_token
-    return RedirectResponse(f"{path}?token={token}", status_code=303)
+    return RedirectResponse(path, status_code=303)
 
 
 def _render(

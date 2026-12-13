@@ -66,8 +66,8 @@ def test_landing_renders_with_welcome_and_begin_link():
     assert resp.status_code == 200
     body = resp.text
     assert "Welcome to the lynceus-setup wizard" in body
-    # The "Begin" link must carry the token forward.
-    assert f'href="/step/1?token={TOKEN}"' in body
+    # The "Begin" link is a plain path: the cookie carries the token.
+    assert 'href="/step/1"' in body
 
 
 @pytest.mark.webui

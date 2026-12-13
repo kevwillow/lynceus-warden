@@ -1038,3 +1038,25 @@ def test_ntfy_body_type_suffix_preserves_vendor_confidence(tmp_path):
         " | vendor: Flock (OUI: Apple) | confidence: 90 | radio: wifi | category: camera" in m
         for _, _, m in calls
     )
+
+
+@pytest.mark.webui
+@pytest.mark.parametrize(
+    "url", ["javascript:alert(1)", "  JavaScript:alert(1)", "data:text/html,x"]
+)
+def test_alert_detail_non_http_source_url_is_text_not_a_link(tmp_path, url):
+    """source_url comes from an Argus import; only http(s) becomes a link.
+    Cold review 2026-12-12."""
+    app, db = _make_app(tmp_path)
+    try:
+        wid = _add_watchlist(db, "aa:bb:cc:dd:ee:01", "mac", "med")
+        _add_meta(db, wid, source_url=url)
+        aid = _add_alert(db, mac="aa:bb:cc:dd:ee:01", severity="med", matched_watchlist_id=wid)
+        with TestClient(app) as client:
+            r = client.get(f"/alerts/{aid}")
+        assert r.status_code == 200
+        assert 'href="javascript' not in r.text.lower()
+        assert 'href="  javascript' not in r.text.lower()
+        assert 'href="data:' not in r.text
+    finally:
+        db.close()

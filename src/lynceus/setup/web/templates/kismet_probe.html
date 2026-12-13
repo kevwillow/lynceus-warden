@@ -9,11 +9,11 @@
       Source selection on the next page will use OS interface
       enumeration as a fallback.
     </p>
-    <form method="post" action="{{ url_with_token('/step/3') }}">
+    <form method="post" action="/step/3">
       <input type="hidden" name="_csrf" value="{{ csrf_token(request) }}">
       <input type="hidden" name="action" value="continue">
       <div class="wizard-footer">
-        <a href="{{ url_with_token('/step/2') }}" role="button" class="secondary">&larr; Previous</a>
+        <a href="/step/2" role="button" class="secondary">&larr; Previous</a>
         <button type="submit">Next &rarr;</button>
       </div>
     </form>
@@ -28,11 +28,11 @@
         OS interface enumeration.
       {% endif %}
     </p>
-    <form method="post" action="{{ url_with_token('/step/3') }}">
+    <form method="post" action="/step/3">
       <input type="hidden" name="_csrf" value="{{ csrf_token(request) }}">
       <input type="hidden" name="action" value="continue">
       <div class="wizard-footer">
-        <a href="{{ url_with_token('/step/2') }}" role="button" class="secondary">&larr; Previous</a>
+        <a href="/step/2" role="button" class="secondary">&larr; Previous</a>
         <button type="submit">Next &rarr;</button>
       </div>
     </form>
@@ -47,7 +47,7 @@
       and re-run <code>lynceus-setup --reconfigure</code> once Kismet
       is up.
     </p>
-    <form method="post" action="{{ url_with_token('/step/3') }}">
+    <form method="post" action="/step/3">
       <input type="hidden" name="_csrf" value="{{ csrf_token(request) }}">
       <div class="wizard-footer">
         <button type="submit" name="action" value="cancel" class="secondary">Cancel wizard</button>

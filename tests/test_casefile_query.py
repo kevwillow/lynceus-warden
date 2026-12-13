@@ -332,3 +332,40 @@ def test_withheld_evidence_fields_are_counted_not_silently_dropped(
     """Same rule as do_not_publish: exclude, and say that you did."""
     cf = build_case_file(casefile_db_nested_bystander, TARGET, now_ts=NOW, config=CO_OBS_ON)
     assert cf.excluded_counts["evidence_fields_withheld"] >= 1
+
+
+def test_one_device_at_two_locations_is_not_counted_as_over_the_cap():
+    """total_candidates counts (mac, location) rows; the listed side counted
+    distinct MACs, so a device co-observed at two locations reported a phantom
+    dropped co-observer. Cold review 2026-12-12."""
+    from types import SimpleNamespace
+
+    from lynceus.casefile.query import _resolve_co_observers
+
+    def _cand(location_id):
+        return {
+            "mac": "aa:bb:cc:00:00:09",
+            "location_id": location_id,
+            "shared_anchor_runs": 2,
+            "shared_days": 1,
+            "delta_min": 1,
+            "delta_median": 2,
+            "delta_max": 3,
+            "first_shared_ts": 1,
+            "last_shared_ts": 2,
+        }
+
+    db = SimpleNamespace(
+        list_co_observations=lambda *a, **k: {
+            "candidates": [_cand("home"), _cand("work")],
+            "total_candidates": 2,
+            "proximity_seconds": 300,
+            "gap_seconds": 900,
+        },
+        resolve_matched_watchlist_id=lambda **k: None,
+        list_co_observation_pairs=lambda *a, **k: [],
+    )
+    _named, _aggregate, meta = _resolve_co_observers(
+        db, "aa:bb:cc:00:00:01", now_ts=10, since_ts=None, until_ts=None
+    )
+    assert meta["over_cap"] == 0

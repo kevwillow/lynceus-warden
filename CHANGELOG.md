@@ -6,8 +6,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **`/watchlist.csv` wrote `pattern` and `argus_record_id` without the formula
+  guard** the alerts CSV already applies to the same field, so an SSID pattern
+  starting with `=` became a live formula in a spreadsheet. Both are escaped now.
+  Found by a cold review (2026-12-12).
+- **An imported `source_url` that was not http(s) became a live link** on the
+  alert and watchlist detail pages (for example `javascript:`). Only `http://`
+  and `https://` URLs are links now; anything else shows as text. Found by a
+  cold review (2026-12-12).
+- **The setup wizard's token no longer stays in the URL.** Every wizard link,
+  form and redirect carried `?token=<secret>`, so the token sat in browser
+  history on every page. The printed URL still carries it once; the first page
+  load now trades it for an `HttpOnly`, `SameSite=Strict` cookie and redirects
+  to the same page without it. Every wizard page and refusal also sends
+  `Referrer-Policy: no-referrer`, and a `--bind` to a non-loopback address
+  prints a warning that the wizard is plain HTTP. Found by a cold review
+  (2026-12-12).
+
 ### Fixed
 
+- **A case file reported a dropped co-observer that was not dropped** when one
+  device was co-observed at two locations: the cap check compared location rows
+  with distinct devices. Found by a cold review (2026-12-12).
+- **Evidence RSSI history was stored newest-first** although its docstring
+  promised oldest-first. It is oldest-first now; each sample keeps the same
+  timestamp. Rows already stored keep their order. Found by a cold review
+  (2026-12-12).
+- **BLE bridge: `new_non_randomized_device` read about half of public addresses
+  as randomized.** The bridge guessed from the address's top two bits, which
+  for a public address are just part of the vendor prefix, so those devices
+  never alerted, and a non-resolvable random address could. It now uses
+  BlueZ's own `AddressType` when bleak passes it, and keeps the bit guess only
+  as a fallback. Found by a cold review (2026-12-12).
 - **The daemon crashed at startup when `allowlist.yaml` was corrupt and ntfy was
   configured.** The page it sends in that case has an em-dash in its title, and
   HTTP headers are latin-1, so the send raised `UnicodeEncodeError` out of

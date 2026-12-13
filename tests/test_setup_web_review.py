@@ -52,7 +52,8 @@ def _make_app(**overrides):
 
 
 def _client(app):
-    return TestClient(app, follow_redirects=False)
+    # Holds the cookie a browser gets on its first visit (the ?token= swap).
+    return TestClient(app, follow_redirects=False, cookies={"lynceus_setup_token": TOKEN})
 
 
 def _csrf_get(client, path):
@@ -167,7 +168,7 @@ def test_review_redacts_ntfy_topic():
 
 
 @pytest.mark.webui
-def test_review_edit_links_carry_token():
+def test_review_edit_links_are_plain_paths():
     app = _make_app()
     app.state.session_store.get_or_create(TOKEN).answers.update(_valid_answers())
     with _client(app) as c:
@@ -175,7 +176,7 @@ def test_review_edit_links_carry_token():
     body = resp.text
     # Edit links for each section.
     for n in (1, 5, 7, 10, 11, 12):
-        assert f"/step/{n}?token={TOKEN}" in body, f"missing edit link for step {n}"
+        assert f'href="/step/{n}"' in body, f"missing edit link for step {n}"
 
 
 @pytest.mark.webui
@@ -202,7 +203,7 @@ def test_review_surfaces_validation_errors_with_edit_links():
     body = resp.text
     assert "validation errors" in body.lower() or "kismet_url" in body
     # The error gets an edit-step link pointing at step 1.
-    assert f"/step/1?token={TOKEN}" in body
+    assert 'href="/step/1"' in body
 
 
 @pytest.mark.webui
@@ -348,7 +349,7 @@ def test_apply_preview_json_preserves_no_apply_invariant(tmp_path):
 @pytest.mark.webui
 def test_review_route_requires_token():
     app = _make_app()
-    with _client(app) as c:
+    with TestClient(app, follow_redirects=False) as c:
         assert c.get("/review").status_code == 403
 
 
@@ -362,5 +363,5 @@ def test_apply_route_requires_token():
 @pytest.mark.webui
 def test_apply_preview_json_requires_token():
     app = _make_app()
-    with _client(app) as c:
+    with TestClient(app, follow_redirects=False) as c:
         assert c.get("/apply-preview.json").status_code == 403

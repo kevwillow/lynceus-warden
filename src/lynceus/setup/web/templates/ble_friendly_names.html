@@ -8,7 +8,7 @@
     intent (e.g. <code>Kev's iPhone</code>, <code>AirPods Pro</code>),
     so less sensitive than probe SSIDs &mdash; Lynceus default is ON.
   </p>
-  <form method="post" action="{{ url_with_token('/step/6') }}">
+  <form method="post" action="/step/6">
     <input type="hidden" name="_csrf" value="{{ csrf_token(request) }}">
     <fieldset>
       <label>
@@ -64,7 +64,7 @@
       </label>
     </fieldset>
     <div class="wizard-footer">
-      <a href="{{ url_with_token('/step/5') }}" role="button" class="secondary">&larr; Previous</a>
+      <a href="/step/5" role="button" class="secondary">&larr; Previous</a>
       <button type="submit">Next &rarr;</button>
     </div>
   </form>

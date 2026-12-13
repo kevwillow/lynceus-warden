@@ -65,7 +65,8 @@ def _make_app(tmp_path: Path | None = None, **overrides):
 
 
 def _client(app):
-    return TestClient(app, follow_redirects=False)
+    # Holds the cookie a browser gets on its first visit (the ?token= swap).
+    return TestClient(app, follow_redirects=False, cookies={"lynceus_setup_token": TOKEN})
 
 
 def _csrf_get(client, path):
@@ -1243,7 +1244,7 @@ def test_apply_post_create_task_failure_rolls_back_state():
 ])
 def test_new_apply_routes_require_token(path, method):
     app = _make_app()
-    with _client(app) as c:
+    with TestClient(app, follow_redirects=False) as c:
         if method == "GET":
             assert c.get(path).status_code == 403
         else:
