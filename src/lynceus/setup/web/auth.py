@@ -9,7 +9,7 @@ loopback port.
 The query string is only the way in: the printed URL carries the token
 once, and the first GET that presents it is answered with a 303 to the
 same URL without it, setting the cookie. A token left in the URL would sit
-in browser history (cold review 2026-12-12). Every response also sends
+in browser history (cold review 2026-12-12). Every page and refusal also sends
 ``Referrer-Policy: no-referrer``. The wizard is plain HTTP, so on a
 ``--bind`` to a non-loopback address the cookie still crosses the network
 unencrypted; use an SSH tunnel there.
