@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **`lynceus-setup --system` followed symlinks when it handed the database to
+  the daemon.** It runs as root and gave every `lynceus.db*` in the data
+  directory to `lynceus:lynceus` 0640, but that directory is owned by the
+  `lynceus` user, who could plant `lynceus.db-x -> /etc/shadow` and have root
+  hand over the target. Those files are now changed through a descriptor
+  opened with `O_NOFOLLOW`, and anything that is not a regular file is
+  skipped. Found by a cold review (2026-12-12).
 - **`/watchlist.csv` wrote `pattern` and `argus_record_id` without the formula
   guard** the alerts CSV already applies to the same field, so an SSID pattern
   starting with `=` became a live formula in a spreadsheet. Both are escaped now.

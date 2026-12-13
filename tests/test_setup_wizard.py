@@ -3509,6 +3509,24 @@ def _stub_perms(monkeypatch):
         lambda p, m: chmod_calls.append((str(p), m)),
         raising=False,
     )
+    # The DB files are chowned through an O_NOFOLLOW descriptor (a symlink
+    # planted in the lynceus-owned data dir must not be followed), so record
+    # those calls under the path the descriptor names.
+    def _fd_path(fd):
+        return os.readlink(f"/proc/self/fd/{fd}")
+
+    monkeypatch.setattr(
+        wiz.os,
+        "fchown",
+        lambda fd, u, g: chown_calls.append((_fd_path(fd), u, g)),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        wiz.os,
+        "fchmod",
+        lambda fd, m: chmod_calls.append((_fd_path(fd), m)),
+        raising=False,
+    )
 
     fake_grp = MagicMock()
     fake_grp.getgrnam.return_value = MagicMock(gr_gid=2000)

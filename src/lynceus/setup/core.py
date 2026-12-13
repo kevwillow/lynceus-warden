@@ -20,11 +20,13 @@ so the 200 existing setup-wizard tests' import paths keep working.
 
 from __future__ import annotations
 
+import errno
 import importlib.resources
 import logging
 import os
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -302,6 +304,57 @@ def _apply_system_perms_to_dir(
         ) from exc
     os.chown(str(path), uid, gid)
     os.chmod(str(path), mode)
+
+
+def _chown_db_files(db_path: Path, *, owner: str = "lynceus", group: str = "lynceus") -> list[str]:
+    """Give the DB and its sidecars to ``owner:group`` at ``0o640``.
+
+    ⛔ **Through a descriptor opened with O_NOFOLLOW, never by path.** This
+    runs as root inside the data directory, which the lynceus user owns, so
+    that user can plant ``lynceus.db-x -> /etc/shadow``. ``is_file``,
+    ``os.chown`` and ``os.chmod`` all follow symlinks and would hand root's
+    file to the daemon account. A symlink fails the open (ELOOP) and is
+    skipped; anything that is not a regular file is skipped too. Cold review
+    2026-12-12.
+    """
+    import grp
+    import pwd
+
+    try:
+        uid = pwd.getpwnam(owner).pw_uid
+        gid = grp.getgrnam(group).gr_gid
+    except KeyError as exc:
+        raise SetupError(
+            f"User or group '{owner}:{group}' does not exist. "
+            "Run `sudo ./install.sh --system` first to create the system user/group."
+        ) from exc
+    chowned: list[str] = []
+    for candidate in sorted(db_path.parent.glob(db_path.name + "*")):
+        try:
+            fd = os.open(str(candidate), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError as exc:
+            # A symlink (ELOOP), a file gone since the glob (ENOENT) or a
+            # socket (ENXIO) is skipped. Anything else is a real failure: the
+            # DB would stay root-owned, so it must not read as success.
+            if exc.errno in (errno.ELOOP, errno.ENOENT):
+                continue
+            if exc.errno == errno.ENXIO:
+                try:
+                    is_socket = stat.S_ISSOCK(os.lstat(candidate).st_mode)
+                except FileNotFoundError:
+                    continue
+                if is_socket:
+                    continue
+            raise
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                continue
+            os.fchown(fd, uid, gid)
+            os.fchmod(fd, 0o640)
+        finally:
+            os.close(fd)
+        chowned.append(str(candidate))
+    return chowned
 
 
 # --- Defaults ---------------------------------------------------------------
@@ -1827,11 +1880,7 @@ def apply_config(
     # lookup; mode is overridden to 0o640 to keep DB files
     # non-executable.
     if scope == "system" and bundled_ok:
-        chowned: list[str] = []
-        for candidate in sorted(db_path.parent.glob(db_path.name + "*")):
-            if candidate.is_file():
-                _apply_system_perms_to_dir(candidate, mode=0o640)
-                chowned.append(str(candidate))
+        chowned = _chown_db_files(db_path)
         _emit(
             ApplyStep(
                 name="chown_db_files",
