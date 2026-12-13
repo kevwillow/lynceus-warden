@@ -46,6 +46,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **The BLE bridge's per-window buffer had no size limit.** A transmitter
+  spamming random addresses could grow it without bound between flushes. It now
+  holds at most 10,000 addresses per window, and logs how many adverts from
+  addresses past the cap it dropped. Found by an audit (2026-12-12).
 - **`lynceus-ui-passwd` on a `--system` install.** The refusal message and
   `docs/CONFIGURATION.md` showed it without `sudo -u lynceus`; run as root it
   writes a file `lynceus-ui` cannot read. Both now name the service user. A
