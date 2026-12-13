@@ -40,6 +40,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`lynceus-ui-passwd` on a `--system` install.** The refusal message and
+  `docs/CONFIGURATION.md` showed it without `sudo -u lynceus`; run as root it
+  writes a file `lynceus-ui` cannot read. Both now name the service user. A
+  symlinked credentials path also printed a traceback instead of an error.
+  Found by a cold review (2026-12-12).
 - **A login attempt froze the web UI for the length of its password hash.**
   scrypt ran on the event loop, so on a Pi a burst of attempts stalled every
   other page. It now runs in the threadpool; the existing global budget still

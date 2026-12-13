@@ -301,6 +301,10 @@ lynceus-ui-passwd --config … --remove                  # turn it off again
 lynceus-ui-passwd --config … --stdin < secretfile      # for provisioning scripts
 ```
 
+On a `--system` install, run it as the service user, for example
+`sudo -u lynceus lynceus-ui-passwd --config /etc/lynceus/lynceus.yaml`. Run as
+root, it writes a root-owned `0600` file that `lynceus-ui` cannot read.
+
 The hash goes in `ui_auth.json` in the state directory (mode `0600`), **not** in
 `lynceus.yaml` — that file gets quoted in bug reports and copied between machines.
 Override the location with `ui_auth_path`.

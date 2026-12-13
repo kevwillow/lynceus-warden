@@ -217,7 +217,7 @@ def _do_set(path: Path, args) -> int:
 
     try:
         written = write_credentials(path, encoded)
-    except OSError as exc:
+    except (OSError, CredentialsError) as exc:
         print(f"lynceus-ui-passwd: cannot write {path}: {exc}", file=sys.stderr)
         return 1
 

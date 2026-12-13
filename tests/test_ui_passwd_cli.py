@@ -368,3 +368,20 @@ def test_an_off_loopback_bind_without_a_password_exits_two(tmp_path, capsys):
     err = capsys.readouterr().err
     assert "REFUSES to start" in err
     assert "lynceus-ui-passwd" in err
+
+
+def test_a_symlinked_credentials_path_is_an_error_not_a_traceback(tmp_path, monkeypatch, capsys):
+    """write_credentials refuses a symlink with CredentialsError, which the CLI
+    did not catch. Cold review 2026-12-12."""
+    import io
+
+    config_path = _write_config(tmp_path)
+    cfg = Config(**yaml.safe_load(config_path.read_text()))
+    auth_path = cfg.resolved_ui_auth_path()
+    auth_path.parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "elsewhere").write_text("{}")
+    auth_path.symlink_to(tmp_path / "elsewhere")
+    monkeypatch.setattr("sys.stdin", io.StringIO(PASSWORD + "\n"))
+
+    assert passwd_main(["--config", str(config_path), "--stdin"]) == 1
+    assert "cannot write" in capsys.readouterr().err
