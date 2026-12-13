@@ -46,6 +46,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Searching for `%` or `_` matched every row.** The alert, device, probe,
+  watchlist and watchful search boxes passed the text to SQL `LIKE` with its
+  wildcards live. They are now matched literally. Found by an audit
+  (2026-12-12).
 - **The BLE bridge's per-window buffer had no size limit.** A transmitter
   spamming random addresses could grow it without bound between flushes. It now
   holds at most 10,000 addresses per window, and logs how many adverts from
