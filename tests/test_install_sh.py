@@ -386,6 +386,22 @@ def test_install_sh_system_dry_run_mentions_venv_path():
 
 
 @_NEEDS_BASH
+def test_install_sh_system_venv_is_root_owned_not_daemon_owned():
+    """root runs /usr/local/bin/lynceus-* (sudo lynceus-setup, -import-argus,
+    -bootstrap-kismet), and those are symlinks into /opt/lynceus/.venv. A
+    daemon-owned venv let the lynceus user rewrite code root executes. The
+    units never write there (ProtectSystem=strict, not in ReadWritePaths).
+    Blind review 2026-12-12."""
+    if shutil.which("systemctl") is None:
+        pytest.skip("systemctl not on PATH; --system pre-flight would fail")
+    r = _run(["--system", "--dry-run"])
+    assert r.returncode == 0, f"stderr:\n{r.stderr}\nstdout:\n{r.stdout}"
+    out = r.stdout + r.stderr
+    assert "chown -R root:root /opt/lynceus" in out
+    assert "chown -R lynceus:lynceus /opt/lynceus" not in out
+
+
+@_NEEDS_BASH
 def test_install_sh_system_dry_run_is_non_editable():
     """Regression (Pi --system import crash): --system must install
     NON-editable. ``pip install -e`` leaves an ``__editable__*.pth`` pointing

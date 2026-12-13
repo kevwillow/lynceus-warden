@@ -14,7 +14,7 @@ from __future__ import annotations
 #: Sheets, and LibreOffice Calc when the CSV is opened. The CSV standard does
 #: not require these to be quoted, so ``csv.QUOTE_MINIMAL`` emits them verbatim
 #: and the spreadsheet interprets the cell as a formula on open — CWE-1236.
-_CSV_FORMULA_PREFIXES: frozenset[str] = frozenset(("=", "+", "-", "@"))
+_CSV_FORMULA_PREFIXES: frozenset[str] = frozenset(("=", "+", "-", "@", "\t", "\r"))
 
 
 def csv_safe_cell(value) -> str:
@@ -47,7 +47,10 @@ def csv_safe_cell(value) -> str:
     if value is None:
         return ""
     text = value if isinstance(value, str) else str(value)
-    if text and text[0] in _CSV_FORMULA_PREFIXES:
+    # Tab and CR are triggers too (OWASP), and some spreadsheets trim leading
+    # spaces before deciding a cell is a formula, so look past them.
+    stripped = text.lstrip(" ")
+    if stripped and stripped[0] in _CSV_FORMULA_PREFIXES:
         return "'" + text
     return text
 

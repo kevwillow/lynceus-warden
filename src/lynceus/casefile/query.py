@@ -103,6 +103,8 @@ class CaseFile:
     evidence: list[dict] = field(default_factory=list)
     co_observers_named: list[dict] = field(default_factory=list)
     co_observers_aggregate: int = 0
+    #: False when co-observation was not looked up (the capability is off).
+    co_observers_computed: bool = True
     parameters: dict = field(default_factory=dict)
     limits: list[dict] = field(default_factory=list)
     excluded_counts: dict[str, int] = field(default_factory=dict)
@@ -138,12 +140,13 @@ def build_case_file(
     silent default window would add a second, undocumented truncation on
     top of retention, and limit 2 already has to explain the first one.
 
-    ``config`` is optional and supplies only the retention settings, which
-    live in the config file rather than the database. When it is absent
+    ``config`` is optional and supplies the retention settings and
+    ``co_observation.enabled``, which live in the config file rather than the
+    database. Co-observers are looked up only when that is enabled. When it is absent
     the limits section says the setting was unavailable rather than
-    implying retention was off. Everything a disclosure rule depends on
-    is read from the database, so the two entry points cannot diverge by
-    passing different configs.
+    implying retention was off. Every other disclosure rule is read from the
+    database; both entry points pass the operator's config, and the parity
+    tests hold them to the same output.
 
     Raises ``LookupError`` for a device that is not in the database. A
     blank but official-looking document for a MAC that was never seen
@@ -221,9 +224,24 @@ def build_case_file(
 
     # Rule 4: co-observers. Watchlisted are named and carry their
     # underlying pairs; everything else is counted and nothing more.
-    named, aggregate, co_obs_meta = _resolve_co_observers(
-        db, norm, now_ts=now_ts, since_ts=since_ts, until_ts=until_ts
+    # co_observation.enabled is a security control (config.py), and this export
+    # must not be a way round it. Read from the config both entry points pass,
+    # so the CLI and the web route still disclose the same thing. No config
+    # means not enabled.
+    include_co_observers = bool(
+        getattr(getattr(config, "co_observation", None), "enabled", False)
     )
+    if include_co_observers:
+        named, aggregate, co_obs_meta = _resolve_co_observers(
+            db, norm, now_ts=now_ts, since_ts=since_ts, until_ts=until_ts
+        )
+    else:
+        named, aggregate = [], 0
+        co_obs_meta = {
+            "over_cap": 0,
+            "proximity_seconds": DEFAULT_PROXIMITY_SECONDS,
+            "gap_seconds": DEFAULT_GAP_SECONDS,
+        }
     excluded["co_observers_over_cap"] = co_obs_meta["over_cap"]
 
     retention_days, retention_known = _retention_days(config)
@@ -262,6 +280,7 @@ def build_case_file(
         evidence=evidence,
         co_observers_named=named,
         co_observers_aggregate=aggregate,
+        co_observers_computed=include_co_observers,
         parameters=parameters,
         limits=_build_limits(parameters),
         excluded_counts=excluded,

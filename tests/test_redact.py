@@ -453,3 +453,31 @@ def test_a_new_secret_bearing_config_field_cannot_be_forgotten():
         "these Config fields look credential-bearing but are neither redacted "
         f"nor recorded as reviewed: {unhandled}"
     )
+
+
+# ---- URL credentials survive the semantic fallback (blind review 2026-12-12) ----
+
+
+def test_url_userinfo_is_scrubbed_when_the_semantic_fallback_runs():
+    """A block-scalar api key forces the parse-and-redump fallback, which used
+    to scrub only _SECRET_FIELDS and re-emit kismet_url's password from the
+    ORIGINAL text, while redacted_fields still said kismet_url:userinfo."""
+    content = (
+        "kismet_url: https://admin:supersecret@kismet.local:2501\n"
+        "kismet_api_key: |\n"
+        "  abcdefsecretkey\n"
+        "ntfy_url: https://ntfy.sh\n"
+    )
+    out, fields = redact_yaml_config("lynceus.yaml", content)
+    assert "supersecret" not in out
+    assert "abcdefsecretkey" not in out
+    assert "kismet.local:2501" in out
+    assert "kismet_url:userinfo" in fields
+
+
+def test_url_token_in_a_block_scalar_is_not_shipped():
+    """The line rewriter can't see a folded URL; the verifier must, by value."""
+    content = "ntfy_url: >-\n  https://ntfy.example/t?auth=tok123456\n"
+    out, fields = redact_yaml_config("lynceus.yaml", content)
+    assert "tok123456" not in out
+    assert "ntfy.example" in out

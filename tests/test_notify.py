@@ -530,3 +530,93 @@ def test_suffix_no_matched_vendor_does_not_surface_oui():
         build_metadata_suffix({"confidence": 42}, oui_vendor="Liteon Technology")
         == " | confidence: 42"
     )
+
+
+# ------------------------- header encoding on the wire ------------------------
+
+
+def _serve_once() -> tuple[int, list[bytes]]:
+    """A one-request HTTP stub on loopback. Returns (port, captured raw requests).
+
+    A real socket, not a mocked ``requests.post``: the bug this guards is in
+    how ``http.client`` encodes header values, which a mock never reaches.
+    """
+    import socket
+    import threading
+
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    captured: list[bytes] = []
+
+    def _run() -> None:
+        conn, _ = srv.accept()
+        conn.settimeout(5)
+        data = b""
+        while b"\r\n\r\n" not in data:
+            chunk = conn.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+        captured.append(data)
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        conn.close()
+        srv.close()
+
+    threading.Thread(target=_run, daemon=True).start()
+    return srv.getsockname()[1], captured
+
+
+def _title_header(raw: bytes) -> str:
+    for line in raw.split(b"\r\n"):
+        if line.lower().startswith(b"title:"):
+            return line.split(b":", 1)[1].strip().decode("ascii")
+    raise AssertionError("no Title header sent")
+
+
+def test_non_latin1_title_is_delivered_not_raised():
+    """The allowlist-failure page has an em-dash in its title. Sending it raised
+    UnicodeEncodeError out of send(), which crashed Poller.__init__ before the
+    poll loop on any install with ntfy configured (blind review 2026-12-12)."""
+    from email.header import decode_header, make_header
+
+    port, captured = _serve_once()
+    n = NtfyNotifier(f"http://127.0.0.1:{port}", "t", timeout=5)
+    title = "Lynceus: allowlist failed to load — suppression DISABLED"
+
+    assert n.send("high", title, "body") is True
+    sent = _title_header(captured[0])
+    assert str(make_header(decode_header(sent))) == title
+
+
+def test_encoded_title_words_stay_within_the_rfc_2047_limit():
+    """RFC 2047 caps an encoded-word at 75 characters. The allowlist title
+    encoded as one 92-character word; a strict decoder may refuse it."""
+    from email.header import decode_header, make_header
+
+    port, captured = _serve_once()
+    n = NtfyNotifier(f"http://127.0.0.1:{port}", "t", timeout=5)
+    title = "Lynceus: allowlist failed to load — suppression DISABLED " + "é" * 40 + " 🚨"
+
+    assert n.send("high", title, "body") is True
+    sent = _title_header(captured[0])
+    words = sent.split(" ")
+    assert len(words) > 1
+    assert all(len(w) <= 75 for w in words), [len(w) for w in words]
+    assert str(make_header(decode_header(sent))) == title
+
+
+def test_ascii_title_is_sent_verbatim():
+    port, captured = _serve_once()
+    n = NtfyNotifier(f"http://127.0.0.1:{port}", "t", timeout=5)
+
+    assert n.send("low", "lynceus: LOW alert", "body") is True
+    assert _title_header(captured[0]) == "lynceus: LOW alert"
+
+
+def test_control_characters_in_title_cannot_split_headers():
+    port, captured = _serve_once()
+    n = NtfyNotifier(f"http://127.0.0.1:{port}", "t", timeout=5)
+
+    assert n.send("low", "a\r\nX-Injected: 1", "body") is True
+    assert b"\r\nX-Injected:" not in captured[0]

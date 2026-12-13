@@ -128,7 +128,17 @@ def _json_default(obj: Any) -> str:
     return str(obj)
 
 
-def _redact_kismet_record(record: dict, capture: CaptureConfig) -> dict:
+def _is_location_key(key: str) -> bool:
+    """A Kismet key holding a position: the device's location block, a
+    per-source ``seenby`` copy, or any ``kismet.common.location.*`` leaf."""
+    return key.rsplit(".", 1)[-1].startswith("location") or key.startswith(
+        "kismet.common.location."
+    )
+
+
+def _redact_kismet_record(
+    record: dict, capture: CaptureConfig, *, strip_location: bool = False
+) -> dict:
     """Return a redacted deep copy of a Kismet device record.
 
     Honors ``capture.probe_ssids`` and ``capture.ble_friendly_names``:
@@ -149,6 +159,8 @@ def _redact_kismet_record(record: dict, capture: CaptureConfig) -> dict:
                 if not capture.ble_friendly_names and k in _BLE_NAME_KEYS:
                     continue
                 if strip_ble_base_name and k == _DEVICE_NAME_KEY:
+                    continue
+                if strip_location and _is_location_key(k):
                     continue
                 out[k] = _walk(v)
             return out
@@ -244,7 +256,12 @@ def capture_evidence(
             capture = CaptureConfig()
         if not isinstance(kismet_record, dict):
             raise TypeError(f"kismet_record must be a dict, got {type(kismet_record).__name__}")
-        kismet_record = _redact_kismet_record(kismet_record, capture)
+        # The location Kismet reports is the OPERATOR's own GPS fix, so
+        # store_gps=False keeps it out of the stored record as well as out of
+        # the gps_* columns.
+        kismet_record = _redact_kismet_record(
+            kismet_record, capture, strip_location=not store_gps
+        )
         kismet_record = _sanitize_floats(kismet_record)
         # json.dumps with _json_default copes with datetime / set / Decimal
         # / bytes values that occasionally sneak into Kismet records via

@@ -17,14 +17,22 @@ import pytest
 from lynceus.casefile.bundle import build_artifacts, build_zip_bytes, write_directory
 from lynceus.casefile.manifest import build_manifest
 from lynceus.casefile.query import build_case_file
-from tests.test_casefile_query import BYSTANDER, NESTED_BYSTANDER, NOW, TARGET, _add_evidence, _seed
+from tests.test_casefile_query import (
+    BYSTANDER,
+    CO_OBS_ON,
+    NESTED_BYSTANDER,
+    NOW,
+    TARGET,
+    _add_evidence,
+    _seed,
+)
 
 
 @pytest.fixture
 def sample_case_file(tmp_path):
     db, alert_id = _seed(tmp_path)
     _add_evidence(db, alert_id, TARGET)
-    return build_case_file(db, TARGET, now_ts=NOW)
+    return build_case_file(db, TARGET, now_ts=NOW, config=CO_OBS_ON)
 
 
 def test_directory_and_zip_contain_identical_artifacts(sample_case_file, tmp_path):
@@ -104,8 +112,41 @@ def test_an_empty_record_still_produces_a_complete_bundle(tmp_path):
     db.upsert_device(
         mac=TARGET, device_type="wifi", oui_vendor="Acme", is_randomized=0, now_ts=NOW - 10
     )
-    artifacts = build_artifacts(build_case_file(db, TARGET, now_ts=NOW))
+    artifacts = build_artifacts(build_case_file(db, TARGET, now_ts=NOW, config=CO_OBS_ON))
     assert "case-file.html" in artifacts
     assert "manifest.json" in artifacts
     assert "README.txt" in artifacts
     assert b"keyed on MAC" in artifacts["case-file.html"]
+
+
+# ---- address net vs UUIDs (blind review 2026-12-12, glm finding 8) ----
+
+
+def test_the_address_net_leaves_128_bit_uuids_intact():
+    """The bare 12-hex branch matched the last segment of every UUID, because
+    `-` is a word boundary. Service UUIDs in the evidence came out as
+    `...-8000-[address withheld]` and inflated the redaction count."""
+    from lynceus.casefile.bundle import _redact_unapproved_addresses
+
+    uuid = "0000fd5a-0000-1000-8000-00805f9b34fb"
+    out, n = _redact_unapproved_addresses(f'{{"uuid": "{uuid}"}}'.encode(), set())
+    assert uuid in out.decode()
+    assert n == 0
+
+
+@pytest.mark.parametrize("spelling", ["de:ad:be:ef:00:97", "de-ad-be-ef-00-97", "deadbeef0097"])
+def test_the_address_net_catches_every_mac_spelling(spelling):
+    from lynceus.casefile.bundle import REDACTED_ADDRESS, _redact_unapproved_addresses
+
+    out, n = _redact_unapproved_addresses(f"seen {spelling} here".encode(), set())
+    assert spelling not in out.decode()
+    assert REDACTED_ADDRESS in out.decode()
+    assert n == 1
+
+
+def test_an_approved_address_survives_in_any_spelling():
+    from lynceus.casefile.bundle import _redact_unapproved_addresses
+
+    out, n = _redact_unapproved_addresses(b"a de-ad-be-ef-00-97 b", {"de:ad:be:ef:00:97"})
+    assert b"de-ad-be-ef-00-97" in out
+    assert n == 0

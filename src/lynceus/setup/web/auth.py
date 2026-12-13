@@ -65,9 +65,12 @@ class SetupTokenMiddleware:
     def _token_valid(self, provided: str | None) -> bool:
         if not provided:
             return False
-        if len(provided) != len(self.setup_token):
+        # Bytes: compare_digest raises TypeError on non-ASCII str.
+        provided_bytes = provided.encode("utf-8")
+        expected = self.setup_token.encode("utf-8")
+        if len(provided_bytes) != len(expected):
             return False
-        return compare_digest(provided, self.setup_token)
+        return compare_digest(provided_bytes, expected)
 
     async def __call__(self, scope, receive, send):
         if scope.get("type") != "http":

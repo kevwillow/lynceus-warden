@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 
 from lynceus.casefile.query import build_case_file
+from lynceus.config import Config, CoObservationConfig
 from lynceus.db import Database
 
 TARGET = "aa:bb:cc:dd:ee:01"
@@ -19,6 +20,10 @@ WATCHLISTED_NEIGHBOUR = "aa:bb:cc:dd:ee:02"
 BYSTANDER = "de:ad:be:ef:00:99"
 
 NOW = 1_700_100_000
+
+#: Co-observers are looked up only when the capability is on, so tests of the
+#: co-observer disclosure rules run with it on.
+CO_OBS_ON = Config(co_observation=CoObservationConfig(enabled=True))
 START = NOW - 3 * 86400
 
 
@@ -173,7 +178,7 @@ def casefile_db_many_sightings(tmp_path):
 
 def test_a_bystander_is_counted_but_never_named(casefile_db):
     """THE guard. An unwatchlisted co-observer must not appear anywhere."""
-    cf = build_case_file(casefile_db, TARGET, now_ts=NOW)
+    cf = build_case_file(casefile_db, TARGET, now_ts=NOW, config=CO_OBS_ON)
     named = [c["mac"] for c in cf.co_observers_named]
     assert WATCHLISTED_NEIGHBOUR in named, "a watchlisted co-observer must be named"
     assert BYSTANDER not in named
@@ -184,7 +189,7 @@ def test_a_bystander_is_counted_but_never_named(casefile_db):
 def test_do_not_publish_rows_are_excluded_and_counted(casefile_db_with_dnp):
     """BOTH halves. Excluding silently turns a privacy control into a hole
     the document does not admit to."""
-    cf = build_case_file(casefile_db_with_dnp, TARGET, now_ts=NOW)
+    cf = build_case_file(casefile_db_with_dnp, TARGET, now_ts=NOW, config=CO_OBS_ON)
     assert cf.evidence, "the fixture must produce publishable evidence too"
     assert all(e["do_not_publish"] == 0 for e in cf.evidence)
     assert cf.excluded_counts["do_not_publish"] == 1
@@ -192,7 +197,7 @@ def test_do_not_publish_rows_are_excluded_and_counted(casefile_db_with_dnp):
 
 def test_named_co_observers_carry_their_underlying_pairs(casefile_db):
     """A count alone must be taken on trust; the pairs are real sighting rows."""
-    cf = build_case_file(casefile_db, TARGET, now_ts=NOW)
+    cf = build_case_file(casefile_db, TARGET, now_ts=NOW, config=CO_OBS_ON)
     neighbour = next(c for c in cf.co_observers_named if c["mac"] == WATCHLISTED_NEIGHBOUR)
     assert neighbour["pairs"], "no drill-down rows"
     for pair in neighbour["pairs"]:
@@ -201,7 +206,7 @@ def test_named_co_observers_carry_their_underlying_pairs(casefile_db):
 
 def test_parameters_are_recorded(casefile_db):
     """A co-observation count without its thresholds is unreproducible."""
-    cf = build_case_file(casefile_db, TARGET, now_ts=NOW)
+    cf = build_case_file(casefile_db, TARGET, now_ts=NOW, config=CO_OBS_ON)
     assert cf.parameters["proximity_seconds"] == 300
     assert cf.parameters["gap_seconds"] == 900
     assert "schema_version" in cf.parameters
@@ -210,14 +215,14 @@ def test_parameters_are_recorded(casefile_db):
 def test_alerts_are_matched_on_EXACT_mac(casefile_db_substring_trap):
     """An alert for another device whose MESSAGE contains our MAC must not
     appear. Substring matching here is a wrong-record bug."""
-    cf = build_case_file(casefile_db_substring_trap, TARGET, now_ts=NOW)
+    cf = build_case_file(casefile_db_substring_trap, TARGET, now_ts=NOW, config=CO_OBS_ON)
     assert cf.alerts, "the fixture must produce alerts for the target too"
     assert all(a["mac"] == TARGET for a in cf.alerts)
 
 
 def test_a_device_with_no_retained_sightings_still_builds(casefile_db_empty):
     """Spec section 7: the empty record is a correctness case, not an edge case."""
-    cf = build_case_file(casefile_db_empty, TARGET, now_ts=NOW)
+    cf = build_case_file(casefile_db_empty, TARGET, now_ts=NOW, config=CO_OBS_ON)
     assert cf.sightings == []
     assert cf.limits, "the limits must be present even when there is nothing else"
 
@@ -226,11 +231,13 @@ def test_an_unknown_device_is_refused_rather_than_invented(casefile_db):
     """A blank document for a MAC that was never seen would read as
     'it was not there', which is a stronger claim than the record supports."""
     with pytest.raises(LookupError):
-        build_case_file(casefile_db, "11:22:33:44:55:66", now_ts=NOW)
+        build_case_file(casefile_db, "11:22:33:44:55:66", now_ts=NOW, config=CO_OBS_ON)
 
 
 def test_the_sighting_cap_is_recorded_when_it_bites(casefile_db_many_sightings):
-    cf = build_case_file(casefile_db_many_sightings, TARGET, now_ts=NOW, sighting_limit=10)
+    cf = build_case_file(
+        casefile_db_many_sightings, TARGET, now_ts=NOW, sighting_limit=10, config=CO_OBS_ON
+    )
     assert len(cf.sightings) == 10
     assert cf.excluded_counts["sightings_over_cap"] > 0
 
@@ -238,14 +245,14 @@ def test_the_sighting_cap_is_recorded_when_it_bites(casefile_db_many_sightings):
 def test_the_mac_is_normalised_before_anything_touches_it(casefile_db):
     """Both entry points take the MAC from the user. Normalising first is
     what keeps a MAC-shaped path traversal out of the filename."""
-    cf = build_case_file(casefile_db, TARGET.upper(), now_ts=NOW)
+    cf = build_case_file(casefile_db, TARGET.upper(), now_ts=NOW, config=CO_OBS_ON)
     assert cf.device["mac"] == TARGET
 
 
 def test_retention_limits_are_conditioned_on_the_actual_config(casefile_db):
     """Limit 2 changes meaning when nothing is pruned, so it must not be
     boilerplate that says 'retention may have pruned' regardless."""
-    cf = build_case_file(casefile_db, TARGET, now_ts=NOW)
+    cf = build_case_file(casefile_db, TARGET, now_ts=NOW, config=CO_OBS_ON)
     assert "sightings_retention_days" in cf.parameters
 
 
@@ -302,7 +309,7 @@ def test_a_bystander_nested_in_the_evidence_record_is_not_disclosed(
     Asserted against the whole rendered dataclass, so it fails wherever
     the address survives.
     """
-    cf = build_case_file(casefile_db_nested_bystander, TARGET, now_ts=NOW)
+    cf = build_case_file(casefile_db_nested_bystander, TARGET, now_ts=NOW, config=CO_OBS_ON)
     assert cf.evidence, "no evidence to check, the guard would be vacuous"
     assert NESTED_BYSTANDER not in repr(cf), (
         "an associated client's address reached the case file"
@@ -312,7 +319,7 @@ def test_a_bystander_nested_in_the_evidence_record_is_not_disclosed(
 def test_the_evidence_a_case_file_publishes_is_an_allowlist(casefile_db_nested_bystander):
     """The target's own identifying fields survive, so the exclusion above
     is a projection and not simply dropping the evidence."""
-    cf = build_case_file(casefile_db_nested_bystander, TARGET, now_ts=NOW)
+    cf = build_case_file(casefile_db_nested_bystander, TARGET, now_ts=NOW, config=CO_OBS_ON)
     record = cf.evidence[0]["kismet_record"]
     assert record["kismet.device.base.macaddr"] == TARGET
     assert record["kismet.device.base.manuf"] == "Acme Surveillance"
@@ -323,5 +330,5 @@ def test_withheld_evidence_fields_are_counted_not_silently_dropped(
     casefile_db_nested_bystander,
 ):
     """Same rule as do_not_publish: exclude, and say that you did."""
-    cf = build_case_file(casefile_db_nested_bystander, TARGET, now_ts=NOW)
+    cf = build_case_file(casefile_db_nested_bystander, TARGET, now_ts=NOW, config=CO_OBS_ON)
     assert cf.excluded_counts["evidence_fields_withheld"] >= 1

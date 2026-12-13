@@ -74,7 +74,7 @@ Nested block, **off by default**. A read-only panel showing which other devices 
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `co_observation.enabled` | bool | `false` | Expose the co-observation panel and its route. Off by default; while off the route is indistinguishable from a device that does not exist, so the toggle is not itself a probe oracle. |
+| `co_observation.enabled` | bool | `false` | Expose the co-observation panel and its route, and include co-observers in case-file exports (web and CLI). Off by default; while off the route is indistinguishable from a device that does not exist, so the toggle is not itself a probe oracle, and a case file says co-observers were not looked up. |
 | `co_observation.window_days` | integer | `30` | How far back the query looks. Range `1`–`3650`. `sightings` is never pruned, so an unstated horizon would silently control every result. |
 | `co_observation.proximity_seconds` | integer | `300` | *W*: two sightings at one location within this many seconds of each other are co-observed. Range `0`–`86400`; `0` means the same second. The UI offers 1/5/15-minute presets and always shows the value in use. |
 | `co_observation.gap_seconds` | integer | `900` | How long a device must be unseen before its next sighting starts a new observation run. Range `1`–`86400`. The default tolerates a missed poll tick at a 60s interval without splitting one stay into two. |

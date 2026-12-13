@@ -30,7 +30,7 @@ from lynceus.casefile.bundle import (
 )
 from lynceus.casefile.query import build_case_file
 from lynceus.cli.export_case import main
-from tests.test_casefile_query import NOW, START, TARGET, _add_evidence, _seed
+from tests.test_casefile_query import CO_OBS_ON, NOW, START, TARGET, _add_evidence, _seed
 
 STRANGER = "ca:fe:ba:be:00:77"
 
@@ -44,7 +44,7 @@ def test_a_second_export_refuses_rather_than_merging_into_the_first(tmp_path):
     """
     db, alert_id = _seed(tmp_path)
     _add_evidence(db, alert_id, TARGET)
-    case = build_case_file(db, TARGET, now_ts=NOW)
+    case = build_case_file(db, TARGET, now_ts=NOW, config=CO_OBS_ON)
     out = tmp_path / "cases"
 
     root = write_directory(case, out)
@@ -61,13 +61,15 @@ def test_force_replaces_the_bundle_leaving_no_file_the_manifest_disclaims(tmp_pa
     db, alert_id = _seed(tmp_path)
     _add_evidence(db, alert_id, TARGET)
     out = tmp_path / "cases"
-    root = write_directory(build_case_file(db, TARGET, now_ts=NOW), out)
+    root = write_directory(build_case_file(db, TARGET, now_ts=NOW, config=CO_OBS_ON), out)
 
     # A leftover from an earlier export that the new one does not produce.
     stale = root / "evidence" / "9999.json"
     stale.write_text('{"mac": "aa:bb:cc:dd:ee:01"}')
 
-    root = write_directory(build_case_file(db, TARGET, now_ts=NOW), out, overwrite=True)
+    root = write_directory(
+        build_case_file(db, TARGET, now_ts=NOW, config=CO_OBS_ON), out, overwrite=True
+    )
     db.close()
 
     manifest = json.loads((root / "manifest.json").read_text())
@@ -106,7 +108,9 @@ def test_an_old_window_returns_its_rows_rather_than_none(tmp_path):
             "INSERT INTO sightings(mac, ts, rssi, ssid, location_id) VALUES (?,?,?,?,?)",
             [(TARGET, NOW - 3600 + i, -50, None, "loc-a") for i in range(1500)],
         )
-    cf = build_case_file(db, TARGET, now_ts=NOW, since_ts=START - 10, until_ts=START + 100)
+    cf = build_case_file(
+        db, TARGET, now_ts=NOW, since_ts=START - 10, until_ts=START + 100, config=CO_OBS_ON
+    )
     db.close()
     assert cf.sightings, "the window's own rows were filtered away by the cap"
     assert all(START - 10 <= s["ts"] <= START + 100 for s in cf.sightings)
@@ -128,7 +132,7 @@ def test_alerts_past_the_cap_are_counted_and_disclosed(tmp_path):
                 for i in range(1200)
             ],
         )
-    cf = build_case_file(db, TARGET, now_ts=NOW)
+    cf = build_case_file(db, TARGET, now_ts=NOW, config=CO_OBS_ON)
     db.close()
     assert cf.excluded_counts["alerts_over_cap"] > 0
     readme = build_artifacts(cf)["README.txt"].decode()
@@ -143,7 +147,7 @@ def test_an_address_in_free_text_is_redacted_and_counted(tmp_path):
     """
     db, _ = _seed(tmp_path, name="freetext.db")
     db.insert_sighting(TARGET, START + 500, -55, f"net-{STRANGER}", "loc-a")
-    cf = build_case_file(db, TARGET, now_ts=NOW)
+    cf = build_case_file(db, TARGET, now_ts=NOW, config=CO_OBS_ON)
     artifacts = build_artifacts(cf)
     db.close()
 
@@ -157,7 +161,7 @@ def test_the_devices_own_address_is_never_redacted(tmp_path):
     """The sweep must not eat the record it exists to publish."""
     db, alert_id = _seed(tmp_path, name="keepmine.db")
     _add_evidence(db, alert_id, TARGET)
-    artifacts = build_artifacts(build_case_file(db, TARGET, now_ts=NOW))
+    artifacts = build_artifacts(build_case_file(db, TARGET, now_ts=NOW, config=CO_OBS_ON))
     db.close()
     assert TARGET.encode() in artifacts["case-file.html"]
     assert TARGET.encode() in artifacts["data/sightings.csv"]
@@ -168,7 +172,7 @@ def test_csv_cells_cannot_run_as_spreadsheet_formulas(tmp_path):
     is the second exporter and must not be the weak one."""
     db, _ = _seed(tmp_path, name="formula.db")
     db.insert_sighting(TARGET, START + 600, -55, '=HYPERLINK("x","click")', "loc-a")
-    artifacts = build_artifacts(build_case_file(db, TARGET, now_ts=NOW))
+    artifacts = build_artifacts(build_case_file(db, TARGET, now_ts=NOW, config=CO_OBS_ON))
     db.close()
     sightings = artifacts["data/sightings.csv"].decode()
     assert "=HYPERLINK" in sightings, "the fixture value never reached the CSV"
@@ -183,7 +187,7 @@ def test_a_watchlist_match_is_not_presented_as_an_identification(tmp_path):
     address rather than identifying the equipment."""
     db, alert_id = _seed(tmp_path, name="claims.db")
     _add_evidence(db, alert_id, TARGET)
-    artifacts = build_artifacts(build_case_file(db, TARGET, now_ts=NOW))
+    artifacts = build_artifacts(build_case_file(db, TARGET, now_ts=NOW, config=CO_OBS_ON))
     db.close()
     html = artifacts["case-file.html"].decode()
     readme = artifacts["README.txt"].decode()
@@ -206,7 +210,7 @@ def test_an_evidence_filename_cannot_leave_the_bundle(tmp_path):
     """alert_id becomes a path component, so it is coerced to int."""
     db, alert_id = _seed(tmp_path, name="ids.db")
     _add_evidence(db, alert_id, TARGET)
-    cf = build_case_file(db, TARGET, now_ts=NOW)
+    cf = build_case_file(db, TARGET, now_ts=NOW, config=CO_OBS_ON)
     db.close()
     for name in build_artifacts(cf):
         assert ".." not in name
@@ -220,7 +224,7 @@ def test_the_manifest_still_covers_the_redacted_bytes(tmp_path):
 
     db, _ = _seed(tmp_path, name="order.db")
     db.insert_sighting(TARGET, START + 700, -55, f"net-{STRANGER}", "loc-a")
-    artifacts = build_artifacts(build_case_file(db, TARGET, now_ts=NOW))
+    artifacts = build_artifacts(build_case_file(db, TARGET, now_ts=NOW, config=CO_OBS_ON))
     db.close()
 
     shipped = json.loads(artifacts["manifest.json"])
@@ -268,7 +272,7 @@ def test_building_the_artifacts_twice_is_identical(tmp_path):
     """
     db, _ = _seed(tmp_path, name="idem.db")
     db.insert_sighting(TARGET, START + 500, -55, f"net-{STRANGER}", "loc-a")
-    case = build_case_file(db, TARGET, now_ts=NOW)
+    case = build_case_file(db, TARGET, now_ts=NOW, config=CO_OBS_ON)
     db.close()
 
     first = build_artifacts(case)
@@ -287,7 +291,7 @@ def test_every_file_including_a_rebuilt_one_is_swept(tmp_path):
     bundle the rule had not been applied to."""
     db, _ = _seed(tmp_path, name="sweepall.db")
     db.insert_sighting(TARGET, START + 500, -55, f"net-{STRANGER}", "loc-a")
-    artifacts = build_artifacts(build_case_file(db, TARGET, now_ts=NOW))
+    artifacts = build_artifacts(build_case_file(db, TARGET, now_ts=NOW, config=CO_OBS_ON))
     db.close()
     for name, payload in artifacts.items():
         assert STRANGER.encode() not in payload, f"unswept: {name}"

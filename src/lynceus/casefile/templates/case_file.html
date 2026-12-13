@@ -152,6 +152,12 @@ from that: this says what the database holds, not where the device was.</p>
   (gap_seconds = {{ parameters.gap_seconds }}). Different thresholds give
   different counts, which is why these are printed rather than assumed.
 </p>
+{% if not case.co_observers_computed %}
+<p>
+  Co-observation is not enabled for this export, so devices seen alongside
+  this one were not looked up. None are named or counted.
+</p>
+{% else %}
 <p>
   {{ case.co_observers_named | length }} watchlisted device(s) are named below.
   A further {{ case.co_observers_aggregate }} device(s) were seen alongside this
@@ -200,6 +206,7 @@ interpolated or rounded, so the count above can be checked rather than trusted.<
 </table>
 {% endif %}
 {% endfor %}
+{% endif %}
 
 <h2>How this record was produced</h2>
 <table>
