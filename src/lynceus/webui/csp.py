@@ -95,9 +95,17 @@ class CSPMiddleware:
                 headers = [
                     (n, v)
                     for n, v in headers
-                    if n.decode("latin-1").lower() != "content-security-policy"
+                    if n.decode("latin-1").lower()
+                    not in ("content-security-policy", "x-content-type-options")
                 ]
                 headers.append((b"content-security-policy", policy))
+                headers.append((b"x-content-type-options", b"nosniff"))
+                # same-origin, not no-referrer: _safe_redirect_target reads the
+                # same-origin Referer, and nothing off-site should get a URL
+                # that can name a device's MAC (cold review 2026-12-12). Only
+                # when unset, so a stricter policy set downstream stands.
+                if not any(n.decode("latin-1").lower() == "referrer-policy" for n, _ in headers):
+                    headers.append((b"referrer-policy", b"same-origin"))
                 message = {**message, "headers": headers}
             await send(message)
 

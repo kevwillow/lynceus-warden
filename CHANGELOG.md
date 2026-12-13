@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **The web UI sent no `Referrer-Policy` or `X-Content-Type-Options`.** Following
+  the footer's source-code link sent the current page's URL, which can name a
+  device's MAC, to another site. Responses now carry
+  `Referrer-Policy: same-origin` (the UI's return-to-page redirect reads the
+  same-origin Referer) and `X-Content-Type-Options: nosniff`; the setup wizard
+  keeps its stricter `no-referrer`. Found by an audit (2026-12-12).
 - **`lynceus-import-argus --from-github` read the export whole, with no size
   limit, and used the release tag unchecked** in the download URL and the cache
   filename. Downloads now stream to a temporary file with a 256 MiB ceiling

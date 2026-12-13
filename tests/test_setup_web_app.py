@@ -569,3 +569,13 @@ def test_run_wizard_server_warns_plain_http_on_a_remote_bind(
         host=host, port=8766, scope="user", target_path=tmp_path / "lynceus.yaml", no_browser=True
     )
     assert ("plain HTTP" in capsys.readouterr().out) is warned
+
+
+def test_the_wizard_sends_exactly_one_referrer_policy():
+    """The shared CSP middleware sets same-origin; the wizard's gate must
+    replace it, not add a second header."""
+    app = _make_app()
+    with TestClient(app) as client:
+        resp = client.get("/", headers={"X-Setup-Token": TOKEN})
+    assert resp.headers.get_list("referrer-policy") == ["no-referrer"]
+    assert resp.headers["x-content-type-options"] == "nosniff"
