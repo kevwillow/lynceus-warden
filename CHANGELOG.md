@@ -57,6 +57,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A slow ntfy server could stall polling.** The 10 s ntfy timeout limited
+  each wait between bytes, not the whole send, so a server trickling its reply
+  held the poll loop indefinitely (45 s against a 1 s timeout in the test).
+  Each send now stops at a 10 s total deadline and counts as a failed send;
+  alerts are retried as before. At most four sends wait on the server at once,
+  and while all four are stuck a new send fails at once instead of queueing. Found by a cold review (2026-12-13).
 - **Searching for `%` or `_` matched every row.** The alert, device, probe,
   watchlist and watchful search boxes passed the text to SQL `LIKE` with its
   wildcards live. They are now matched literally. Found by an audit

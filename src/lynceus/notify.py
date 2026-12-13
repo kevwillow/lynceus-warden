@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import threading
 import uuid
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Literal
@@ -24,6 +25,63 @@ SEVERITY_TO_TAGS: dict[str, str] = {
     "high": "rotating_light",
 }
 DEFAULT_TIMEOUT = 10.0
+
+# ⛔ The POST runs on its own thread so the caller can stop waiting at a TOTAL
+# deadline. ``requests``' timeout bounds the connect and each wait between
+# bytes, so a server trickling its reply held a send, and the poll loop that
+# called it, indefinitely (codex cold review, 2026-12-13).
+#
+# A send abandoned at the deadline keeps its thread until the server lets go,
+# and may still arrive. At most MAX_SENDS_IN_FLIGHT run at once: past that a
+# send fails at once rather than queueing behind stuck ones (a pool queued them,
+# timed them out unstarted, then ran them late). Daemon threads, so a stuck send
+# cannot hold the process open at exit.
+# kiss: delivery still runs on the poll path; move it off if one tick must
+# never wait on ntfy at all.
+MAX_SENDS_IN_FLIGHT = 4
+_IN_FLIGHT = threading.BoundedSemaphore(MAX_SENDS_IN_FLIGHT)
+
+
+class _SendsStuck(Exception):
+    """Every send slot is held by a send still waiting on the server."""
+
+
+class _ThreadNotStarted(Exception):
+    """The process could not start a thread for the send."""
+
+
+def _post_with_deadline(deadline: float, *args, **kwargs):
+    """``requests.post(*args, **kwargs)``, but return or raise by ``deadline``.
+
+    Raises ``TimeoutError`` at the deadline, ``_SendsStuck`` when no slot is
+    free and ``_ThreadNotStarted`` when no thread can start; otherwise returns
+    the response or re-raises the POST's exception.
+    """
+    if not _IN_FLIGHT.acquire(blocking=False):
+        raise _SendsStuck
+    outcome: dict = {}
+    done = threading.Event()
+
+    def _run():
+        try:
+            outcome["response"] = requests.post(*args, **kwargs)
+        except BaseException as exc:  # handed to the caller below
+            outcome["error"] = exc
+        finally:
+            _IN_FLIGHT.release()
+            done.set()
+
+    try:
+        threading.Thread(target=_run, name="ntfy-post", daemon=True).start()
+    except RuntimeError:
+        # Out of threads: _run never runs, so its release never happens.
+        _IN_FLIGHT.release()
+        raise _ThreadNotStarted from None
+    if not done.wait(deadline):
+        raise TimeoutError
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["response"]
 
 
 def _header_value(text: str) -> str:
@@ -188,7 +246,8 @@ class NtfyNotifier(Notifier):
         if self.auth_token:
             headers["Authorization"] = f"Bearer {self.auth_token}"
         try:
-            response = requests.post(
+            response = _post_with_deadline(
+                self.timeout,
                 url,
                 data=message.encode("utf-8"),
                 headers=headers,
@@ -203,6 +262,21 @@ class NtfyNotifier(Notifier):
             if logger.isEnabledFor(logging.DEBUG):
                 logger.debug("ntfy POST exception detail", exc_info=True)
             return False, f"{type(e).__name__} ({safe_url})"
+        except TimeoutError:
+            logger.warning(
+                "ntfy POST to %s passed its %gs total deadline", safe_url, self.timeout
+            )
+            return False, f"total deadline of {self.timeout:g}s passed ({safe_url})"
+        except _ThreadNotStarted:
+            logger.warning("ntfy POST to %s not attempted: could not start a thread", safe_url)
+            return False, f"could not start a send thread ({safe_url})"
+        except _SendsStuck:
+            logger.warning(
+                "ntfy POST to %s not attempted: %d earlier sends still running",
+                safe_url,
+                MAX_SENDS_IN_FLIGHT,
+            )
+            return False, f"{MAX_SENDS_IN_FLIGHT} earlier sends still running ({safe_url})"
         if 200 <= response.status_code <= 299:
             return True, None
         logger.warning(
