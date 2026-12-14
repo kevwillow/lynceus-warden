@@ -90,6 +90,10 @@ history; these are the ones that will bite a contributor.
 
 ## Writing tests
 
+**New functionality and every bug fix come with tests in the automated suite.**
+A bug fix's test must fail before the fix and pass after it; say in the PR that
+you watched it fail.
+
 The suite is large (~3,250 tests) and the gaps that matter are not coverage
 gaps, they are **failure-path** gaps. Two habits are worth more here than volume:
 
