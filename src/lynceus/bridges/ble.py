@@ -190,6 +190,14 @@ def _address_type(device) -> str | None:
     return value if isinstance(value, str) else None
 
 
+#: Most distinct addresses one flush window buffers. A transmitter spamming
+#: random addresses grew the buffer without bound inside a window (audit
+#: 2026-12-12); at a few hundred bytes an entry this is a few MB. Addresses
+#: already buffered keep updating; new ones past the cap are counted and
+#: reported at the flush.
+MAX_BUFFERED_ADDRESSES = 10_000
+
+
 @dataclass
 class _BufferEntry:
     """Every advert seen for a MAC within the current flush window, merged.
@@ -260,6 +268,7 @@ class BleBridge:
         self.adapter = adapter
         self.flush_interval = flush_interval
         self._buffer: dict[str, _BufferEntry] = {}
+        self._dropped_over_cap = 0
         # ⛔ The bridge times its own flushes off `int(time.time())` rather than
         # riding poll_once's tick, so it needs its OWN opinion of clock trust --
         # it cannot borrow the Poller's. Without this the bridge fed jumped
@@ -328,6 +337,9 @@ class BleBridge:
         # same device match from one source and miss from the other.
         name = local_name if isinstance(local_name, str) and local_name else None
         existing = self._buffer.get(mac)
+        if existing is None and len(self._buffer) >= MAX_BUFFERED_ADDRESSES:
+            self._dropped_over_cap += 1
+            return
         if existing is None:
             self._buffer[mac] = _BufferEntry(
                 first_seen=now,
@@ -427,6 +439,14 @@ class BleBridge:
         cleared up front so adverts arriving during the flush land in a fresh
         window.
         """
+        if self._dropped_over_cap:
+            logger.warning(
+                "BLE flush window dropped %d advert(s) from addresses past the %d-address cap; "
+                "something nearby may be flooding random addresses",
+                self._dropped_over_cap,
+                MAX_BUFFERED_ADDRESSES,
+            )
+            self._dropped_over_cap = 0
         if not self._buffer:
             return 0
         buffered = list(self._buffer.items())

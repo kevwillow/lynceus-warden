@@ -181,6 +181,25 @@ def test_csrf_runs_inside_token_gate():
 # ---- /cancel gate (Finding 1.6) -------------------------------------------
 
 
+def _post_cancel(client):
+    client.get("/")
+    return client.post("/cancel", data={"_csrf": client.cookies.get("lynceus_csrf")})
+
+
+@pytest.mark.webui
+def test_cancel_is_not_a_get():
+    """A GET cleared the wizard session: a state change any prefetch or stray
+    link could trigger. Audit 2026-12-12."""
+    app = _make_app()
+    session = app.state.session_store.get_or_create(TOKEN)
+    session.answers["kismet_url"] = "http://localhost:2501"
+    with TestClient(app, follow_redirects=False, cookies={"lynceus_setup_token": TOKEN}) as client:
+        resp = client.get("/cancel")
+    assert resp.status_code == 200
+    assert app.state.session_store.get(TOKEN).answers.get("kismet_url") == "http://localhost:2501"
+    assert 'action="/cancel"' in resp.text and 'method="post"' in resp.text
+
+
 @pytest.mark.webui
 def test_cancel_redirects_to_progress_when_apply_running():
     """Finding 1.6: /cancel during a running apply must NOT clear
@@ -197,7 +216,7 @@ def test_cancel_redirects_to_progress_when_apply_running():
     # Touch a piece of session state so we can prove it survived.
     session.answers["kismet_url"] = "http://localhost:2501"
     with TestClient(app, follow_redirects=False, cookies={"lynceus_setup_token": TOKEN}) as client:
-        resp = client.get("/cancel")
+        resp = _post_cancel(client)
     assert resp.status_code == 303
     assert resp.headers["location"].startswith("/apply-progress")
     assert "token=" not in resp.headers["location"]
@@ -220,7 +239,7 @@ def test_cancel_clears_session_from_non_running_states(state):
     session.apply_state = state
     session.answers["kismet_url"] = "http://localhost:2501"
     with TestClient(app, follow_redirects=False, cookies={"lynceus_setup_token": TOKEN}) as client:
-        resp = client.get("/cancel")
+        resp = _post_cancel(client)
     assert resp.status_code == 200
     assert "cancelled" in resp.text.lower() or "cancel" in resp.text.lower()
     # Session cleared: a fresh get_or_create yields an empty session.
@@ -569,3 +588,13 @@ def test_run_wizard_server_warns_plain_http_on_a_remote_bind(
         host=host, port=8766, scope="user", target_path=tmp_path / "lynceus.yaml", no_browser=True
     )
     assert ("plain HTTP" in capsys.readouterr().out) is warned
+
+
+def test_the_wizard_sends_exactly_one_referrer_policy():
+    """The shared CSP middleware sets same-origin; the wizard's gate must
+    replace it, not add a second header."""
+    app = _make_app()
+    with TestClient(app) as client:
+        resp = client.get("/", headers={"X-Setup-Token": TOKEN})
+    assert resp.headers.get_list("referrer-policy") == ["no-referrer"]
+    assert resp.headers["x-content-type-options"] == "nosniff"

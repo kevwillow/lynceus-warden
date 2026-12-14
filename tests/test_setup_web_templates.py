@@ -134,7 +134,8 @@ def test_step_out_of_range_returns_404():
 def test_cancel_renders_cancelled_page():
     app = _make_app()
     with TestClient(app) as client:
-        resp = client.get(f"/cancel?token={TOKEN}")
+        client.get(f"/cancel?token={TOKEN}")  # the confirm page; sets the cookies
+        resp = client.post("/cancel", data={"_csrf": client.cookies.get("lynceus_csrf")})
     assert resp.status_code == 200
     assert "cancelled" in resp.text.lower()
     assert str(TARGET) in resp.text
@@ -148,7 +149,9 @@ def test_cancel_clears_session_store():
     # Seed an answer manually so we have something to clear.
     app.state.session_store.get_or_create(TOKEN).answers["kismet_url"] = "x"
     with TestClient(app) as client:
-        client.get(f"/cancel?token={TOKEN}")
+        client.get(f"/cancel?token={TOKEN}")  # only asks; must not clear
+        assert app.state.session_store.get(TOKEN) is not None
+        client.post("/cancel", data={"_csrf": client.cookies.get("lynceus_csrf")})
     assert app.state.session_store.get(TOKEN) is None
 
 

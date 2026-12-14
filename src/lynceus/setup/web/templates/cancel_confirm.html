@@ -1,0 +1,20 @@
+{% extends "_base.html" %}
+{% block title %}lynceus-setup &mdash; cancel?{% endblock %}
+{% block content %}
+  <h1>Cancel the wizard?</h1>
+  <p>
+    This discards the answers you have given so far. No configuration has
+    been written, and your existing <code>{{ target_path }}</code> (if any)
+    stays as it is.
+  </p>
+  {# POST, not a link: cancelling clears the session, and a GET that changes
+     state can be fired by a prefetch or a stray link (audit 2026-12-12). #}
+  <form method="post" action="/cancel">
+    <input type="hidden" name="_csrf" value="{{ csrf_token(request) }}">
+    <div class="wizard-footer">
+      <a href="/" role="button" class="secondary">Keep going</a>
+      <button type="submit">Cancel wizard</button>
+    </div>
+  </form>
+{% endblock %}
+{% block footer %}{# The page is the cancel control; no second Cancel link. #}{% endblock %}

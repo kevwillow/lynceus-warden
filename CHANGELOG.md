@@ -8,6 +8,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **Opening `/cancel` cancelled the setup wizard.** A plain GET cleared the
+  wizard session, so a link or prefetch could throw away the operator's
+  progress. `GET /cancel` now shows a confirm page, and only its form (a POST
+  with the CSRF token) cancels. Found by an audit (2026-12-12).
+- **Kismet and ntfy requests followed redirects.** A redirect from the Kismet
+  URL carried the API key cookie to the redirect target, and a redirected ntfy
+  POST was re-sent as a GET elsewhere and counted as delivered. Neither follows
+  redirects now: Kismet reports a failed fetch, and ntfy reports the 3xx as a
+  failed send. Found by an audit (2026-12-12).
+- **The web UI sent no `Referrer-Policy` or `X-Content-Type-Options`.** The UI left
+  the referrer to the browser's default. Current browsers send only the origin
+  to another site, but a browser or extension with a looser default could send
+  the page URL, which can name a device's MAC, when following the footer's
+  source-code link. Responses now carry
+  `Referrer-Policy: same-origin` (the UI's return-to-page redirect reads the
+  same-origin Referer) and `X-Content-Type-Options: nosniff`; the setup wizard
+  keeps its stricter `no-referrer`. Found by an audit (2026-12-12).
+- **`lynceus-import-argus --from-github` read the export whole, with no size
+  limit, and used the release tag unchecked** in the download URL and the cache
+  filename. Downloads now stream to a temporary file with a 256 MiB ceiling
+  (the export is about 27 MB) and are renamed into place only when complete.
+  A ref with a `.` or `..` segment, or a character outside
+  `A-Za-z0-9._/-`, is refused. Found by a cold review (2026-12-12).
+- **`lynceus-setup --system` followed symlinks when it handed the database to
+  the daemon.** It runs as root and gave every `lynceus.db*` in the data
+  directory to `lynceus:lynceus` 0640, but that directory is owned by the
+  `lynceus` user, who could plant `lynceus.db-x -> /etc/shadow` and have root
+  hand over the target. Those files are now changed through a descriptor
+  opened with `O_NOFOLLOW`, and anything that is not a regular file is
+  skipped. Found by a cold review (2026-12-12).
 - **`/watchlist.csv` wrote `pattern` and `argus_record_id` without the formula
   guard** the alerts CSV already applies to the same field, so an SSID pattern
   starting with `=` became a live formula in a spreadsheet. Both are escaped now.
@@ -27,6 +57,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A slow ntfy server could stall polling.** The 10 s ntfy timeout limited
+  each wait between bytes, not the whole send, so a server trickling its reply
+  held the poll loop indefinitely (45 s against a 1 s timeout in the test).
+  Each send now stops at a 10 s total deadline and counts as a failed send;
+  alerts are retried as before. At most four sends wait on the server at once,
+  and while all four are stuck a new send fails at once instead of queueing. Found by a cold review (2026-12-13).
+- **Searching for `%` or `_` matched every row.** The alert, device, probe,
+  watchlist and watchful search boxes passed the text to SQL `LIKE` with its
+  wildcards live. They are now matched literally. Found by an audit
+  (2026-12-12).
+- **The BLE bridge's per-window buffer had no size limit.** A transmitter
+  spamming random addresses could grow it without bound between flushes. It now
+  holds at most 10,000 addresses per window, and logs how many adverts from
+  addresses past the cap it dropped. Found by an audit (2026-12-12).
+- **`lynceus-ui-passwd` on a `--system` install.** The refusal message and
+  `docs/CONFIGURATION.md` showed it without `sudo -u lynceus`; run as root it
+  writes a file `lynceus-ui` cannot read. Both now name the service user. A
+  symlinked credentials path also printed a traceback instead of an error.
+  Found by a cold review (2026-12-12).
+- **A login attempt froze the web UI for the length of its password hash.**
+  scrypt ran on the event loop, so on a Pi a burst of attempts stalled every
+  other page. It now runs in the threadpool; the existing global budget still
+  caps how many run. Found by a cold review (2026-12-12).
 - **A case file reported a dropped co-observer that was not dropped** when one
   device was co-observed at two locations: the cap check compared location rows
   with distinct devices. Found by a cold review (2026-12-12).

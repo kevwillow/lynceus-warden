@@ -1602,8 +1602,6 @@ the leaks, the bypasses, the lost-alert retry and the other higher items; these 
 - **`--purge` leaves `/var/log/lynceus` and the `/opt/lynceus` directory** (glm 12.3).
 - **`systemd/lynceus.service` has no `SupplementaryGroups=bluetooth`** (glm 12.5). Plausible
   D-Bus denial for the BLE bridge under system scope. Not run. Matters for home presence.
-- **`lynceus-ui-passwd` is shown without `sudo -u lynceus`** in `webui/server.py:69` and
-  `docs/CONFIGURATION.md:298` (glm 12.1); run as root it writes a `ui_auth.json` the UI can't read.
 - **Migrations:** the column-loss check runs after `executescript` has committed, and the two
   daemons can migrate concurrently on upgrade (glm 5.3, 5.4).
 - **The CSRF cookie parser doesn't strip quotes like the session parser does** (opus). It
@@ -1638,3 +1636,57 @@ glm 10 (unlocked reads on the shared connection; blocking calls in async handler
 loop), glm 11 (connection state after a failed migration rollback), glm 12 (shadow-counter
 read-modify-write, `allowlist_ui.yaml` re-parse per tick, case-file N+1, missing composite
 indexes), and the `deploy/` versus `systemd/` unit drift.
+
+## Cold review 2026-12-12, third pass (glm-cold): not fixed
+
+Fixed in the same branch: the DB chown following symlinks, the `--from-github` size limit and
+ref check, scrypt on the event loop, and `lynceus-ui-passwd` on `--system`. Already fixed by
+#300: `/opt/lynceus` ownership, URL fields in redaction, the CSV guard, hyphenated MACs.
+
+- **`bootstrap_kismet` installs Kismet's apt key without a pinned fingerprint**
+  (`cli/bootstrap_kismet.py`, `_download_kismet_gpg_key`). It fetches over HTTPS from
+  kismetwireless.net, the method Kismet documents. Pinning needs the fingerprint from a source
+  independent of that URL; a wrong pin breaks every install.
+- **Checked, no change:** `_atomic_write` has no `O_NOFOLLOW`. On `--system` its targets
+  sit in the root-owned `/etc/lynceus`; in user scope they are the invoking user's own files, and
+  `--output` writes where the operator points it; `redact_yaml_config` skips names other than `lynceus.yaml`, but its
+  only caller passes the archive's fixed key, so a renamed config is still redacted.
+
+## Audit 2026-12-12 (audit-2): not fixed
+
+Fixed in the same branch: the BLE address buffer cap, `nosniff` and `Referrer-Policy` on the web
+UI, literal matching in the search boxes, no redirects for Kismet and ntfy, and `GET /cancel`.
+Already fixed: the DB chown and `--from-github` limits (this branch), `/opt/lynceus` ownership and
+the ntfy non-ASCII crash (#300), `?token=` in the Referer (#301).
+
+- **Most reads on the shared sqlite3 connection take no lock** (`db.py`, e.g. `iter_watchlist_filtered`).
+  Writes and a few reads (`_count_matching`, `list_retryable_alerts`) take `self._lock`. Python's sqlite3 here is serialized (`threadsafety` 3), so no crash;
+  a read can see another thread's uncommitted unit. Fix with thread-local connections in WAL mode.
+- **`KismetClient.get_devices_since` has no payload or record ceiling.** A broken or hostile Kismet
+  can make the daemon parse an unbounded response.
+- **`sightings_retention_days` defaults to `None`** (`config.py`): sightings grow forever unless
+  the operator sets it. A default changes what existing installs keep. Kev's call.
+- **`systemd/lynceus.service` has no `MemoryMax`/`CPUQuota`**; `deploy/lynceus.service` has them.
+  Part of the `systemd/` versus `deploy/` drift above. Kev's call on the values.
+- **The Argus import does not verify a checksum or signature.** The size cap and ref check landed;
+  Argus publishes no checksum to verify against yet.
+- **GitHub Actions are pinned by tag (`@v4`, `@v7`), not by commit SHA.** Kev's call.
+- **Checked, no change:** `/static/../<route>` matches the wizard's static exemption, but
+  the router then answers 404; no wizard route is reached without the token.
+
+## Codex cold review 2026-12-13: not fixed
+
+Fixed in the same branch: a total deadline on each ntfy send.
+
+- **Alert delivery still runs on the poll path.** Each send now stops at its 10 s deadline, but a
+  tick with many alerts against a dead ntfy server waits up to 10 s per alert. Moving delivery to
+  its own worker is a design change. Kev's call.
+- **Two operator notices ignore a failed send** (`poller.py`): the allowlist-failed-to-load notice
+  and the "Kismet reachable again" notice. The recovery path logs "sent recovery notification"
+  whatever `send` returned, then clears its state, so a failed recovery notice is never retried.
+  Predates this branch.
+- **`--reconfigure` repoints a relocated DB or allowlist at the defaults.** Already registered:
+  Finding 36, decision 8 under "Reserved for Kev" in `docs/AUDIT_REGISTER.md`.
+- **Checked, already handled:** the plain-HTTP remote UI warns at start and is documented in
+  `docs/DEPLOYMENT.md`; the narrow default rule coverage is stated in the README and flagged
+  on `/settings`.

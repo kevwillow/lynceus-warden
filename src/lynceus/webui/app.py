@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import datetime as _dt
 import importlib.metadata
@@ -28,6 +29,7 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 
 from lynceus import __version__, kismet, paths
 from lynceus import allowlist as allowlist_mod
@@ -2696,12 +2698,23 @@ def create_app(
                 return RedirectResponse(target, status_code=303)
             return _render_login(request, next_path=target)
 
+        # ⛔ One attempt at a time. The lockout check, the scrypt and the
+        # failure record must run as one step: with the hash awaited in the
+        # threadpool, concurrent attempts all passed the check before any
+        # failure was recorded, so one client got every global token and ran
+        # them at once (~16 MB each). Codex review, 2026-12-13.
+        login_lock = asyncio.Lock()
+
         @app.post("/login")
         async def login_submit(
             request: Request,
             password: str = Form(default=""),
             next: str = Form(default="/"),
         ):
+            async with login_lock:
+                return await _login_attempt(request, password, next)
+
+        async def _login_attempt(request: Request, password: str, next: str):
             """Verify the password and start a session.
 
             ⛔ The lockout is checked BEFORE the password is verified, not
@@ -2750,7 +2763,11 @@ def create_app(
                 )
 
             stored = app.state.credentials.password_hash if app.state.credentials else None
-            if not verify_against_configured(password, stored):
+            # ⛔ Off the event loop: scrypt is ~16 MB and slow on a Pi, and run
+            # inline it stalled every other request for the length of each
+            # attempt (cold review 2026-12-12). The budget above still bounds
+            # how many run.
+            if not await run_in_threadpool(verify_against_configured, password, stored):
                 limiter.record_failure(client)
                 logger.warning(
                     "web UI login failed from %s", client
