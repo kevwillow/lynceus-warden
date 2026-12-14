@@ -1250,7 +1250,7 @@ was stopped for it, which is not a state the daemon can ship in.
   about production behaviour.
 
 ### BLE-G7: bleak absent from the interpreter
-`bleak` is an optional extra (`lynceus[ble]`), so a stock install does not have
+`bleak` is an optional extra (`lynceus-warden[ble]`), so a stock install does not have
 it. An enabled bridge in that state logs one warning at daemon start and then
 behaves exactly like a working bridge that has heard nothing. The only gate an
 operator reaches without misconfiguring anything.

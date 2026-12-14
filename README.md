@@ -302,7 +302,7 @@ These are design commitments, not current limitations:
   [the enablement notes](docs/CONFIGURATION.md#ble_bridge--passive-ble-capture-bridge)
   before switching it on: it needs an adapter Kismet isn't holding, and it
   needs the optional scan library, which a default install does not ship
-  (`pip install 'lynceus[ble]'`). The setup wizard and `/settings` both check
+  (`pip install 'lynceus-warden[ble]'`). The setup wizard and `/settings` both check
   every known way an enabled bridge silently does nothing: adapter contention,
   a source filter that drops its own observations, a missing scan library, a
   BlueZ without passive-scan support, a rule so broad it alerts on every Apple
@@ -447,7 +447,7 @@ until this release enabled the rule.
   tracker, one advert; no rotation occurred in the window.
 
 A default install also ships without `bleak`, so the bridge captures nothing
-until you `pip install 'lynceus[ble]'`, and `/settings` will tell you so.
+until you `pip install 'lynceus-warden[ble]'`, and `/settings` will tell you so.
 
 **The test suite ships, so you can check the claims on this page yourself.**
 CI runs `pytest -q`, `ruff check .` and `python -m build` for every push and

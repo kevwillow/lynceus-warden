@@ -156,7 +156,7 @@ def test_bleak_missing_warns_when_find_spec_returns_none(monkeypatch):
     assert warning.code == CHECK_BLEAK_MISSING
     assert warning.summary and warning.remedy
     # The remedy must name the extra, or the operator cannot act on it.
-    assert "lynceus[ble]" in warning.remedy
+    assert "lynceus-warden[ble]" in warning.remedy
 
 
 def test_bleak_present_produces_no_warning(monkeypatch):

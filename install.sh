@@ -285,6 +285,14 @@ create_or_update_venv() {
         run python3 -m venv "$venv"
     fi
     run "$venv/bin/pip" install --upgrade pip
+    # The distribution was renamed lynceus -> lynceus-warden (the PyPI name).
+    # Installed side by side, both would own the same lynceus/ files and
+    # removing either later would delete the other's code, so an existing
+    # install under the old name goes first. Config and data are untouched.
+    if [[ -x "$venv/bin/pip" ]] && "$venv/bin/pip" show -q lynceus >/dev/null 2>&1; then
+        log "Removing the old 'lynceus' distribution (now 'lynceus-warden')"
+        run "$venv/bin/pip" uninstall -y lynceus
+    fi
     # NEVER --break-system-packages here, installing into a venv is
     # exactly what PEP 668 expects, so the policy does not apply.
     if [[ "$editable" -eq 1 ]]; then

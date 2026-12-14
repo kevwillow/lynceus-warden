@@ -1230,7 +1230,7 @@ def _build_settings_context(
     log_dir_default = paths.default_log_dir("user")
 
     try:
-        lynceus_version = importlib.metadata.version("lynceus")
+        lynceus_version = importlib.metadata.version("lynceus-warden")
     except importlib.metadata.PackageNotFoundError:
         lynceus_version = __version__
 

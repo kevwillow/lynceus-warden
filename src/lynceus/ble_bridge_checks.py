@@ -184,8 +184,9 @@ def check_bleak_available() -> BridgeWarning | None:
         remedy=(
             f"Install the optional extra that provides it, then restart the daemon. "
             f"For an install.sh deployment that means the venv pip directly, e.g. "
-            f"`~/.local/share/lynceus/.venv/bin/pip install 'lynceus[{_BLEAK_EXTRA}]'` "
-            f"(--user scope) or `/opt/lynceus/.venv/bin/pip install 'lynceus[{_BLEAK_EXTRA}]'` "
+            f"`~/.local/share/lynceus/.venv/bin/pip install 'lynceus-warden[{_BLEAK_EXTRA}]'` "
+            f"(--user scope) or "
+            f"`/opt/lynceus/.venv/bin/pip install 'lynceus-warden[{_BLEAK_EXTRA}]'` "
             f"(--system). install.sh does not install it: the bridge ships off, so the "
             f"dependency stays opt-in with it."
         ),

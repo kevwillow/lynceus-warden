@@ -780,7 +780,7 @@ change buries the change in whitespace. Do not "fix" it opportunistically.
 **The BLE scan path is `# pragma: no cover` and rig-only.** No amount of
 green here says the bridge captures anything. That needs hardware.
 
-**`bleak` is an optional extra.** Without `pip install 'lynceus[ble]'` the
+**`bleak` is an optional extra.** Without `pip install 'lynceus-warden[ble]'` the
 bridge is inert by design and the tests still pass, so a green run is not
 evidence the bridge works.
 

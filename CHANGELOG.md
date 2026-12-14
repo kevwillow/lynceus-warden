@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **The Python distribution is now `lynceus-warden`**, the name it will have on
+  PyPI: `lynceus` there belongs to another project. The import package, every
+  command and every path keep the name `lynceus`. The BLE extra is now
+  `pip install 'lynceus-warden[ble]'`; the old `'lynceus[ble]'` would fetch
+  that other project. `install.sh` removes an installed `lynceus`
+  distribution before installing the new one: side by side, both own the same
+  files, and removing either one deleted the other's code.
+
 ### Security
 
 - **GitHub Actions were pinned by tag.** A tag such as `@v7` can be moved to
