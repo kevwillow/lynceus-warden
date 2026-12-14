@@ -3,9 +3,10 @@
 # Two ecosystems, for different reasons.
 #
 # `github-actions`: a workflow pinned to a stale action is a supply-chain
-# surface, and this repo's CI now runs on every push. Third-party actions are
-# deliberately kept to zero -- everything in .github/workflows uses first-party
-# actions/* or plain shell -- so this is a small, low-noise feed.
+# surface, and this repo's CI now runs on every push. Actions are kept to
+# GitHub's own (actions/*, github/codeql-action) plus OpenSSF's
+# scorecard-action, all pinned to a commit SHA; everything else is plain
+# shell -- so this is a small, low-noise feed that moves the pins.
 #
 # `pip`: the runtime bounds in pyproject are permissive (`>=`), so what an
 # operator actually installs drifts without anything here changing. The weekly

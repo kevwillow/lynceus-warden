@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **GitHub Actions were pinned by tag.** A tag such as `@v7` can be moved to
+  other code by whoever controls the action repository. Every action is now
+  pinned to a full commit SHA with its version in a comment, which Dependabot
+  keeps current, and CodeQL's `security-events: write` moved from the whole
+  workflow to the one job that uploads. A test fails if either comes back.
+  Found checking the repo against OpenSSF Scorecard's checks (2026-12-13).
+- **The repo now publishes an OpenSSF Scorecard score.** A `scorecard`
+  workflow runs on each push to `main` and weekly, and publishes its result to
+  api.scorecard.dev. Its one third-party action, `ossf/scorecard-action`, is
+  pinned by SHA like the rest.
 - **Opening `/cancel` cancelled the setup wizard.** A plain GET cleared the
   wizard session, so a link or prefetch could throw away the operator's
   progress. `GET /cancel` now shows a confirm page, and only its form (a POST
