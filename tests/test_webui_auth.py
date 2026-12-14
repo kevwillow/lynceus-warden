@@ -1249,3 +1249,78 @@ def test_a_shadowed_session_cookie_does_not_authenticate(authed_app):
             f"an ambiguous pair of session cookies authenticated the request "
             f"({header[:60]}...); the answer depended on parser order"
         )
+
+
+def test_the_password_hash_runs_off_the_event_loop(authed_app, monkeypatch):
+    """scrypt (~16 MB, slow on a Pi) ran inside the async login handler, so
+    every attempt stalled every other request. Cold review 2026-12-12."""
+    import asyncio
+
+    import lynceus.webui.app as app_mod
+
+    real = app_mod.verify_against_configured
+    seen = {}
+
+    def _spy(password, stored):
+        try:
+            asyncio.get_running_loop()
+            seen["on_loop"] = True
+        except RuntimeError:
+            seen["on_loop"] = False
+        return real(password, stored)
+
+    monkeypatch.setattr(app_mod, "verify_against_configured", _spy)
+    client = TestClient(authed_app[0], follow_redirects=False)
+    resp = _login(client)
+    assert resp.status_code == 303
+    assert seen == {"on_loop": False}
+
+
+def test_concurrent_logins_cannot_outrun_the_lockout(authed_app, monkeypatch):
+    """With scrypt in the threadpool, concurrent attempts all passed the lockout
+    check before any failure was recorded: one client could run 30 hashes at
+    once (~480 MB on a Pi) and far more than LOGIN_MAX_FAILURES guesses.
+    Codex review of the cold-review fixes, 2026-12-13."""
+    import asyncio
+    import threading
+    import time
+
+    import httpx
+
+    import lynceus.webui.app as app_mod
+    from lynceus.webui.auth import LOGIN_MAX_FAILURES
+
+    state = {"calls": 0, "running": 0, "peak": 0}
+    lock = threading.Lock()
+
+    def _slow_wrong(password, stored):
+        with lock:
+            state["calls"] += 1
+            state["running"] += 1
+            state["peak"] = max(state["peak"], state["running"])
+        time.sleep(0.2)
+        with lock:
+            state["running"] -= 1
+        return False
+
+    monkeypatch.setattr(app_mod, "verify_against_configured", _slow_wrong)
+    app = authed_app[0]
+    sync = TestClient(app, follow_redirects=False)
+    sync.get("/login")
+    token = sync.cookies.get(CSRF_COOKIE_NAME)
+
+    async def _burst():
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 5555))
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://127.0.0.1",
+            cookies={CSRF_COOKIE_NAME: token},
+        ) as ac:
+            return await asyncio.gather(*[
+                ac.post("/login", data={"password": "wrong", CSRF_FORM_FIELD: token, "next": "/"})
+                for _ in range(12)
+            ])
+
+    statuses = sorted(r.status_code for r in asyncio.run(_burst()))
+    assert state["calls"] == LOGIN_MAX_FAILURES, (state, statuses)
+    assert state["peak"] == 1, state
+    assert statuses.count(429) == 12 - LOGIN_MAX_FAILURES, statuses

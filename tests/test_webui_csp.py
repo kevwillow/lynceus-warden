@@ -445,3 +445,13 @@ def test_generate_nonce_is_unpredictable():
     nonces = {generate_nonce() for _ in range(200)}
     assert len(nonces) == 200
     assert all(len(n) >= 16 for n in nonces)
+
+
+def test_responses_send_nosniff_and_a_same_origin_referrer_policy(client):
+    """Without a Referrer-Policy, following the footer's source-code link sent
+    the current page URL (a device page names its MAC) to another site. It is
+    same-origin, not no-referrer, because _safe_redirect_target reads the
+    same-origin Referer. Cold review 2026-12-12."""
+    resp = client.get("/", headers={"accept": "text/html"})
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    assert resp.headers["referrer-policy"] == "same-origin"

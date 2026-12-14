@@ -12,8 +12,10 @@ import argparse
 import csv
 import datetime as _dt
 import logging
+import os
 import re
 import sys
+import tempfile
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -231,6 +233,11 @@ DEFAULT_GITHUB_REPO = "kevwillow/argus-db"
 ARGUS_EXPORT_PATH_IN_REPO = "exports/argus_export.csv"
 GITHUB_API_TIMEOUT_SECONDS = 15
 GITHUB_RAW_TIMEOUT_SECONDS = 30
+#: Ceiling on the downloaded export. The real file was 27.5 MB on 2026-12-12;
+#: this is about 10x that. The refresh timer runs unattended on a Pi, and the
+#: body used to be read whole into memory with no limit.
+ARGUS_EXPORT_MAX_BYTES = 256 * 1024 * 1024
+_SAFE_REF = re.compile(r"[A-Za-z0-9._/-]+")
 
 # Argus CSV `first_seen` / `last_verified` accepted timestamp shapes.
 #
@@ -1566,7 +1573,7 @@ def _resolve_ref(repo: str, ref: str | None) -> str:
     visible signal that the build isn't pinned.
     """
     if ref:
-        return ref
+        return _checked_ref(ref)
     url = f"https://api.github.com/repos/{repo}/releases/latest"
     r = requests.get(url, timeout=GITHUB_API_TIMEOUT_SECONDS)
     if r.status_code == 404:
@@ -1583,7 +1590,19 @@ def _resolve_ref(repo: str, ref: str | None) -> str:
         raise RuntimeError(
             f"GitHub API returned no tag_name for {repo} latest release: {payload!r}"
         )
-    return tag
+    return _checked_ref(tag)
+
+
+def _checked_ref(ref: str) -> str:
+    """Refuse a ref that could walk the raw URL path or the cache filename.
+
+    The ref is pasted into ``raw.githubusercontent.com/<repo>/<ref>/...``.
+    Slashes are allowed (``release/v1.2``); ``.`` and ``..`` segments and
+    anything outside ``[A-Za-z0-9._/-]`` are not. Cold review 2026-12-12.
+    """
+    if not _SAFE_REF.fullmatch(ref) or any(part in ("", ".", "..") for part in ref.split("/")):
+        raise RuntimeError(f"refusing unsafe Argus ref {ref!r}")
+    return ref
 
 
 def fetch_argus_export(repo: str, ref: str | None, cache_dir: Path) -> tuple[Path, str]:
@@ -1614,10 +1633,34 @@ def fetch_argus_export(repo: str, ref: str | None, cache_dir: Path) -> tuple[Pat
     # verify=True is the requests default; do NOT disable it. The
     # threat-model rationale for --from-github relies on TLS + GitHub's
     # serving infrastructure to authenticate the artifact.
-    resp = requests.get(url, timeout=GITHUB_RAW_TIMEOUT_SECONDS)
-    resp.raise_for_status()
-    dest.write_bytes(resp.content)
-    logger.info("Cached %d bytes at %s", len(resp.content), dest)
+    resp = requests.get(url, timeout=GITHUB_RAW_TIMEOUT_SECONDS, stream=True)
+    try:
+        resp.raise_for_status()
+        # Stream to a temp name with a ceiling, then rename: an oversized or
+        # interrupted body must leave neither a memory spike nor a partial file
+        # under the name the importer reads.
+        # A unique name per run: the timer and a manual refresh of the same
+        # ref must not write one shared temp file (codex review, 2026-12-13).
+        fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=dest.name + ".", suffix=".part")
+        tmp = Path(tmp_name)
+        total = 0
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                    total += len(chunk)
+                    if total > ARGUS_EXPORT_MAX_BYTES:
+                        raise RuntimeError(
+                            f"Argus export at {url} is larger than "
+                            f"{ARGUS_EXPORT_MAX_BYTES} bytes; refusing it"
+                        )
+                    fh.write(chunk)
+            tmp.replace(dest)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    finally:
+        resp.close()
+    logger.info("Cached %d bytes at %s", total, dest)
     return dest, resolved
 
 

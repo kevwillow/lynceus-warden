@@ -497,7 +497,7 @@ def test_ntfy_probe_uses_notify_send_path(monkeypatch):
     # flows through.
     captured = {}
 
-    def fake_post(url, data=None, headers=None, timeout=None):
+    def fake_post(url, data=None, headers=None, timeout=None, allow_redirects=True):
         captured["url"] = url
         captured["data"] = data
         captured["headers"] = headers
@@ -518,7 +518,7 @@ def test_ntfy_probe_uses_notify_send_path(monkeypatch):
 
 
 def test_ntfy_probe_failure_http(monkeypatch):
-    def fake_post(url, data=None, headers=None, timeout=None):
+    def fake_post(url, data=None, headers=None, timeout=None, allow_redirects=True):
         r = MagicMock()
         r.status_code = 503
         return r
@@ -532,7 +532,7 @@ def test_ntfy_probe_failure_http(monkeypatch):
 def test_ntfy_probe_failure_network(monkeypatch):
     import requests
 
-    def fake_post(url, data=None, headers=None, timeout=None):
+    def fake_post(url, data=None, headers=None, timeout=None, allow_redirects=True):
         raise requests.exceptions.ConnectionError("no route to https://ntfy.sh/lynceus-aaa")
 
     monkeypatch.setattr("lynceus.notify.requests.post", fake_post)
@@ -586,7 +586,7 @@ def test_wizard_probe_failure_redacts_ntfy_topic(monkeypatch, tmp_path, capsys):
     # probe_ntfy itself.
     import requests
 
-    def fake_post(url, data=None, headers=None, timeout=None):
+    def fake_post(url, data=None, headers=None, timeout=None, allow_redirects=True):
         raise requests.exceptions.ConnectionError(
             f"Max retries exceeded with url: /{_LEAK_TOPIC_WIZ}"
         )
@@ -658,7 +658,7 @@ def test_wizard_ntfy_probe_prints_redacted_resolved_target(monkeypatch, tmp_path
     monkeypatch.setattr(wiz, "probe_kismet_sources", lambda *a, **kw: None)
 
     # Real probe path: stub the notify-layer POST to a clean 200.
-    def fake_post(url, data=None, headers=None, timeout=None):
+    def fake_post(url, data=None, headers=None, timeout=None, allow_redirects=True):
         r = MagicMock()
         r.status_code = 200
         return r
@@ -3507,6 +3507,24 @@ def _stub_perms(monkeypatch):
         wiz.os,
         "chmod",
         lambda p, m: chmod_calls.append((str(p), m)),
+        raising=False,
+    )
+    # The DB files are chowned through an O_NOFOLLOW descriptor (a symlink
+    # planted in the lynceus-owned data dir must not be followed), so record
+    # those calls under the path the descriptor names.
+    def _fd_path(fd):
+        return os.readlink(f"/proc/self/fd/{fd}")
+
+    monkeypatch.setattr(
+        wiz.os,
+        "fchown",
+        lambda fd, u, g: chown_calls.append((_fd_path(fd), u, g)),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        wiz.os,
+        "fchmod",
+        lambda fd, m: chmod_calls.append((_fd_path(fd), m)),
         raising=False,
     )
 

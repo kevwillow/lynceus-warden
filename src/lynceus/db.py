@@ -508,6 +508,17 @@ class _UnitConnection:
         )
 
 
+def _contains_pattern(text: str) -> str:
+    """A LIKE pattern matching ``text`` literally anywhere, for ``ESCAPE '\\'``.
+
+    Search boxes built ``%{q}%`` raw, so a search for ``_`` or ``%`` matched
+    every row (audit 2026-12-12). Binding already prevented injection; this
+    is about results. Every clause using it must say ``ESCAPE '\\'``.
+    """
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 class Database:
     def __init__(self, path: str) -> None:
         # sqlite3.connect with a nested non-existent path fails with the
@@ -3003,9 +3014,10 @@ class Database:
             clauses.append(f"{prefix}ts <= ?")
             params.append(until_ts)
         if search is not None and search != "":
-            like = f"%{search.lower()}%"
+            like = _contains_pattern(search.lower())
             clauses.append(
-                f"(LOWER({prefix}message) LIKE ? OR LOWER({prefix}rule_name) LIKE ?)"
+                f"(LOWER({prefix}message) LIKE ? ESCAPE '\\' "
+                f"OR LOWER({prefix}rule_name) LIKE ? ESCAPE '\\')"
             )
             params.extend([like, like])
         if rule_type is not None and rule_type != "":
@@ -3018,11 +3030,11 @@ class Database:
             # q matches MAC + message (catches SSID for ssid-typed
             # rules whose message embeds the SSID) + manufacturer
             # (via the watchlist_metadata JOIN, alias m).
-            qlike = f"%{q.lower()}%"
+            qlike = _contains_pattern(q.lower())
             clauses.append(
-                f"(LOWER(COALESCE({prefix}mac, '')) LIKE ? "
-                f"OR LOWER({prefix}message) LIKE ? "
-                "OR LOWER(COALESCE(m.vendor, '')) LIKE ?)"
+                f"(LOWER(COALESCE({prefix}mac, '')) LIKE ? ESCAPE '\\' "
+                f"OR LOWER({prefix}message) LIKE ? ESCAPE '\\' "
+                "OR LOWER(COALESCE(m.vendor, '')) LIKE ? ESCAPE '\\')"
             )
             params.extend([qlike, qlike, qlike])
         if has_note == "with_note":
@@ -3424,11 +3436,12 @@ class Database:
                     "OR probe_ssids = '[]')"
                 )
         if q:
-            like = f"%{q}%"
+            like = _contains_pattern(q)
             clauses.append(
-                "(mac LIKE ? OR ble_name LIKE ? OR oui_vendor LIKE ? "
+                "(mac LIKE ? ESCAPE '\\' OR ble_name LIKE ? ESCAPE '\\' "
+                "OR oui_vendor LIKE ? ESCAPE '\\' "
                 "OR (SELECT ssid FROM sightings WHERE sightings.mac = devices.mac "
-                "ORDER BY ts DESC, id DESC LIMIT 1) LIKE ?)"
+                "ORDER BY ts DESC, id DESC LIMIT 1) LIKE ? ESCAPE '\\')"
             )
             params.extend([like, like, like, like])
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
@@ -3525,10 +3538,11 @@ class Database:
         ]
         params: list = []
         if q:
-            like = f"%{q}%"
+            like = _contains_pattern(q)
             clauses.append(
-                "(mac LIKE ? OR ble_name LIKE ? OR oui_vendor LIKE ? "
-                "OR probe_ssids LIKE ?)"
+                "(mac LIKE ? ESCAPE '\\' OR ble_name LIKE ? ESCAPE '\\' "
+                "OR oui_vendor LIKE ? ESCAPE '\\' "
+                "OR probe_ssids LIKE ? ESCAPE '\\')"
             )
             params.extend([like, like, like, like])
         return "WHERE " + " AND ".join(clauses), params
@@ -3602,8 +3616,8 @@ class Database:
         ]
         params: list = []
         if q:
-            clauses.append("j.value LIKE ?")
-            params.append(f"%{q}%")
+            clauses.append("j.value LIKE ? ESCAPE '\\'")
+            params.append(_contains_pattern(q))
         return "WHERE " + " AND ".join(clauses), params
 
     def count_probe_ssids(self, *, q: str | None = None) -> int:
@@ -4220,13 +4234,13 @@ class Database:
                 clauses.append("m.device_category = ?")
                 params.append(device_category)
         if q is not None and q != "":
-            qlike = f"%{q.lower()}%"
+            qlike = _contains_pattern(q.lower())
             clauses.append(
                 "("
-                "LOWER(w.pattern) LIKE ? "
-                "OR LOWER(COALESCE(m.vendor, '')) LIKE ? "
-                "OR LOWER(COALESCE(m.argus_record_id, '')) LIKE ? "
-                "OR LOWER(COALESCE(m.device_category, '')) LIKE ?"
+                "LOWER(w.pattern) LIKE ? ESCAPE '\\' "
+                "OR LOWER(COALESCE(m.vendor, '')) LIKE ? ESCAPE '\\' "
+                "OR LOWER(COALESCE(m.argus_record_id, '')) LIKE ? ESCAPE '\\' "
+                "OR LOWER(COALESCE(m.device_category, '')) LIKE ? ESCAPE '\\'"
                 ")"
             )
             params.extend([qlike, qlike, qlike, qlike])
@@ -6274,8 +6288,8 @@ class Database:
             clauses.append("last_seen_at >= ?")
             params.append(since_ts)
         if q:
-            clauses.append("mac LIKE ?")
-            params.append(f"%{q}%")
+            clauses.append("mac LIKE ? ESCAPE '\\'")
+            params.append(_contains_pattern(q))
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         return where, params
 

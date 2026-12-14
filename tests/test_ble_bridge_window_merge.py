@@ -78,3 +78,30 @@ def test_the_strongest_rssi_in_the_window_is_kept(bridge):
     _advert(bridge, rssi=-70)
     _advert(bridge, rssi=None)
     assert bridge._buffer[MAC].rssi == -45
+
+
+def test_new_addresses_over_the_window_cap_are_dropped_and_counted(bridge, monkeypatch):
+    """A transmitter spamming random addresses grew the buffer without bound
+    inside one flush window. Audit 2026-12-12."""
+    import lynceus.bridges.ble as ble_mod
+
+    monkeypatch.setattr(ble_mod, "MAX_BUFFERED_ADDRESSES", 3)
+    for i in range(5):
+        bridge._record_advert(
+            mac_raw=f"02:00:00:00:00:{i:02x}",
+            rssi=-60,
+            manufacturer_data={},
+            service_uuids=(),
+            service_data={},
+        )
+    assert len(bridge._buffer) == 3
+    assert bridge._dropped_over_cap == 2
+    # An address already buffered still updates.
+    bridge._record_advert(
+        mac_raw="02:00:00:00:00:00",
+        rssi=-30,
+        manufacturer_data={},
+        service_uuids=(),
+        service_data={},
+    )
+    assert bridge._buffer["02:00:00:00:00:00"].rssi == -30

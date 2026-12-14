@@ -3082,18 +3082,12 @@ def test_fetch_argus_export_writes_cache_file_with_resolved_ref(tmp_path, monkey
     coexist."""
     payload = b"# meta: argus_export v3 (test)\nheader,row\n"
 
-    class _FakeResp:
-        content = payload
-
-        def raise_for_status(self):
-            return None
-
     captured = {}
 
-    def _fake_get(url, timeout=None):
+    def _fake_get(url, timeout=None, stream=False):
         captured["url"] = url
         captured["timeout"] = timeout
-        return _FakeResp()
+        return _StreamResp([payload])
 
     monkeypatch.setattr(import_argus.requests, "get", _fake_get)
     cache = tmp_path / "argus-cache"
@@ -3119,13 +3113,7 @@ def test_fetch_argus_export_sanitizes_slash_in_ref(tmp_path, monkeypatch):
     """A ref like 'release/v1.2' must not escape the cache_dir into a
     subdirectory the test never mkdir'd. Sanitize the slash."""
 
-    class _FakeResp:
-        content = b"x"
-
-        def raise_for_status(self):
-            return None
-
-    monkeypatch.setattr(import_argus.requests, "get", lambda *a, **kw: _FakeResp())
+    monkeypatch.setattr(import_argus.requests, "get", lambda *a, **kw: _StreamResp([b"x"]))
     cache = tmp_path / "argus-cache"
     out, _resolved = import_argus.fetch_argus_export(
         "kevwillow/argus-db", "release/v1.2", cache
@@ -4431,3 +4419,81 @@ def test_the_run_summary_shows_every_outcome_counter():
         f"outcome counters whose value never reaches the operator: {missing}. "
         f"Rendered:\n{rendered}"
     )
+
+
+# ---- --from-github: bounded download, validated ref (cold review 2026-12-12) ----
+
+
+class _StreamResp:
+    status_code = 200
+
+    def __init__(self, chunks):
+        self._chunks = chunks
+
+    def raise_for_status(self):
+        return None
+
+    def iter_content(self, chunk_size=1):
+        yield from self._chunks
+
+    def close(self):
+        return None
+
+
+def test_fetch_argus_export_refuses_an_oversized_body(tmp_path, monkeypatch):
+    """The refresh timer runs this unattended on a Pi; the body was read whole
+    into memory with no ceiling."""
+    monkeypatch.setattr(import_argus, "ARGUS_EXPORT_MAX_BYTES", 10)
+    monkeypatch.setattr(
+        import_argus.requests, "get", lambda *a, **kw: _StreamResp([b"123456", b"789012"])
+    )
+    cache = tmp_path / "argus-cache"
+    with pytest.raises(RuntimeError, match="larger than"):
+        import_argus.fetch_argus_export("kevwillow/argus-db", "v1.2.3", cache)
+    assert not any(cache.iterdir()), "a partial download was left in the cache"
+
+
+@pytest.mark.parametrize("tag", ["../../other/repo/main", "v1/../../x", "v1 2", "v1?x=1", ""])
+def test_resolve_ref_rejects_an_unsafe_tag_from_the_api(monkeypatch, tag):
+    """The tag goes into the raw URL path and the cache filename."""
+
+    class _FakeResp:
+        status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"tag_name": tag}
+
+    monkeypatch.setattr(import_argus.requests, "get", lambda *a, **kw: _FakeResp())
+    with pytest.raises(RuntimeError):
+        import_argus._resolve_ref("kevwillow/argus-db", None)
+
+
+def test_resolve_ref_rejects_an_unsafe_explicit_ref():
+    with pytest.raises(RuntimeError):
+        import_argus._resolve_ref("kevwillow/argus-db", "../x")
+
+
+def test_two_refreshes_of_one_ref_do_not_share_a_temp_file(tmp_path, monkeypatch):
+    """The timer and a manual refresh of the same ref wrote the same `.part`
+    name: the inner one renamed it away mid-write, so the outer rename failed
+    and the file under the real name was still being written. Codex review,
+    2026-12-13."""
+    cache = tmp_path / "argus-cache"
+    body = [b"mac,", b"severity\n"]
+    nested = {"done": False}
+
+    class _Interleaved(_StreamResp):
+        def iter_content(self, chunk_size=1):
+            yield self._chunks[0]
+            if not nested["done"]:
+                nested["done"] = True
+                import_argus.fetch_argus_export("kevwillow/argus-db", "v1.2.3", cache)
+            yield self._chunks[1]
+
+    monkeypatch.setattr(import_argus.requests, "get", lambda *a, **kw: _Interleaved(list(body)))
+    path, _ = import_argus.fetch_argus_export("kevwillow/argus-db", "v1.2.3", cache)
+    assert path.read_bytes() == b"".join(body)
+    assert [p.name for p in cache.iterdir()] == [path.name], "a temp file was left behind"

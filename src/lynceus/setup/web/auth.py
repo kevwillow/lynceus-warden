@@ -90,7 +90,14 @@ class SetupTokenMiddleware:
 
         async def send_with_policy(message):
             if message["type"] == "http.response.start":
-                message = {**message, "headers": [*message.get("headers", []), _REFERRER_POLICY]}
+                # Replace, not append: the shared CSP middleware sets a laxer
+                # same-origin policy for the main UI.
+                kept = [
+                    (n, v)
+                    for n, v in message.get("headers", [])
+                    if n.decode("latin-1").lower() != "referrer-policy"
+                ]
+                message = {**message, "headers": [*kept, _REFERRER_POLICY]}
             await send(message)
 
         path = scope.get("path", "")
