@@ -15,6 +15,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   that other project. `install.sh` removes an installed `lynceus`
   distribution before installing the new one: side by side, both own the same
   files, and removing either one deleted the other's code.
+- **CodeQL now also scans the workflow files** (the `actions` language), on
+  every push to `main` and every pull request, so a PR title reaching a `run:`
+  script or an over-broad token is flagged before it lands. A PR head now
+  shows one more CodeQL check than before.
 - **Releases carry signed build provenance and publish to PyPI.** The release
   job attests the wheel and sdist (`gh attestation verify <file> --repo
   kevwillow/lynceus-warden`) and attaches the in-toto bundle; a `pypi` job then
