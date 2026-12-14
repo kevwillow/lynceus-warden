@@ -252,8 +252,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Pinned by version AND checksum. actionlint is not a first-party action
-      # and the repo deliberately runs none, so it is fetched as a binary and
+      # Pinned by version AND checksum. actionlint ships no action this repo
+      # would trust (the only third-party action it runs is OpenSSF's
+      # scorecard-action, pinned by SHA), so it is fetched as a binary and
       # verified rather than trusted -- an unpinned `| bash` installer in a
       # security tool's own CI would be a poor advertisement.
       - name: Fetch actionlint
