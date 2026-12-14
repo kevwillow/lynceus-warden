@@ -12,7 +12,26 @@ import socket
 import threading
 import time
 
+import pytest
+
+from lynceus import notify
 from lynceus.notify import NtfyNotifier
+
+
+@pytest.fixture(autouse=True)
+def _all_send_slots_free_afterwards():
+    """A send abandoned at its deadline holds its slot until the server lets go,
+    which on a slow runner can be after the test ends. Wait for every slot, so
+    the next test starts with all of them (CI, 2026-12-14)."""
+    yield
+    held = []
+    try:
+        for _ in range(notify.MAX_SENDS_IN_FLIGHT):
+            assert notify._IN_FLIGHT.acquire(timeout=15), "a send slot was never released"
+            held.append(1)
+    finally:
+        for _ in held:
+            notify._IN_FLIGHT.release()
 
 
 def test_a_trickling_server_cannot_hold_a_send_past_its_timeout():
@@ -53,7 +72,6 @@ def test_stuck_sends_do_not_queue_later_ones_behind_them():
     go. With a pool, later sends queued behind four stuck ones, timed out
     without ever starting and then ran late. Now at most four run at once and a
     fifth fails at once, without a POST. Codex review, 2026-12-13."""
-    from lynceus import notify
 
     srv = socket.socket()
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -82,7 +100,7 @@ def test_stuck_sends_do_not_queue_later_ones_behind_them():
         conn.close()
 
     threading.Thread(target=_serve, daemon=True).start()
-    limit = getattr(notify, "MAX_SENDS_IN_FLIGHT", 4)
+    limit = notify.MAX_SENDS_IN_FLIGHT
     notifier = NtfyNotifier(f"http://127.0.0.1:{srv.getsockname()[1]}", "t", timeout=0.3)
     try:
         for _ in range(limit):
@@ -105,7 +123,6 @@ def test_a_thread_that_cannot_start_is_a_failed_send_and_frees_its_slot(monkeypa
     """``Thread.start`` raises RuntimeError when the process is out of threads.
     That must be a failed send, not an exception out of the poll loop, and it
     must not leak one of the send slots."""
-    from lynceus import notify
 
     def _no_threads(self):
         raise RuntimeError("can't start new thread")
