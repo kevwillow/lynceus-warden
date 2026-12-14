@@ -110,7 +110,7 @@ class FreshInstall:
     code: int = 3
     repo: Path | None = None
     sandbox_home: Path | None = None
-    #: Filename of the wheel that was built, e.g. ``lynceus-1.0.0-py3-none-any.whl``.
+    #: Filename of the wheel that was built, e.g. ``lynceus_warden-1.5.1-py3-none-any.whl``.
     wheel: str | None = None
     #: ``lynceus*`` entry points the install put in the venv's bin, sorted.
     #: Empty means pip installed the dependencies and skipped the package.
