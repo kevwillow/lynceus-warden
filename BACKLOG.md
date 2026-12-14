@@ -1699,9 +1699,9 @@ Done on this branch: every action pinned to a commit SHA, and CodeQL's write sco
 Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-only default
 `permissions:` in every workflow, no `pull_request_target`, no tracked binaries.
 
-- **`pip install` steps in CI are not hash-pinned** (`packaging.yml`, `weekly.yml`: `pip`, `build`,
-  `pip-audit`). Scorecard's Pinned-Dependencies counts them. Fix with a hashed
-  `requirements-ci.txt` and `pip install --require-hashes`.
+- ~~**`pip install` steps in CI are not hash-pinned.**~~ Done 2026-12-14: hashed lock files in
+  `.github/requirements/`. The weekly drift and audit installs stay fresh on purpose
+  (`# pin-exempt:`), so Scorecard will still count those two.
 - ~~**Releases are not signed.**~~ Done 2026-12-14: the release job attests build provenance and
   attaches the in-toto bundle; PyPI uploads carry PEP 740 attestations.
 - ~~**No fuzzing.**~~ Done 2026-12-14: atheris targets in `fuzz/` for the Kismet, BLE and Argus

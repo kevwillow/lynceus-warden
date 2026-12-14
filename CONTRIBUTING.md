@@ -113,6 +113,22 @@ Mark browser-dependent behaviour honestly. Some things (CSP enforcement, layout,
 column persistence) genuinely cannot be asserted server-side. Say so in the
 docstring rather than writing an assertion that passes for the wrong reason.
 
+## CI lock files
+
+CI installs Python packages only from the hash-pinned files in
+`.github/requirements/`, so a tampered or swapped package fails the install.
+After changing `dependencies` or the `dev` extra in `pyproject.toml`, regenerate
+them, or CI will run without the new package:
+
+```
+uv pip compile --universal --python-version 3.11 --generate-hashes pyproject.toml --extra dev -o .github/requirements/dev.txt
+uv pip compile --universal --python-version 3.11 --generate-hashes pyproject.toml -o .github/requirements/runtime.txt
+uv pip compile --universal --python-version 3.11 --generate-hashes .github/requirements/tools.in -o .github/requirements/tools.txt
+```
+
+Two jobs in `weekly.yml` resolve fresh on purpose and carry `# pin-exempt:`;
+`tests/test_workflows_pinned.py` fails on any other unpinned `pip install`.
+
 ## Pull requests
 
 - Branch from `main`, keep the change focused, and explain **why** in the commit
