@@ -1690,3 +1690,23 @@ Fixed in the same branch: a total deadline on each ntfy send.
 - **Checked, already handled:** the plain-HTTP remote UI warns at start and is documented in
   `docs/DEPLOYMENT.md`; the narrow default rule coverage is stated in the README and flagged
   on `/settings`.
+
+## OpenSSF Scorecard, 2026-12-13: not fixed
+
+Scorecard itself has not been run on this repo yet: the container run needs a GitHub token, and
+the public API has no entry for it. These come from checking the repo against Scorecard's checks.
+Done on this branch: every action pinned to a commit SHA, and CodeQL's write scope moved to its job.
+Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-only default
+`permissions:` in every workflow, no `pull_request_target`, no tracked binaries.
+
+- **`pip install` steps in CI are not hash-pinned** (`packaging.yml`, `weekly.yml`: `pip`, `build`,
+  `pip-audit`). Scorecard's Pinned-Dependencies counts them. Fix with a hashed
+  `requirements-ci.txt` and `pip install --require-hashes`.
+- **Releases are not signed.** Signed-Releases wants a signature or provenance on each release
+  asset; the release job could add GitHub build provenance (`actions/attest-build-provenance`).
+- **No fuzzing.** The parsers that take outside input (Kismet JSON, BLE adverts, Argus CSV) are the
+  candidates; `atheris` or Hypothesis property tests would count. Worth it only if it finds bugs.
+- **CII Best Practices badge**: a self-assessment form on bestpractices.dev. Kev's call.
+- **GitHub settings, Kev's to change, not code:** branch protection on `main` (require PRs, status
+  checks, no force-push), which also feeds Scorecard's Code-Review check. With one maintainer,
+  Code-Review stays low unless PRs get a second approver.
