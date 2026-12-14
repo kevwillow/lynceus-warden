@@ -1704,8 +1704,9 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
   `requirements-ci.txt` and `pip install --require-hashes`.
 - ~~**Releases are not signed.**~~ Done 2026-12-14: the release job attests build provenance and
   attaches the in-toto bundle; PyPI uploads carry PEP 740 attestations.
-- **No fuzzing.** The parsers that take outside input (Kismet JSON, BLE adverts, Argus CSV) are the
-  candidates; `atheris` or Hypothesis property tests would count. Worth it only if it finds bugs.
+- ~~**No fuzzing.**~~ Done 2026-12-14: atheris targets in `fuzz/` for the Kismet, BLE and Argus
+  parsers, run on every PR by ClusterFuzzLite (`cflite_pr.yml`). First local runs (2-3 minutes
+  each, 9.6M / 2.2M / 0.4M inputs) found nothing.
 - **CII Best Practices badge**: a self-assessment form on bestpractices.dev. Kev's call.
 - **GitHub settings, Kev's to change, not code:** branch protection on `main` (require PRs, status
   checks, no force-push), which also feeds Scorecard's Code-Review check. With one maintainer,

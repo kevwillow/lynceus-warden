@@ -15,6 +15,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   that other project. `install.sh` removes an installed `lynceus`
   distribution before installing the new one: side by side, both own the same
   files, and removing either one deleted the other's code.
+- **The Kismet, BLE and Argus parsers are fuzzed on every pull request.**
+  atheris targets in `fuzz/`, run by ClusterFuzzLite; each target checks the
+  parser's own no-raise contract. See `docs/TESTING.md` "Fuzzing".
 - **CodeQL now also scans the workflow files** (the `actions` language), on
   every push to `main` and every pull request, so a PR title reaching a `run:`
   script or an over-broad token is flagged before it lands. A PR head now
