@@ -1702,8 +1702,8 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
 - **`pip install` steps in CI are not hash-pinned** (`packaging.yml`, `weekly.yml`: `pip`, `build`,
   `pip-audit`). Scorecard's Pinned-Dependencies counts them. Fix with a hashed
   `requirements-ci.txt` and `pip install --require-hashes`.
-- **Releases are not signed.** Signed-Releases wants a signature or provenance on each release
-  asset; the release job could add GitHub build provenance (`actions/attest-build-provenance`).
+- ~~**Releases are not signed.**~~ Done 2026-12-14: the release job attests build provenance and
+  attaches the in-toto bundle; PyPI uploads carry PEP 740 attestations.
 - **No fuzzing.** The parsers that take outside input (Kismet JSON, BLE adverts, Argus CSV) are the
   candidates; `atheris` or Hypothesis property tests would count. Worth it only if it finds bugs.
 - **CII Best Practices badge**: a self-assessment form on bestpractices.dev. Kev's call.

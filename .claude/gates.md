@@ -111,6 +111,12 @@ reason is a GitHub behaviour worth knowing before the next tag:
   fails with `HTTP 422: tag_name was used by an immutable release`. The name is
   spent permanently. `v1.1.0` published with zero assets, a recovery path deleted
   it, and that name can now never carry a release.
+- ⇒ Since 2026-12-14 the release also carries `lynceus-warden.intoto.jsonl`, the
+  signed build provenance, created before the release because nothing can be
+  attached later. Check a download with
+  `gh attestation verify <file> --repo kevwillow/lynceus-warden`. The `pypi` job then
+  publishes the same files through Trusted Publishing; PyPI's publisher entry must
+  name `packaging.yml` and the `pypi` environment.
 - ⇒ `packaging.yml` no longer deletes anything. It refuses an assetless release
   and says the only way forward is a new patch tag. The `v1.1.0` tag is intact
   and points at `1f9361e`; it is a valid tag with no release page, exactly like
