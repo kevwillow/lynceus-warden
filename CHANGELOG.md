@@ -38,7 +38,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **The repo now publishes an OpenSSF Scorecard score.** A `scorecard`
   workflow runs on each push to `main` and weekly, and publishes its result to
   api.scorecard.dev. Its one third-party action, `ossf/scorecard-action`, is
-  pinned by SHA like the rest.
+  pinned by SHA like the rest. It reads branch protection with a read-only
+  token in the `SCORECARD_TOKEN` secret.
 - **Opening `/cancel` cancelled the setup wizard.** A plain GET cleared the
   wizard session, so a link or prefetch could throw away the operator's
   progress. `GET /cancel` now shows a confirm page, and only its form (a POST
