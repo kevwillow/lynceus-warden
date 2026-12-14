@@ -546,6 +546,13 @@ Production deployment is not supported.
   is on your `PATH`: `~/.local/bin` for `--user` (the installer prints a hint
   when it isn't), `/usr/local/bin` for `--system`.
 
+### Verifying a release download
+
+Each release's files come with `SHA256SUMS` and `SHA256SUMS.sig`, the maintainer's
+signature over it; https://gurutechnology.services/trust#signing explains how to check
+them. `gh attestation verify <file> --repo kevwillow/lynceus-warden` checks a file's
+build provenance.
+
 ## Quick start
 
 Full step-by-step for a fresh Kali / Debian / Ubuntu host is in

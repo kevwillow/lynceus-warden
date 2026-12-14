@@ -114,9 +114,17 @@ reason is a GitHub behaviour worth knowing before the next tag:
 - ⇒ Since 2026-12-14 the release also carries `lynceus-warden.intoto.jsonl`, the
   signed build provenance, created before the release because nothing can be
   attached later. Check a download with
-  `gh attestation verify <file> --repo kevwillow/lynceus-warden`. The `pypi` job then
-  publishes the same files through Trusted Publishing; PyPI's publisher entry must
-  name `packaging.yml` and the `pypi` environment.
+  `gh attestation verify <file> --repo kevwillow/lynceus-warden`.
+- ⇒ The tag run stops at a **draft** release carrying the files, the provenance and
+  `SHA256SUMS`. Kev's steps: `bash ~/review-fixes/signing/release-tag.sh <repo path>
+  <version>` (signs and pushes the tag), then `bash
+  ~/review-fixes/signing/sign-release-files.sh kevwillow/lynceus-warden v<version>`
+  (signs `SHA256SUMS` on the Ledger, uploads `SHA256SUMS.sig`, publishes with Kev's
+  own gh). Publishing fires `release: published`, and only then does the `pypi` job
+  upload the release's own files, checked against `SHA256SUMS`, through Trusted
+  Publishing; approve it on the Actions page. PyPI's publisher entry must name
+  `packaging.yml` and the `pypi` environment. ⚠️ A release published with
+  GITHUB_TOKEN would not fire that event; that is why the workflow never publishes.
 - ⇒ `packaging.yml` no longer deletes anything. It refuses an assetless release
   and says the only way forward is a new patch tag. The `v1.1.0` tag is intact
   and points at `1f9361e`; it is a valid tag with no release page, exactly like

@@ -26,6 +26,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   job attests the wheel and sdist (`gh attestation verify <file> --repo
   kevwillow/lynceus-warden`) and attaches the in-toto bundle; a `pypi` job then
   uploads the same files through PyPI Trusted Publishing, with attestations.
+- **The release workflow now creates a draft with `SHA256SUMS`.** The
+  maintainer signs `SHA256SUMS` (`SHA256SUMS.sig`) before publishing, since an
+  immutable release cannot gain files afterwards. The PyPI upload runs only
+  when the release is published, and checks each file against `SHA256SUMS`.
 
 ### Security
 
