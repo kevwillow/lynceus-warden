@@ -116,11 +116,10 @@ reason is a GitHub behaviour worth knowing before the next tag:
   attached later. Check a download with
   `gh attestation verify <file> --repo kevwillow/lynceus-warden`.
 - ⇒ The tag run stops at a **draft** release carrying the files, the provenance and
-  `SHA256SUMS`. Kev's steps: `bash ~/review-fixes/signing/release-tag.sh <repo path>
-  <version>` (signs and pushes the tag), then `bash
-  ~/review-fixes/signing/sign-release-files.sh kevwillow/lynceus-warden v<version>`
-  (signs `SHA256SUMS` on the Ledger, uploads `SHA256SUMS.sig`, publishes with Kev's
-  own gh). Publishing fires `release: published`, and only then does the `pypi` job
+  `SHA256SUMS`. Kev releases with one command, `bash ~/review-fixes/signing/release.sh
+  ~/lynceus-warden <version>`: it signs and pushes the tag, waits for this draft,
+  signs `SHA256SUMS` on the Ledger (`SHA256SUMS.sig`) and asks before publishing
+  with Kev's own gh. Publishing fires `release: published`, and only then does the `pypi` job
   upload the release's own files, checked against `SHA256SUMS`, through Trusted
   Publishing; approve it on the Actions page. PyPI's publisher entry must name
   `packaging.yml` and the `pypi` environment. ⚠️ A release published with
