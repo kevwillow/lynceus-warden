@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **Dropped Kismet records were logged with the device's MAC.** The records
+  are usually a bystander's, and the journal keeps them. The missing-field
+  and unknown-type drop lines now log what was wrong (which field, which
+  type) and no address. Found by CodeQL (#1313, #1314).
 - **GitHub Actions were pinned by tag.** A tag such as `@v7` can be moved to
   other code by whoever controls the action repository. Every action is now
   pinned to a full commit SHA with its version in a comment, which Dependabot

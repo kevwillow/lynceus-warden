@@ -600,7 +600,20 @@ def _parse_kismet_device(
     last_time = raw.get("kismet.device.base.last_time")
 
     if raw_mac is None or kismet_type is None or first_time is None or last_time is None:
-        logger.warning("dropping kismet device, missing required field: mac=%r", raw_mac)
+        # ⛔ No MAC in these drop lines: the record is usually a bystander's
+        # and the journal keeps it. Which field is missing is the diagnostic
+        # (CodeQL #1313, 2026-12-14).
+        missing = [
+            name
+            for name, value in (
+                ("macaddr", raw_mac),
+                ("type", kismet_type),
+                ("first_time", first_time),
+                ("last_time", last_time),
+            )
+            if value is None
+        ]
+        logger.warning("dropping kismet device, missing required field(s): %s", ", ".join(missing))
         return None
 
     # ⛔ isinstance BEFORE the dict lookup. Kismet is not the only writer of
@@ -610,19 +623,15 @@ def _parse_kismet_device(
     # re-fetches. Finding A1's livelock, arriving one line earlier than the
     # site that was fixed for it.
     if not isinstance(kismet_type, str):
-        # The TYPE is the diagnostic here; the MAC is not. A record whose type
-        # is unusable is unidentifiable anyway, and the sibling missing-field
-        # drop above already logs the address for the records where it helps.
+        # The TYPE is the diagnostic here; the MAC is not, and is not logged
+        # by any of these drop lines.
         logger.warning(
             "dropping kismet device, non-string type: type=%r", kismet_type
         )
         return None
     device_type = _TYPE_MAP.get(kismet_type)
     if device_type is None:
-        logger.debug(
-            "dropping kismet device, unrecognized type: type=%r mac=%r",
-            kismet_type, raw_mac,
-        )
+        logger.debug("dropping kismet device, unrecognized type: type=%r", kismet_type)
         return None
 
     # The radio family this record ARRIVED on, captured before the
