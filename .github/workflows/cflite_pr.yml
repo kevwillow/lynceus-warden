@@ -1,0 +1,42 @@
+# ClusterFuzzLite: run the atheris targets in fuzz/ on every pull request.
+#
+# Short on purpose: about two minutes per target, so a PR that makes the
+# Kismet, BLE or Argus parsers raise on some input fails here rather than in
+# someone's capture loop. A crash uploads the reproducing input as an
+# artifact; replay it with `python fuzz/<target>.py <file>`.
+#
+# The image and the actions are pinned (.clusterfuzzlite/Dockerfile carries
+# the base image digest). The token stays read-only: results are not
+# uploaded as SARIF, so no security-events scope is needed.
+name: cflite-pr
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions: read-all
+
+concurrency:
+  group: cflite-pr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Build fuzzers
+        id: build
+        uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        with:
+          language: python
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          sanitizer: address
+      - name: Run fuzzers
+        id: run
+        uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          fuzz-seconds: 360
+          mode: code-change
+          sanitizer: address

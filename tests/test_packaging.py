@@ -28,7 +28,7 @@ def test_wheel_install_finds_migrations(tmp_path):
     )
     assert result.returncode == 0, f"build failed:\n{result.stderr}"
 
-    wheels = list(dist_dir.glob("lynceus-*.whl"))
+    wheels = list(dist_dir.glob("lynceus_warden-*.whl"))
     assert len(wheels) == 1, f"expected one wheel, got {wheels}"
 
     venv_dir = tmp_path / "venv"

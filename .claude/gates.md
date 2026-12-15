@@ -111,6 +111,19 @@ reason is a GitHub behaviour worth knowing before the next tag:
   fails with `HTTP 422: tag_name was used by an immutable release`. The name is
   spent permanently. `v1.1.0` published with zero assets, a recovery path deleted
   it, and that name can now never carry a release.
+- ⇒ Since 2026-12-14 the release also carries `lynceus-warden.intoto.jsonl`, the
+  signed build provenance, created before the release because nothing can be
+  attached later. Check a download with
+  `gh attestation verify <file> --repo kevwillow/lynceus-warden`.
+- ⇒ The tag run stops at a **draft** release carrying the files, the provenance and
+  `SHA256SUMS`. Kev releases with one command, `bash ~/review-fixes/signing/release.sh
+  ~/lynceus-warden <version>`: it signs and pushes the tag, waits for this draft,
+  signs `SHA256SUMS` on the Ledger (`SHA256SUMS.sig`) and asks before publishing
+  with Kev's own gh. Publishing fires `release: published`, and only then does the `pypi` job
+  upload the release's own files, checked against `SHA256SUMS`, through Trusted
+  Publishing; approve it on the Actions page. PyPI's publisher entry must name
+  `packaging.yml` and the `pypi` environment. ⚠️ A release published with
+  GITHUB_TOKEN would not fire that event; that is why the workflow never publishes.
 - ⇒ `packaging.yml` no longer deletes anything. It refuses an assetless release
   and says the only way forward is a new patch tag. The `v1.1.0` tag is intact
   and points at `1f9361e`; it is a valid tag with no release page, exactly like
@@ -780,7 +793,7 @@ change buries the change in whitespace. Do not "fix" it opportunistically.
 **The BLE scan path is `# pragma: no cover` and rig-only.** No amount of
 green here says the bridge captures anything. That needs hardware.
 
-**`bleak` is an optional extra.** Without `pip install 'lynceus[ble]'` the
+**`bleak` is an optional extra.** Without `pip install 'lynceus-warden[ble]'` the
 bridge is inert by design and the tests still pass, so a green run is not
 evidence the bridge works.
 

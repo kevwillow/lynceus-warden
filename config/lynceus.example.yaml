@@ -199,7 +199,7 @@ capture:
 # It also needs the `bleak` library, which is an OPTIONAL extra that a
 # default install does not include:
 #
-#     pip install 'lynceus[ble]'
+#     pip install 'lynceus-warden[ble]'
 #
 # Without it an enabled bridge logs one warning at startup and then captures
 # nothing, which looks exactly like a working bridge hearing nothing. This is

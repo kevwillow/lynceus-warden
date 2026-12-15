@@ -38,12 +38,19 @@ jobs:
       contents: read
       security-events: write
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # `actions` scans the workflow files themselves (script injection from
+        # PR titles, over-broad tokens), which matters once releases publish
+        # to PyPI from CI.
+        language: [python, actions]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
-          languages: python
+          languages: ${{ matrix.language }}
           # security-and-quality is broader than the default security-extended:
           # it adds maintainability queries. Findings surface in the Security
           # tab; this job does not fail the build on them, because a first run
@@ -53,4 +60,4 @@ jobs:
 
       - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
-          category: "/language:python"
+          category: "/language:${{ matrix.language }}"

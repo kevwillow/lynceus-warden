@@ -128,7 +128,7 @@ def _lynceus_version() -> str:
     constant when the package metadata is unavailable (source checkout
     without ``pip install -e .``). Mirrors ``webui/app.py``'s pattern."""
     try:
-        return importlib.metadata.version("lynceus")
+        return importlib.metadata.version("lynceus-warden")
     except importlib.metadata.PackageNotFoundError:
         return __version__
 
