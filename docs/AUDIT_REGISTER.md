@@ -776,7 +776,7 @@ halves — the per-form attribute **and** the listener implementing it. The less
 from wave 1: **before changing markup, grep for tests pinning the old literal.** It was not done
 here, and the full-suite run is what caught it.
 
-### 🔴 Finding 15 — two personal ntfy topics are published in an already-public repo
+### ✅ Finding 15 — two personal ntfy topics are published in an already-public repo (CLOSED 2026-12-14: both topics confirmed dead; see decision 7)
 
 Two operator-specific ntfy topics were committed as sample values in
 `docs/CONFIGURATION.md:126` and `:195`. **The values are deliberately not repeated here** — this
@@ -4596,8 +4596,9 @@ The superseded recommendation, kept because the register's rule is to argue a th
    added, so the surface cannot widen while this decision is outstanding.
 6. The diagnostics assert-or-delete verdict; the heartbeat shipping off by default;
    `.mailmap`/dependabot authorship; de-identifying the withheld test files.
-7. ⛔ **Rotating the two ntfy topics on the broker** — scrubbed from the tree, still live in git
-   history. Reported dead 2026-08-15; **confirm and close** rather than leaving listed.
+7. ✅ **CLOSED 2026-12-14 — the two ntfy topics are dead.** Scrubbed from the tree, still in git
+   history; Kev confirmed on 2026-12-14 that both are dead on the broker, so the history copies
+   grant nothing. Finding 15 is closed with it.
 8. ⭐ **What does `--reconfigure` mean for a RELOCATED file?** (Finding 36.) `allowlist_path`,
    `severity_overrides_path` and `db_path` are `apply_config` arguments derived from
    `paths.default_*_path(scope)`, never read from the operator's config. So `--reconfigure` repoints
