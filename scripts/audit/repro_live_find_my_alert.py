@@ -44,7 +44,7 @@ an 8-device-class adapter, 12-minute window, shipped config/rules.yaml:
     -> JOINT HOP PROVEN
 
 ⚠️ NEEDS HARDWARE, so CI cannot run it: a BlueZ adapter, `bleak` installed
-(`pip install 'lynceus[ble]'`), and a SEPARATED Find My tracker in range —
+(`pip install 'lynceus-warden[ble]'`), and a SEPARATED Find My tracker in range —
 one away from its owner, which is what makes it advertise the 25-byte form.
 A paired tracker (every passer-by's phone) advertises the short form and
 correctly raises nothing.

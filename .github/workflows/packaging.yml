@@ -18,6 +18,11 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  # Kev publishes the draft release (with his own gh, after signing
+  # SHA256SUMS); only that event uploads to PyPI. A release published with
+  # GITHUB_TOKEN would not fire it, which is why the tag run stops at a draft.
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       release_tag:
@@ -31,7 +36,9 @@ on:
         default: ""
 
 concurrency:
-  group: packaging-${{ github.ref }}
+  # The tag push and the later `release: published` share a ref; the event
+  # name keeps one from cancelling the other.
+  group: packaging-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -39,6 +46,7 @@ permissions:
 
 jobs:
   wheel-install:
+    if: github.event_name != 'release'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -229,8 +237,10 @@ jobs:
   # This job closes that, and closes it for every future tag rather than for
   # this one, which is the difference between a fix and a chore.
   release:
+    # ⚠️ `github.event_name == 'push'`, not just the ref: a `release` event
+    # also carries refs/tags/v*, and this job must not run twice.
     if: >-
-      startsWith(github.ref, 'refs/tags/v')
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
       || github.event.inputs.release_tag != ''
     # ⛔ Gated on the wheel actually working. Publishing an artifact that
     # failed its own packaging gate is worse than publishing none.
@@ -239,6 +249,9 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      # Signing the build provenance below (Sigstore, keyless).
+      id-token: write
+      attestations: write
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -273,7 +286,35 @@ jobs:
           fi
           echo "tag and pyproject agree: $built"
 
-      - name: Publish the release WITH its artifacts
+      # ⭐ Signed build provenance for the wheel and sdist, recorded with
+      # GitHub's attestations and attached to the release as an in-toto
+      # bundle. `gh attestation verify <file> --repo kevwillow/lynceus-warden`
+      # checks a download against it. It must exist BEFORE the release is
+      # created: assets cannot be added to an immutable release afterwards.
+      - name: Attest build provenance
+        id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: "dist/*"
+
+      - name: Keep the provenance bundle beside the release assets
+        run: |
+          set -euo pipefail
+          mkdir -p provenance
+          cp "${{ steps.attest.outputs.bundle-path }}" provenance/lynceus-warden.intoto.jsonl
+
+      # Kev signs this file on his hardware key (SHA256SUMS.sig) while the
+      # release is still a draft; the PyPI job later checks the files it
+      # uploads against it.
+      - name: Checksums over every file the release carries
+        run: |
+          set -euo pipefail
+          cp provenance/lynceus-warden.intoto.jsonl dist/
+          (cd dist && sha256sum -- * > ../SHA256SUMS)
+          rm dist/lynceus-warden.intoto.jsonl
+          cat SHA256SUMS
+
+      - name: Create the DRAFT release WITH its artifacts
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -310,7 +351,10 @@ jobs:
             echo "::error::free the name. Cut a new patch tag and release that."
             exit 1
           fi
-          gh release create "$tag" --title "$tag" --notes-from-tag --verify-tag dist/*
+          # --draft: nothing is public until Kev has signed SHA256SUMS and
+          # published (~/review-fixes/signing/sign-release-files.sh).
+          gh release create "$tag" --draft --title "$tag" --notes-from-tag --verify-tag \
+            dist/* provenance/lynceus-warden.intoto.jsonl SHA256SUMS
 
       - name: The release actually carries both artifacts
         env:
@@ -324,4 +368,42 @@ jobs:
           echo "$names"
           echo "$names" | grep -q '\.whl$'    || { echo "::error::no wheel attached"; exit 1; }
           echo "$names" | grep -q '\.tar\.gz$' || { echo "::error::no sdist attached"; exit 1; }
-          echo "release carries a wheel and an sdist"
+          echo "$names" | grep -q '\.intoto\.jsonl$' || { echo "::error::no provenance attached"; exit 1; }
+          echo "$names" | grep -qx 'SHA256SUMS' || { echo "::error::no SHA256SUMS attached"; exit 1; }
+          draft=$(gh release view "$tag" --json isDraft --jq .isDraft)
+          [ "$draft" = true ] || { echo "::error::$tag is not a draft"; exit 1; }
+          echo "draft release carries a wheel, an sdist, their provenance and SHA256SUMS"
+
+  # ⭐ PyPI, through Trusted Publishing: PyPI trusts this workflow file and the
+  # `pypi` environment, so no token exists to leak. The publish action also
+  # uploads signed PEP 740 attestations. PyPI's pending publisher must name
+  # packaging.yml and the pypi environment, or the upload is refused.
+  #
+  # Runs only when Kev publishes the signed draft, and uploads the release's
+  # own files (checked against its SHA256SUMS), not a rebuild.
+  pypi:
+    if: github.event_name == 'release' && github.event.action == 'published'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/p/lynceus-warden
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download the published release's files and check SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern '*.whl' --pattern '*.tar.gz' --pattern SHA256SUMS
+          (cd dist && sha256sum --check --ignore-missing SHA256SUMS)
+          n=$(find dist -maxdepth 1 \( -name '*.whl' -o -name '*.tar.gz' \) | wc -l)
+          [ "$n" -ge 2 ] || { echo "::error::expected a wheel and an sdist, got $n"; exit 1; }
+          mv dist/SHA256SUMS .
+          ls -la dist/
+
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

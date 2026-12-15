@@ -3,7 +3,9 @@ requires = ["setuptools>=84.0.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "lynceus"
+# The distribution is lynceus-warden: "lynceus" on PyPI belongs to another
+# project. The import package and every command keep the name lynceus.
+name = "lynceus-warden"
 version = "1.5.1"
 description = "Personal RF security monitoring platform for Raspberry Pi."
 readme = "README.md"
@@ -93,7 +95,8 @@ lynceus-export-case = "lynceus.cli.export_case:main"
 lynceus-reset-config = "lynceus.cli.reset_config:main"
 
 [project.urls]
-Homepage = "https://github.com/kevwillow/lynceus-warden"
+Homepage = "https://gurutechnology.services/projects/lynceus"
+Changelog = "https://github.com/kevwillow/lynceus-warden/blob/main/CHANGELOG.md"
 Repository = "https://github.com/kevwillow/lynceus-warden"
 Issues = "https://github.com/kevwillow/lynceus-warden/issues"
 

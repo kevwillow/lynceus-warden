@@ -154,6 +154,22 @@ The counts above are coarse. Several files cross-cut more than one
 area. The accurate count is "43 test files." The area labels exist
 for operator-facing "where does X coverage live" navigation.
 
+## Fuzzing
+
+`fuzz/` holds atheris targets for the three parsers that read outside input. Each states its
+contract in its docstring: the Kismet and BLE parsers never raise, and the Argus reader raises only
+`ValueError`. ClusterFuzzLite runs them for about two minutes each on every pull request
+(`.github/workflows/cflite_pr.yml`, image in `.clusterfuzzlite/`). To run one locally:
+
+```
+python -m venv /tmp/fuzzvenv && /tmp/fuzzvenv/bin/pip install atheris -e .
+/tmp/fuzzvenv/bin/python fuzz/make_seeds.py . /tmp/seeds
+/tmp/fuzzvenv/bin/python fuzz/fuzz_kismet_device.py -max_total_time=120 /tmp/seeds/fuzz_kismet_device
+```
+
+A crash writes `crash-<hash>`; replay it with `python fuzz/<target>.py crash-<hash>`, then turn it
+into a regular test before fixing.
+
 ## Known caveats
 
 - **16 platform-skipped tests on Windows.** Twelve are `install.sh`

@@ -109,7 +109,7 @@ def test_missing_bleak_surfaces_in_the_panel(tmp_path, monkeypatch):
         assert {w.code for w in warnings} == {CHECK_BLEAK_MISSING}
         # The remedy has to be actionable on its own -- this panel is the
         # only place many operators will ever read it.
-        assert "lynceus[ble]" in warnings[0].remedy
+        assert "lynceus-warden[ble]" in warnings[0].remedy
     finally:
         db.close()
 

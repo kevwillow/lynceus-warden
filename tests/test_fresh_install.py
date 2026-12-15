@@ -196,7 +196,7 @@ def test_a_new_user_gets_a_working_system():
         )
 
     # Derived, never transcribed. A version bump must not need an edit here.
-    assert result.wheel == f"lynceus-{lynceus.__version__}-py3-none-any.whl"
+    assert result.wheel == f"lynceus_warden-{lynceus.__version__}-py3-none-any.whl"
 
     # Every entry point the project declares, read out of pyproject rather than
     # listed here, so a script added to the project is covered by this gate

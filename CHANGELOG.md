@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **The Python distribution is now `lynceus-warden`**, the name it will have on
+  PyPI: `lynceus` there belongs to another project. The import package, every
+  command and every path keep the name `lynceus`. The BLE extra is now
+  `pip install 'lynceus-warden[ble]'`; the old `'lynceus[ble]'` would fetch
+  that other project. `install.sh` removes an installed `lynceus`
+  distribution before installing the new one: side by side, both own the same
+  files, and removing either one deleted the other's code.
+- **The Kismet, BLE and Argus parsers are fuzzed on every pull request.**
+  atheris targets in `fuzz/`, run by ClusterFuzzLite; each target checks the
+  parser's own no-raise contract. See `docs/TESTING.md` "Fuzzing".
+- **CodeQL now also scans the workflow files** (the `actions` language), on
+  every push to `main` and every pull request, so a PR title reaching a `run:`
+  script or an over-broad token is flagged before it lands. A PR head now
+  shows one more CodeQL check than before.
+- **Releases carry signed build provenance and publish to PyPI.** The release
+  job attests the wheel and sdist (`gh attestation verify <file> --repo
+  kevwillow/lynceus-warden`) and attaches the in-toto bundle; a `pypi` job then
+  uploads the same files through PyPI Trusted Publishing, with attestations.
+- **The release workflow now creates a draft with `SHA256SUMS`.** The
+  maintainer signs `SHA256SUMS` (`SHA256SUMS.sig`) before publishing, since an
+  immutable release cannot gain files afterwards. The PyPI upload runs only
+  when the release is published, and checks each file against `SHA256SUMS`.
+
 ### Security
 
 - **Dropped Kismet records were logged with the device's MAC.** The records
@@ -21,7 +46,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **The repo now publishes an OpenSSF Scorecard score.** A `scorecard`
   workflow runs on each push to `main` and weekly, and publishes its result to
   api.scorecard.dev. Its one third-party action, `ossf/scorecard-action`, is
-  pinned by SHA like the rest.
+  pinned by SHA like the rest. It reads branch protection with a read-only
+  token in the `SCORECARD_TOKEN` secret.
 - **Opening `/cancel` cancelled the setup wizard.** A plain GET cleared the
   wizard session, so a link or prefetch could throw away the operator's
   progress. `GET /cancel` now shows a confirm page, and only its form (a POST

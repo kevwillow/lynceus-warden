@@ -26,6 +26,10 @@ jobs:
         with:
           results_file: results.sarif
           results_format: sarif
+          # Read-only token (repo secret SCORECARD_TOKEN): GITHUB_TOKEN cannot
+          # read branch protection, so without it Branch-Protection scores
+          # as if none were set.
+          repo_token: ${{ secrets.SCORECARD_TOKEN }}
           publish_results: true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
