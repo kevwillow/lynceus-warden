@@ -64,7 +64,7 @@ jobs:
 
       - name: Build the wheel
         run: |
-          python -m pip install --upgrade pip build
+          python -m pip install --require-hashes -r .github/requirements/tools.txt
           python -m build --wheel
           ls -la dist/
 
@@ -74,7 +74,8 @@ jobs:
       - name: Install the wheel into a clean environment
         run: |
           python -m venv /tmp/clean
-          /tmp/clean/bin/pip install --upgrade pip
+          # The venv's own pip, and dependencies resolved fresh from PyPI on
+          # purpose: this is what `pip install lynceus-warden` does for a user.
           /tmp/clean/bin/pip install dist/*.whl
           /tmp/clean/bin/pip list
 
@@ -269,7 +270,7 @@ jobs:
       - name: Build the wheel and the sdist
         run: |
           set -euo pipefail
-          python -m pip install --upgrade pip build
+          python -m pip install --require-hashes -r .github/requirements/tools.txt
           python -m build
           ls -la dist/
 

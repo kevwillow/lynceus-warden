@@ -47,3 +47,18 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     labels: ["dependencies"]
+
+  # The hash-pinned lock files CI installs from (.github/requirements/*.txt).
+  # Dependabot rewrites a version and its hashes together. When pyproject's
+  # dependencies change, regenerate them instead (CONTRIBUTING, "CI lock files").
+  - package-ecosystem: pip
+    directory: "/.github/requirements"
+    schedule:
+      interval: monthly
+    groups:
+      ci-locks:
+        patterns: ["*"]
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "chore(ci)"
+    labels: ["dependencies", "ci"]

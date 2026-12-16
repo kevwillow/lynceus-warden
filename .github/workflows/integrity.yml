@@ -91,7 +91,7 @@ jobs:
       # in that file because it produced a confidently wrong answer once.
       - name: jinja2 is available
         run: |
-          python -m pip install --quiet jinja2
+          python -m pip install --quiet --require-hashes -r .github/requirements/tools.txt
           python -c "import jinja2; print('jinja2', jinja2.__version__)"
 
       - name: Every inline <script> in a template parses
@@ -187,8 +187,8 @@ jobs:
 
       - name: Install
         run: |
-          python -m pip install --upgrade pip
-          pip install -e .
+          pip install --require-hashes -r .github/requirements/runtime.txt
+          pip install --no-deps -e .
 
       # ⚠️ The shipped `lynceus.example.yaml` declares only `db_path`, so
       # validating it alone reports "1 file" and never opens rules.yaml or
