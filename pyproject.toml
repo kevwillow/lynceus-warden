@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 # The distribution is lynceus-warden: "lynceus" on PyPI belongs to another
 # project. The import package and every command keep the name lynceus.
 name = "lynceus-warden"
-version = "1.5.1"
+version = "1.6.0"
 description = "Personal RF security monitoring platform for Raspberry Pi."
 readme = "README.md"
 requires-python = ">=3.11"
