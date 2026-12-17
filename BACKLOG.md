@@ -1606,7 +1606,8 @@ the leaks, the bypasses, the lost-alert retry and the other higher items; these 
   daemons can migrate concurrently on upgrade (glm 5.3, 5.4).
 - **The CSRF cookie parser doesn't strip quotes like the session parser does** (opus). It
   fails closed.
-- **Doc drift:** the README badge and status say v1.2.0 (the package is 1.5.1); the `auth.py`
+- **Doc drift:** ~~the README badge and status say v1.2.0 (the package is 1.5.1)~~ Done
+  2026-12-15, main a8bde2b (#309); the `auth.py`
   docstring says 42 routes (there are 45); the `rules.yaml` header omits `ble_device_class`;
   `rules.yaml` still says "63 rows"; placeholder rules (`DE:AD:BE:EF:00:01`, rogue SSIDs) ship
   enabled (opus, sonnet).
