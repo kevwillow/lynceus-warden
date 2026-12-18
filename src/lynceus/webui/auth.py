@@ -10,7 +10,7 @@ Three pieces, deliberately separable so each can be tested without a server:
 * ``AuthMiddleware`` — ASGI, enforcing the session on every request that is not
   explicitly exempt.
 
-⛔ **Middleware, not ``Depends()``.** There are 42 routes. A per-route dependency
+⛔ **Middleware, not ``Depends()``.** There are dozens of routes. A per-route dependency
 is a list a new route can silently fall off, which is precisely the failure this
 repo has already shipped twice (``DOWNLOAD_SUFFIXES`` in the browser gate; the
 hardcoded POST-route list that four merges outran, see
