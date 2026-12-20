@@ -34,7 +34,9 @@ def test_parse_window_tolerates_spaces():
     assert presence.parse_window(" 08:30 - 17:45 ") == (510, 1065)
 
 
-@pytest.mark.parametrize("bad", ["25:00-06:00", "22:00-22:00", "2200-0600", "", "22:60-01:00", "ab"])
+@pytest.mark.parametrize(
+    "bad", ["25:00-06:00", "22:00-22:00", "2200-0600", "", "22:60-01:00", "ab"]
+)
 def test_parse_window_rejects(bad):
     with pytest.raises(ValueError):
         presence.parse_window(bad)
