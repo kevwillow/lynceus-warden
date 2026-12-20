@@ -1540,3 +1540,22 @@ form button[type="submit"] {
     cursor: pointer;
     text-decoration: underline;
 }
+
+/* Home presence (/presence). Warning uses the warning tier like
+   .clock-disagreement; an unreadable config or a refused save uses negative. */
+.presence-warning {
+  border-left: 4px solid var(--lyn-badge-warning-fg);
+  background: var(--lyn-badge-warning-bg);
+  color: var(--lyn-badge-warning-fg);
+}
+.presence-error {
+  border-left: 4px solid var(--lyn-badge-negative-fg);
+  background: var(--lyn-badge-negative-bg);
+  color: var(--lyn-badge-negative-fg);
+  padding: 0.5rem 0.75rem;
+}
+.presence-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.presence-actions form, .presence-inline { margin: 0; }
+.presence-actions button, .presence-inline button { width: auto; margin: 0; }
+.presence-nearby .num, .presence-counts td { font-variant-numeric: tabular-nums; }
+.presence-nearby code { overflow-wrap: anywhere; }
