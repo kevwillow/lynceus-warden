@@ -1508,7 +1508,7 @@ def test_the_poller_driven_set_matches_what_the_poller_actually_does():
         POLLER_DRIVEN_RULE_TYPES,
     )
 
-    assert POLLER_DRIVEN_RULE_TYPES == {"watchful_recurrence"}
+    assert POLLER_DRIVEN_RULE_TYPES == {"watchful_recurrence", "home_presence"}
     assert POLLER_DRIVEN_RULE_TYPES < NON_DELEGATING_RULE_TYPES, (
         "a poller-driven type consults no watchlist row either"
     )
@@ -1517,5 +1517,8 @@ def test_the_poller_driven_set_matches_what_the_poller_actually_does():
     ).read_text(encoding="utf-8")
     assert "the synthetic ``watchful_recurrence`` escalation alert" in poller_src, (
         "the poller no longer describes this as synthetic; re-derive the set"
+    )
+    assert "_evaluate_home_presence(db, obs, now_ts, hits, clock_trusted)" in poller_src, (
+        "the poller no longer emits home_presence on its own; re-derive the set"
     )
 

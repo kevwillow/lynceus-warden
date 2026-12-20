@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import __version__, paths
+from . import __version__, paths, presence
 from .allowlist import (
     Allowlist,
     AllowlistParseError,
@@ -673,7 +673,9 @@ def build_kismet_client(config: Config) -> KismetClient:
 
 
 #: Rule types that never match a watchlist row, so an alert from one links to none.
-_RULE_TYPES_WITHOUT_A_ROW = frozenset({"new_non_randomized_device", "ble_device_class"})
+_RULE_TYPES_WITHOUT_A_ROW = frozenset(
+    {"new_non_randomized_device", "ble_device_class", "home_presence"}
+)
 
 
 def process_observation(
@@ -1192,6 +1194,10 @@ def process_observation(
     )
     if shadow_hits:
         _record_shadow_hits(db, shadow_hits, now_ts)
+    # Home presence runs here, AFTER the allowlist return above, so any
+    # allowlist entry (hard or soft) silences it. Its config comes from the DB,
+    # set on /presence, not from the ruleset.
+    presence_cooldown = _evaluate_home_presence(db, obs, now_ts, hits, clock_trusted)
     # A DB-delegating rule already knows the row it matched (hit.matched_watchlist_id).
     # Only an inline-pattern hit needs a lookup, and rule types that match no
     # watchlist row get none: re-resolving across every field of the
@@ -1274,6 +1280,18 @@ def process_observation(
                     recent["id"],
                     int(recent.get("notify_attempts") or 0) + 1,
                 )
+        if (
+            retry_alert is None
+            and hit.rule_type == "home_presence"
+            and presence_cooldown
+        ):
+            # One alert per cooldown for the whole rule, so a crowd walking past
+            # is one notification, not one per phone. Fresh alerts only: a
+            # retry of an undelivered one is never held back.
+            last = db.latest_alert_ts_for_rule(hit.rule_name)
+            if last is not None and last >= now_ts - presence_cooldown:
+                logger.debug("home presence cooldown-skip %s", hit.mac)
+                continue
         if hit.matched_watchlist_id is not None:
             hit_match_id = hit.matched_watchlist_id
         elif hit.rule_type in _RULE_TYPES_WITHOUT_A_ROW:
@@ -2086,6 +2104,33 @@ def _record_shadow_field_presence(db, obs, now_ts: int) -> None:
             db.set_state(key, str(current + 1))
     except Exception as exc:  # noqa: BLE001
         logger.warning("shadow field-presence accounting failed: %s", exc)
+
+
+def _evaluate_home_presence(db, obs, now_ts: int, hits: list, clock_trusted: bool) -> int:
+    """Append a live home presence hit to ``hits``, or count it in test mode.
+
+    Returns the cooldown in seconds to apply (0 when presence is off).
+
+    ⛔ Never raises. Presence is an add-on to the watchlist pipeline it runs
+    inside; a bug here must cost a presence alert, never a watchlist one.
+    """
+    try:
+        state = presence.current_state(db, now_ts, clock_trusted=clock_trusted)
+        cfg = state.config
+        if cfg is None or not cfg.enabled:
+            return 0
+        presence.note_bssid_seen(db, obs, now_ts)
+        hit = presence.match(cfg, obs, armed=state.armed)
+        if hit is None:
+            return cfg.cooldown_seconds
+        if cfg.mode == "test":
+            presence.record_test_hit(db, obs, now_ts)
+        else:
+            hits.append(hit)
+        return cfg.cooldown_seconds
+    except Exception:  # noqa: BLE001
+        logger.exception("home presence evaluation failed; other rules unaffected")
+        return 0
 
 
 def _record_shadow_hits(db, shadow_hits: list, now_ts: int) -> None:

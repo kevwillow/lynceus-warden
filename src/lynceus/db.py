@@ -2787,6 +2787,59 @@ class Database:
                 (key, value),
             )
 
+    def increment_state(self, key: str, by: int = 1) -> None:
+        """Add ``by`` to an integer poller_state value in ONE statement.
+
+        The poll loop and the BLE bridge thread hold separate connections, so a
+        get_state/set_state pair from each can interleave and lose a count.
+        """
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO poller_state(key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET "
+                "value = CAST(CAST(value AS INTEGER) + ? AS TEXT)",
+                (key, str(by), by),
+            )
+
+    def list_state_prefix(self, prefix: str) -> list[tuple[str, str]]:
+        rows = self._conn.execute(
+            "SELECT key, value FROM poller_state WHERE substr(key, 1, ?) = ? ORDER BY key",
+            (len(prefix), prefix),
+        ).fetchall()
+        return [(r[0], r[1]) for r in rows]
+
+    def delete_state_prefix(self, prefix: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "DELETE FROM poller_state WHERE substr(key, 1, ?) = ?", (len(prefix), prefix)
+            )
+
+    def delete_state(self, key: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM poller_state WHERE key = ?", (key,))
+
+    def latest_alert_ts_for_rule(self, rule_name: str) -> int | None:
+        row = self._conn.execute(
+            "SELECT MAX(ts) FROM alerts WHERE rule_name = ?", (rule_name,)
+        ).fetchone()
+        return int(row[0]) if row and row[0] is not None else None
+
+    def strongest_recent_sightings(self, since_ts: int, limit: int = 50) -> list[dict]:
+        """One row per device heard since ``since_ts``: its strongest real RSSI.
+
+        For the home presence walk test. An RSSI of 0 or NULL is no reading and
+        is left out.
+        """
+        rows = self._conn.execute(
+            "SELECT s.mac, MAX(s.rssi) AS rssi, MAX(s.ts) AS last_ts, "
+            "d.device_type, d.is_randomized, d.oui_vendor "
+            "FROM sightings s JOIN devices d ON d.mac = s.mac "
+            "WHERE s.ts >= ? AND s.rssi IS NOT NULL AND s.rssi < 0 "
+            "GROUP BY s.mac ORDER BY rssi DESC, s.mac LIMIT ?",
+            (since_ts, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     def healthcheck(self) -> dict:
         """Return a small dict useful for the /healthz endpoint."""
         cur = self._conn.cursor()

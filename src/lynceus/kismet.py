@@ -142,6 +142,11 @@ class DeviceObservation(BaseModel):
     # parse_kismet_device — test stubs that build observations directly
     # leave this None and the capture path no-ops.
     raw_record: dict | None = None
+    #: Wi-Fi only: the AP this client last associated with (Kismet
+    #: ``dot11.device.last_bssid``), normalized like ``mac``. None when absent,
+    #: all zeros or malformed. Home presence uses it to ignore clients of the
+    #: operator's own networks.
+    associated_bssid: str | None = None
 
     @field_validator("mac")
     @classmethod
@@ -323,6 +328,29 @@ def _extract_probe_ssids(raw: dict) -> tuple[str, ...]:
         seen.add(ssid)
         collected.append(ssid)
     return tuple(collected)
+
+
+_LAST_BSSID_FIELD = "dot11.device.last_bssid"
+
+
+def _extract_associated_bssid(raw: dict) -> str | None:
+    """The AP a Wi-Fi client last associated with, or None.
+
+    ⚠️ Field path taken from Kismet's dot11 device record; not yet confirmed
+    against a live capture from this project's rigs. /presence reports whether
+    any observation has carried it, so an empty field is visible, not silent.
+    """
+    dot11 = raw.get(_DOT11_DEVICE_FIELD)
+    if not isinstance(dot11, dict):
+        return None
+    value = dot11.get(_LAST_BSSID_FIELD)
+    if not isinstance(value, str):
+        return None
+    try:
+        bssid = normalize_mac(value)
+    except ValueError:
+        return None
+    return None if bssid == "00:00:00:00:00:00" else bssid
 
 
 def _extract_ble_name(raw: dict) -> str | None:
@@ -789,6 +817,9 @@ def _parse_kismet_device(
             ble_local_name=ble_name,
             ble_manufacturer_id=ble_manufacturer_id,
             drone_id_prefix=drone_id_prefix,
+            associated_bssid=(
+                _extract_associated_bssid(raw) if radio_family == "wifi" else None
+            ),
             # Only carry the full Kismet record forward when evidence
             # capture is enabled. Each record is tens of KB; for a poll
             # batch of hundreds of devices, holding all of them in memory

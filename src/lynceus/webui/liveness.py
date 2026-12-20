@@ -117,7 +117,7 @@ RULE_TYPE_DELEGATES_TO: dict[str, tuple[str, ...]] = {
 # so that adding a rule_type to rules.RuleType and forgetting it here FAILS
 # rather than silently defaulting to "delegates to nothing".
 NON_DELEGATING_RULE_TYPES: frozenset[str] = frozenset(
-    {"new_non_randomized_device", "watchful_recurrence", "ble_device_class"}
+    {"new_non_randomized_device", "watchful_recurrence", "ble_device_class", "home_presence"}
 )
 
 # ⛔ rule_types the POLLER raises on its own, with NO rule in the ruleset.
@@ -134,7 +134,10 @@ NON_DELEGATING_RULE_TYPES: frozenset[str] = frozenset(
 # WATCHLIST ROW; `ble_device_class` and `new_non_randomized_device` still need
 # an enabled rule to fire, and Finding 59 was precisely that no rule consumed
 # `ble_device_class`.
-POLLER_DRIVEN_RULE_TYPES: frozenset[str] = frozenset({"watchful_recurrence"})
+#
+# `home_presence` is configured on /presence and emitted by
+# `poller._evaluate_home_presence` with no rule in the ruleset either.
+POLLER_DRIVEN_RULE_TYPES: frozenset[str] = frozenset({"watchful_recurrence", "home_presence"})
 
 # ⛔ Storable, and no rule_type can ever serve it: there is no field on
 # DeviceObservation to compare the stored pattern against. No ruleset change

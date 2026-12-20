@@ -1,0 +1,216 @@
+"""Home presence end to end through ``poller.process_observation``."""
+
+from __future__ import annotations
+
+import textwrap
+
+import pytest
+
+from lynceus import presence
+from lynceus.allowlist import load_allowlist
+from lynceus.config import Config
+from lynceus.db import Database
+from lynceus.kismet import DeviceObservation
+from lynceus.poller import process_observation
+from lynceus.rules import load_ruleset
+
+MAC_A = "0a:00:00:00:00:01"
+MAC_B = "0a:00:00:00:00:02"
+T0 = 1_750_000_000
+
+
+class _Recorder:
+    def __init__(self, ok=True):
+        self.sent = []
+        self.ok = ok
+
+    def send(self, *a, **k):
+        self.sent.append((a, k))
+        return self.ok
+
+
+@pytest.fixture
+def env(tmp_path):
+    rules = tmp_path / "rules.yaml"
+    rules.write_text("rules: []\n")
+    allow = tmp_path / "allow.yaml"
+    allow.write_text("entries: []\n")
+    cfg = Config(
+        db_path=str(tmp_path / "p.db"),
+        rules_path=str(rules),
+        allowlist_path=str(allow),
+        evidence_capture_enabled=False,
+        kismet_health_check_on_startup=False,
+    )
+    db = Database(cfg.db_path)
+    db.ensure_location("default", "Default")
+    yield cfg, db, allow
+    db.close()
+
+
+def _arm(db, **cfg_over):
+    c = presence.PresenceConfig(**{"enabled": True, "mode": "live", **cfg_over})
+    presence.save_config(db, c)
+    db.set_state(presence.OVERRIDE_KEY, '{"armed": true, "until": null}')
+    return c
+
+
+def _obs(mac=MAC_A, rssi=-50, device_type="wifi", ts=T0, name=None):
+    return DeviceObservation(
+        mac=mac, device_type=device_type, first_seen=ts, last_seen=ts, rssi=rssi,
+        ssid=None, oui_vendor=None, is_randomized=True, ble_local_name=name,
+    )
+
+
+def _run(env, obs, now, notifier=None, allow_body=None):
+    cfg, db, allow = env
+    if allow_body is not None:
+        allow.write_text(textwrap.dedent(allow_body))
+    notifier = notifier or _Recorder()
+    process_observation(
+        obs, db, cfg, now,
+        effective_location_id="default", effective_location_label="Default",
+        ensured_locations=set(), processed_counter=[0], admitted_counter=[0],
+        ruleset=load_ruleset(cfg.rules_path), allowlist=load_allowlist(cfg.allowlist_path),
+        notifier=notifier, clock_trusted=True,
+    )
+    return notifier
+
+
+def _alerts(db):
+    return [dict(r) for r in db._conn.execute(
+        "SELECT rule_name, rule_type, mac, severity, matched_watchlist_id FROM alerts ORDER BY id"
+    )]
+
+
+def test_armed_live_strong_device_alerts_and_notifies(env):
+    _, db, _ = env
+    _arm(db)
+    n = _run(env, _obs(), T0)
+    assert _alerts(db) == [{
+        "rule_name": "home_presence", "rule_type": "home_presence", "mac": MAC_A,
+        "severity": "high", "matched_watchlist_id": None,
+    }]
+    assert len(n.sent) == 1
+
+
+def test_weak_device_does_not_alert(env):
+    _, db, _ = env
+    _arm(db)
+    _run(env, _obs(rssi=-75), T0)
+    assert _alerts(db) == []
+
+
+def test_not_configured_disabled_or_disarmed_does_not_alert(env):
+    _, db, _ = env
+    _run(env, _obs(), T0)  # nothing stored
+    assert _alerts(db) == []
+    _arm(db, enabled=False)
+    _run(env, _obs(), T0)
+    assert _alerts(db) == []
+    _arm(db)
+    db.set_state(presence.OVERRIDE_KEY, '{"armed": false, "until": null}')
+    _run(env, _obs(), T0)
+    assert _alerts(db) == []
+
+
+def test_cooldown_two_macs_within_300s_is_one_alert(env):
+    _, db, _ = env
+    _arm(db)
+    _run(env, _obs(MAC_A), T0)
+    _run(env, _obs(MAC_B, ts=T0 + 300), T0 + 300)
+    assert [a["mac"] for a in _alerts(db)] == [MAC_A]
+
+
+def test_cooldown_two_macs_301s_apart_is_two_alerts(env):
+    _, db, _ = env
+    _arm(db)
+    _run(env, _obs(MAC_A), T0)
+    _run(env, _obs(MAC_B, ts=T0 + 301), T0 + 301)
+    assert [a["mac"] for a in _alerts(db)] == [MAC_A, MAC_B]
+
+
+def test_cooldown_zero_means_no_cooldown(env):
+    _, db, _ = env
+    _arm(db, cooldown_seconds=0)
+    _run(env, _obs(MAC_A), T0)
+    _run(env, _obs(MAC_B, ts=T0 + 1), T0 + 1)
+    assert len(_alerts(db)) == 2
+
+
+def test_undelivered_alert_is_retried_inside_the_cooldown(env):
+    _, db, _ = env
+    _arm(db)
+    failing = _run(env, _obs(MAC_A), T0, notifier=_Recorder(ok=False))
+    assert len(failing.sent) == 1
+    retry = _run(env, _obs(MAC_A, ts=T0 + 60), T0 + 60)
+    assert len(retry.sent) == 1, "the cooldown blocked a retry of an undelivered alert"
+    assert len(_alerts(db)) == 1
+
+
+def test_test_mode_counts_a_bucket_and_never_alerts(env):
+    _, db, _ = env
+    _arm(db, mode="test")
+    n = _run(env, _obs(rssi=-56), T0)
+    assert _alerts(db) == []
+    assert n.sent == []
+    assert db.get_state("presence_test:wifi:-60") == "1"
+    assert db.get_state(presence.TEST_SINCE_KEY) == str(T0)
+    _run(env, _obs(MAC_B, rssi=-57), T0 + 1)
+    assert presence.counts_by_bucket(db) == {"wifi": {-60: 2}, "ble": {}}
+
+
+def test_hard_allowlist_entry_silences_presence(env):
+    _, db, _ = env
+    _arm(db)
+    _run(env, _obs(), T0, allow_body=f"""
+        entries:
+          - pattern: "{MAC_A}"
+            pattern_type: mac
+            note: my phone
+        """)
+    assert _alerts(db) == []
+
+
+def test_soft_allowlist_entry_also_silences_presence(env):
+    """Presence is ambient noise control, like new_non_randomized_device, not a watchlist hit."""
+    _, db, _ = env
+    _arm(db, min_rssi_ble=-65)
+    _run(env, _obs(device_type="ble", name="AcmeBuds"), T0, allow_body="""
+        entries:
+          - pattern: "AcmeBuds"
+            pattern_type: ble_local_name
+            note: my headphones
+        """)
+    assert _alerts(db) == []
+
+
+def test_ble_observation_alerts_on_its_own_threshold(env):
+    _, db, _ = env
+    _arm(db, min_rssi_ble=-65)
+    _run(env, _obs(device_type="ble", rssi=-60), T0)
+    assert [a["rule_type"] for a in _alerts(db)] == ["home_presence"]
+
+
+def test_corrupt_config_does_not_alert_or_raise(env):
+    _, db, _ = env
+    db.set_state(presence.CONFIG_KEY, "{broken")
+    db.set_state(presence.OVERRIDE_KEY, '{"armed": true, "until": null}')
+    _run(env, _obs(), T0)
+    assert _alerts(db) == []
+
+
+def test_a_presence_failure_does_not_stop_watchlist_alerts(env, monkeypatch):
+    cfg, db, _ = env
+    db.add_watchlist(pattern=MAC_A, pattern_type="mac", severity="high")
+    rules = cfg.rules_path
+    open(rules, "w").write(
+        "rules:\n  - name: wl\n    rule_type: watchlist_mac\n    severity: high\n"
+    )
+
+    def boom(*a, **k):
+        raise RuntimeError("presence bug")
+
+    monkeypatch.setattr(presence, "current_state", boom)
+    _run(env, _obs(), T0)
+    assert [a["rule_name"] for a in _alerts(db)] == ["wl"]
