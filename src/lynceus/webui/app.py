@@ -5846,6 +5846,7 @@ def create_app(
                 {
                     **r,
                     "enabled": enabled,
+                    "live": enabled and cfg.mode == "live",
                     "radio": {"wifi": "Wi-Fi", "ble": "BLE"}.get(
                         r["device_type"], r["device_type"]
                     ),

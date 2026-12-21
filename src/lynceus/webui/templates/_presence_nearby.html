@@ -7,7 +7,8 @@
           <td>
             <span class="num presence-rssi">{{ d.rssi }}</span><br>
             {% if d.household %}<span class="badge-privacy-on">household</span>
-            {% elif d.over_threshold and d.enabled %}<span class="badge-high">would alert</span>
+            {% elif d.over_threshold and d.live %}<span class="badge-high">would alert</span>
+            {% elif d.over_threshold and d.enabled %}<span class="badge-med">would count</span>
             {% elif d.over_threshold %}<small>over threshold</small>
             {% elif d.threshold is none %}<small>not watched</small>
             {% else %}<small>too weak</small>{% endif %}

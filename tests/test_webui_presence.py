@@ -410,3 +410,12 @@ def test_no_allowlist_hides_the_mark_button_and_says_why(tmp_path):
         assert "allowlist_path" in body
     finally:
         db.close()
+
+
+def test_walk_test_says_would_count_in_test_mode(env):
+    client, db, _ = env
+    _post(client, "/presence/config", dict(FULL_FORM, mode="test"))
+    _sighting(db, MAC, -40, int(time.time()))
+    body = client.get("/presence/walk").text
+    assert "would count" in body
+    assert "would alert" not in body
