@@ -682,6 +682,7 @@ browser auto-launch, clean Ctrl+C shutdown. Not for unattended use.
 | `lynceus-bootstrap-kismet` | Configure Kismet capture + group; `--install` adds the apt repo. |
 | `lynceus-export-config` | Bundle config + rules + allowlist into one YAML for backup or diffing. |
 | `lynceus-export-case` | Export one device's recorded history as a case file bundle. |
+| `lynceus-export-all` | Export every device, sighting and alert as CSV with a SHA-256 manifest. No size cap; the web UI's `/export` stops at 200,000 rows. |
 | `lynceus-reset-config` | Recovery path for a broken `lynceus.yaml` or `severity_overrides.yaml`. Moves the file aside to `<name>.bak-<UTC>` rather than deleting it. Default is a preview; pass `--yes` to perform the reset. Works when the daemon will not start, because it imports only `lynceus.paths` (no config parsing, no DB, no rules engine). `--what tuning` (default) targets only the severity overrides; `--what all` also resets the main config; `--config PATH` targets a specific file. Without `--yes` on a non-tty stdin, refuses and exits non-zero rather than prompting into the void. |
 
 ## Privacy / threat model
@@ -724,6 +725,10 @@ browser auto-launch, clean Ctrl+C shutdown. Not for unattended use.
   observed device's. Persisting it builds a high-resolution log of your own
   movements. `evidence_store_gps` is opt-in and independent of evidence
   capture itself.
+- **GPS with every sighting is OFF by default, and it also records YOUR
+  location.** Turned on from `/settings`, it stores the scanner's position with
+  each sighting so a case file can show where a device was near you. It is kept
+  as long as the sightings, and the same card deletes every stored position.
 - **Secrets are redacted server-side.** The Kismet API token and the ntfy
   topic never reach rendered HTML. The ntfy topic is a shared secret on public
   brokers, so anyone holding it can both read your alerts and forge them.
