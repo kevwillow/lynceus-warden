@@ -258,3 +258,47 @@ def test_case_file_without_positions_says_so(db):
     db.insert_sighting(M, T, -50, None, "default")
     html = build_artifacts(build_case_file(db, M, now_ts=T + 9000))["case-file.html"].decode()
     assert "No GPS positions were recorded" in html
+
+
+# --- deletion is real --------------------------------------------------------
+
+
+@pytest.mark.parametrize("secure_delete", [0, 1])  # the default differs between builds
+def test_deleted_positions_are_gone_from_the_files_on_disk(tmp_path, secure_delete):
+    """Blanking the column alone left the old value in the write-ahead log."""
+    import struct
+
+    path = tmp_path / "wal.db"
+    d = Database(str(path))
+    d._conn.execute(f"PRAGMA secure_delete = {secure_delete}")
+    d.ensure_location("default", "Default")
+    d.upsert_device(M, "wifi", None, 1, T)
+    lat = 42.360123456
+    for i in range(50):
+        d.insert_sighting(M, T + i, -50, None, "default", gps=(lat, -71.0601234, 10.5))
+
+    def on_disk():
+        return b"".join(f.read_bytes() for f in tmp_path.glob("wal.db*"))
+
+    needle = struct.pack(">d", lat)
+    assert needle in on_disk()  # the search finds it before the delete
+    assert gps_setting.clear_coordinates(d) == 50
+    assert needle not in on_disk()
+    assert d._conn.execute("PRAGMA secure_delete").fetchone()[0] == secure_delete
+    d.close()
+
+
+def test_turning_gps_off_during_a_fetch_stores_no_position(db, tmp_path):
+    gps_setting.set_enabled(db, True)
+    obs = DeviceObservation(
+        mac="0a:00:00:00:00:02", device_type="wifi", first_seen=T, last_seen=T, rssi=-40,
+        ssid=None, oui_vendor=None, is_randomized=True, gps_lat=42.36, gps_lon=-71.06,
+    )
+
+    class SlowClient(_Client):
+        def get_devices_since(self, since_ts, **kwargs):
+            gps_setting.set_enabled(db, False)
+            return [obs]
+
+    poll_once(SlowClient(), db, _cfg(tmp_path), T)
+    assert db.sighting_gps_summary()["count"] == 0

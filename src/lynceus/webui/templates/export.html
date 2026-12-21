@@ -5,12 +5,13 @@
   <h2>export</h2>
 
   <article>
-    <header><strong>Download everything</strong></header>
+    <header><strong>Download devices, sightings and alerts</strong></header>
     <p>
       The database holds
       {{ "{:,}".format(counts.devices) }} device{{ "" if counts.devices == 1 else "s" }}, {{ "{:,}".format(counts.sightings) }} sighting{{ "" if counts.sightings == 1 else "s" }} and {{ "{:,}".format(counts.alerts) }} alert{{ "" if counts.alerts == 1 else "s" }}.
       The download is one zip: those rows as CSV, a
-      README, and a SHA-256 manifest that shows later whether any file was changed.
+      README, and a SHA-256 manifest that shows later whether any file was changed. It leaves out the evidence
+      behind alerts, which is in each device's case file, and it is not a backup.
     </p>
     <p>
       It holds every device the scanner heard, including neighbours and passers-by.

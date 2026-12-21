@@ -1,21 +1,20 @@
 """``lynceus-export-all``: every device, sighting and alert, written to a directory.
 
 The web UI's /export download is capped so a Raspberry Pi does not build a huge
-zip in memory; this has no cap because it writes straight to disk. See
+zip in memory; this has no cap because it streams rows straight to disk. See
 ``lynceus.export_all`` for what the bundle holds and what its manifest proves.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 import time
 from pathlib import Path
 
 from .. import paths
 from ..db import Database
-from ..export_all import BundleExists, build_artifacts, bundle_name, write_directory
+from ..export_all import BundleExists, write_directory
 from .export_case import _parse_date, _parse_until
 
 PROG = "lynceus-export-all"
@@ -80,24 +79,33 @@ def main(argv: list[str] | None = None) -> int:
     if args.since is not None and args.until is not None and args.since > args.until:
         return _fail("--since is after --until")
 
-    now_ts = int(time.time())
     out_dir = (args.out or Path.cwd()).expanduser()
     db = Database(db_path)
     try:
-        artifacts = build_artifacts(db, now_ts=now_ts, since_ts=args.since, until_ts=args.until)
-    finally:
-        db.close()
-    try:
-        root = write_directory(artifacts, out_dir, bundle_name(now_ts), overwrite=args.force)
+        root, digest = write_directory(
+            db,
+            out_dir,
+            now_ts=int(time.time()),
+            since_ts=args.since,
+            until_ts=args.until,
+            overwrite=args.force,
+        )
     except BundleExists as exc:
+        if exc.ours:
+            return _fail(
+                f"{exc.root} already exists. Nothing was written. Use --force to replace "
+                "it, or --out to write somewhere else."
+            )
         return _fail(
-            f"{exc.root} already exists. Nothing was written. Use --force to replace "
-            "it, or --out to write somewhere else."
+            f"{exc.root} already exists and is not an unmodified lynceus export, so it "
+            "will not be replaced, even with --force. Nothing was written. Use --out to "
+            "write somewhere else."
         )
     except OSError as exc:
         return _fail(f"could not write under {out_dir}: {exc}")
+    finally:
+        db.close()
 
-    digest = json.loads(artifacts["manifest.json"])["manifest_sha256"]
     print(f"wrote {root}/")
     print(f"manifest sha256:{digest}")
     return 0

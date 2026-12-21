@@ -761,13 +761,18 @@ def process_observation(
             now_ts,
         )
         observed_at = now_ts
+    gps = (obs.gps_lat, obs.gps_lon, obs.gps_alt)
+    # Asked again here: this fetch may have started before the operator turned
+    # GPS off and deleted the stored positions.
+    if obs.gps_lat is not None and not gps_setting.is_enabled(db):
+        gps = (None, None, None)
     db.insert_sighting(
         mac=obs.mac,
         ts=observed_at,
         rssi=obs.rssi,
         ssid=obs.ssid,
         location_id=effective_location_id,
-        gps=(obs.gps_lat, obs.gps_lon, obs.gps_alt),
+        gps=gps,
     )
     processed_counter[0] += 1
     admitted_counter[0] += 1

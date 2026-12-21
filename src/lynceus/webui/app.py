@@ -1311,6 +1311,7 @@ def _build_settings_context(
             "on": gps_setting.is_enabled(db),
             "retention_days": config.sightings_retention_days,
             **db.sighting_gps_summary(),
+            "evidence_count": db.evidence_gps_count(),
         },
         "ble_bridge": {
             "enabled": bool(config.ble_bridge.enabled),
@@ -6412,8 +6413,16 @@ def create_app(
         """
         since_ts, until_ts = _export_window(since, until)
         counts = export_all.count_rows(db, since_ts=since_ts, until_ts=until_ts)
-        total = sum(counts.values())
-        if total > export_all.MAX_WEB_ROWS:
+        now_ts = int(time.time())
+        payload = None
+        if sum(counts.values()) <= export_all.MAX_WEB_ROWS:
+            try:
+                payload = export_all.build_zip_bytes(
+                    db, now_ts=now_ts, since_ts=since_ts, until_ts=until_ts
+                )
+            except export_all.ExportTooLarge:
+                logger.info("full export refused: over the web size limit")
+        if payload is None:
             return app.state.templates.TemplateResponse(
                 request=request,
                 name="not_found.html",
@@ -6421,24 +6430,21 @@ def create_app(
                     "version": __version__,
                     "active": "export",
                     "message": (
-                        f"That is {total:,} rows, more than this page builds in memory "
-                        f"({export_all.MAX_WEB_ROWS:,}). Pick a shorter date range, or "
-                        "export from the command line, which writes straight to disk: "
+                        f"That is {sum(counts.values()):,} rows, more than this page can "
+                        "build in memory. Pick a shorter date range, or export from the "
+                        "command line, which writes straight to disk: "
                         "lynceus-export-all --out <directory>"
                     ),
                 },
                 status_code=413,
             )
-        now_ts = int(time.time())
-        artifacts = export_all.build_artifacts(
-            db, now_ts=now_ts, since_ts=since_ts, until_ts=until_ts
-        )
-        root = export_all.bundle_name(now_ts)
         return Response(
-            content=export_all.build_zip_bytes(artifacts, root),
+            content=payload,
             media_type="application/zip",
             headers={
-                "Content-Disposition": f'attachment; filename="{root}.zip"',
+                "Content-Disposition": (
+                    f'attachment; filename="{export_all.bundle_name(now_ts)}.zip"'
+                ),
                 "Cache-Control": "no-store",
             },
         )

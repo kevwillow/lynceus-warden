@@ -157,6 +157,22 @@ def build_case_file(
     reads as "it was not there", which is a stronger claim than the
     record supports.
     """
+    # One moment for every query: the daemon writes while this runs, and a
+    # position with no matching sighting, or counts that do not add up, would
+    # go out under a manifest that vouches for them.
+    with db.unit(readonly=True):
+        return _build_case_file(
+            db,
+            mac,
+            now_ts=now_ts,
+            since_ts=since_ts,
+            until_ts=until_ts,
+            sighting_limit=sighting_limit,
+            config=config,
+        )
+
+
+def _build_case_file(db, mac, *, now_ts, since_ts, until_ts, sighting_limit, config):
     # Rule 0: normalise first. The MAC is the only user-controlled input
     # on both paths, and the output filename is derived from the
     # normalised value, so a MAC-shaped path traversal never reaches the

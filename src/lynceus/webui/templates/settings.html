@@ -100,14 +100,18 @@
       <details>
       <summary>Delete stored positions</summary>
       <form method="post" action="/settings/sighting-gps/clear"
-            data-confirm="Delete every stored position? This cannot be undone.">
+            data-confirm="Delete the position from every sighting? This cannot be undone.">
         <input type="hidden" name="_csrf" value="{{ csrf_token(request) }}">
         <label>
           <input type="checkbox" name="confirm" value="yes" required>
-          Delete all {{ sighting_gps.count }} stored position{{ "" if sighting_gps.count == 1 else "s" }}. This cannot be undone.
+          Delete the position from {{ sighting_gps.count }} sighting{{ "" if sighting_gps.count == 1 else "s" }}. The sightings stay. This cannot be undone.
         </label>
         <button type="submit">Delete stored positions</button>
       </form>
+      {% if sighting_gps.evidence_count %}
+        <p>Alert evidence holds {{ sighting_gps.evidence_count }} more, stored by
+        <code>evidence_store_gps</code>. This button does not touch those.</p>
+      {% endif %}
       </details>
     {% endif %}
   </article>

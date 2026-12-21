@@ -1,80 +1,90 @@
-"""Whole-database export: every device, sighting and alert, as CSV with a manifest.
+"""Full export: every device, sighting and alert, as CSV with a manifest.
 
 The case file (``casefile/``) is the record for ONE device, built to be handed
 to someone else, so it decides what may be disclosed. This is the operator's own
-copy of everything: a backup, a handover to their own analyst, or the raw rows
-behind a case file. It holds every device the scanner heard, bystanders included,
-and the README says so.
+copy of the rows, for their own analysis. It holds every device the scanner
+heard, bystanders included, and leaves out the evidence records, and the README
+says both. It is not a backup: that is a copy of the database file.
 
-The manifest is the case file's: SHA-256 per file and a digest over them. It
-shows the files have not changed since export. It does not show the rows are
-accurate, and the operator's own install produced it.
+Rows are streamed, so the command line needs little memory however big the
+database is. The web download has to be built in memory, so it has two caps.
 """
 
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
+import os
 import shutil
+import tempfile
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 
 from . import __version__
-from .casefile.manifest import build_manifest
+from .casefile.manifest import manifest_from_hashes
 from .csv_safety import csv_safe_cell
-from .db import Database
+from .db import Database, export_query
 
-#: Above this many rows (devices + sightings + alerts) the web download is
-#: refused and points to the CLI, which writes to disk with no cap. The web
-#: export is built in memory on what may be a Raspberry Pi.
+#: The web download is refused above either of these and points to the CLI. The
+#: first is checked before any work; the second catches rows that are few but huge.
 MAX_WEB_ROWS = 200_000
+MAX_WEB_BYTES = 64 * 1024 * 1024
 
+README_NAME = "README.txt"
 MANIFEST_NAME = "manifest.json"
+_TABLES = ("devices", "sightings", "alerts", "locations")
+_FILES = {README_NAME, *(f"data/{t}.csv" for t in _TABLES)}
 _ZIP_EPOCH = (1980, 1, 1, 0, 0, 0)
 
-_DEVICE_COLUMNS = [
-    "mac",
-    "device_type",
-    "first_seen",
-    "last_seen",
-    "sighting_count",
-    "oui_vendor",
-    "is_randomized",
-    "ble_name",
-    "ble_device_class",
-    "probe_ssids",
-    "notes",
-]
-_SIGHTING_COLUMNS = [
-    "id",
-    "mac",
-    "ts",
-    "rssi",
-    "ssid",
-    "location_id",
-    "gps_lat",
-    "gps_lon",
-    "gps_alt",
-]
-_ALERT_COLUMNS = [
-    "id",
-    "ts",
-    "rule_name",
-    "rule_type",
-    "mac",
-    "severity",
-    "message",
-    "acknowledged",
-    "note",
-]
+#: Unix-time columns, each followed in the CSV by a readable UTC copy.
+_UTC_COLUMNS = {
+    "ts": "time_utc",
+    "first_seen": "first_seen_utc",
+    "last_seen": "last_seen_utc",
+    "exported_first": "exported_first_utc",
+    "exported_last": "exported_last_utc",
+    "note_updated_at": "note_updated_at_utc",
+    "notified_at": "notified_at_utc",
+}
 
 
 class BundleExists(Exception):
-    def __init__(self, root: Path) -> None:
+    """The output directory is taken. ``ours`` says it is an earlier export."""
+
+    def __init__(self, root: Path, *, ours: bool) -> None:
         super().__init__(f"{root} already exists")
         self.root = root
+        self.ours = ours
+
+
+class ExportTooLarge(Exception):
+    pass
+
+
+class _HashingWriter:
+    """Encodes, hashes and counts what passes through to a binary file."""
+
+    def __init__(self, fh, budget: list[int] | None) -> None:
+        self._fh = fh
+        self._budget = budget
+        self._sha = hashlib.sha256()
+        self._bytes = 0
+
+    def write(self, text: str) -> None:
+        data = text.encode("utf-8")
+        if self._budget is not None:
+            self._budget[0] -= len(data)
+            if self._budget[0] < 0:
+                raise ExportTooLarge
+        self._sha.update(data)
+        self._bytes += len(data)
+        self._fh.write(data)
+
+    def entry(self) -> dict:
+        return {"sha256": self._sha.hexdigest(), "bytes": self._bytes}
 
 
 def _utc(ts) -> str:
@@ -83,55 +93,61 @@ def _utc(ts) -> str:
     return datetime.fromtimestamp(int(ts), tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def count_rows(db: Database, *, since_ts: int | None = None, until_ts: int | None = None) -> dict:
-    return db.export_counts(since_ts=since_ts, until_ts=until_ts)
-
-
-def _csv(rows, columns: list[str], ts_columns: list[str]) -> tuple[bytes, int]:
-    """Rows as CSV, with a readable UTC column after each unix timestamp."""
+def _write_csv(out, cursor) -> int:
+    columns = [d[0] for d in cursor.description]
+    writer = csv.writer(out, lineterminator="\n")
     header: list[str] = []
     for c in columns:
-        header.append(c)
-        if c in ts_columns:
-            header.append("time_utc" if c == "ts" else f"{c}_utc")
-    buf = io.StringIO(newline="")
-    writer = csv.writer(buf, lineterminator="\n")
+        header += [c, _UTC_COLUMNS[c]] if c in _UTC_COLUMNS else [c]
     writer.writerow(header)
-    for row in rows:
-        out = []
-        for c in columns:
-            out.append(csv_safe_cell(row[c]))
-            if c in ts_columns:
-                out.append(_utc(row[c]))
-        writer.writerow(out)
-    return buf.getvalue().encode("utf-8"), len(rows)
+    n = 0
+    for row in cursor:
+        cells = []
+        for c, value in zip(columns, row, strict=True):
+            cells.append(csv_safe_cell(value))
+            if c in _UTC_COLUMNS:
+                cells.append(_utc(value))
+        writer.writerow(cells)
+        n += 1
+    return n
 
 
-def _readme(*, now_ts, since_ts, until_ts, counts) -> bytes:
+def _readme(*, now_ts, since_ts, until_ts, counts) -> str:
     if since_ts is None and until_ts is None:
-        window = "everything in the database"
+        window = "all retained history"
     else:
-        window = f"{_utc(since_ts) or 'the start'} to {_utc(until_ts) or 'now'}"
-    text = f"""Lynceus Warden: whole-database export
+        window = f"{_utc(since_ts) or 'the start'} to {_utc(until_ts) or 'the time of export'}"
+    return f"""Lynceus Warden: full export
 
 Exported {_utc(now_ts)} by Lynceus Warden {__version__}.
 Window: {window}.
-Rows: devices {counts['devices']}, sightings {counts['sightings']}, alerts {counts['alerts']}.
+Rows: devices {counts["devices"]}, sightings {counts["sightings"]}, alerts {counts["alerts"]}.
 
 Files
-  data/devices.csv     every device in the window: when first and last seen, vendor,
-                       names it advertised, and any notes you added
+  data/devices.csv     every device sighted or alerted on in the window. first_seen,
+                       last_seen and sighting_count cover the device's whole history;
+                       the exported_ columns cover only the sightings in this export
   data/sightings.csv   every time the scanner heard a device: signal strength, network
                        name, and position when GPS with every sighting was on
-  data/alerts.csv      every alert raised, with its rule and message
+  data/alerts.csv      every alert raised, with its rule and message. has_evidence is 1
+                       when an evidence record exists for it
+  data/locations.csv   the names behind each location_id
   manifest.json        a SHA-256 hash of each file above and one digest over them all
 
 Times are unix seconds, with a UTC copy in the column after each one.
 
-What this is not
+Not included
+  Evidence records (the captured radio data behind an alert), the history of who
+  acknowledged what, the watchlist, the allowlist and the rules. Evidence is in each
+  device's case file. This is not a backup: to back up, copy the database.
+
+  Sightings older than sightings_retention_days, if that is set, were deleted before
+  this export and cannot be in it.
+
+What this does not show
   The positions are the scanner's position when it heard the device, not the
   device's own position. A sighting with no position means GPS recording was off,
-  there was no GPS fix, or the BLE bridge heard it.
+  there was no GPS fix, the position was deleted, or the BLE bridge heard it.
 
   The manifest shows the files have not changed since they were exported. It does
   not show the recordings are accurate, and it was made by this installation, not
@@ -142,66 +158,129 @@ What this is not
   passers-by, their phones. Treat it as personal data. To hand one device's record
   to someone else, use that device's case file instead, which limits what it shows.
 """
-    return text.encode("utf-8")
 
 
-def build_artifacts(
-    db: Database,
-    *,
-    now_ts: int,
-    since_ts: int | None = None,
-    until_ts: int | None = None,
-) -> dict[str, bytes]:
-    # kiss: each table is read into memory whole. Fine to a few million rows;
-    # stream to the file if a real install outgrows that.
-    def table(name, columns, ts_columns):
-        rows = db.export_rows(name, columns, since_ts=since_ts, until_ts=until_ts)
-        return _csv(rows, columns, ts_columns)
+def count_rows(db: Database, *, since_ts: int | None = None, until_ts: int | None = None) -> dict:
+    counts = {}
+    with db.unit(readonly=True) as conn:
+        for table in ("devices", "sightings", "alerts"):
+            sql, params = export_query(table, since_ts, until_ts)
+            counts[table] = conn.execute(f"SELECT COUNT(*) FROM ({sql})", params).fetchone()[0]
+    return counts
 
-    devices, n_dev = table("devices", _DEVICE_COLUMNS, ["first_seen", "last_seen"])
-    sightings, n_sig = table("sightings", _SIGHTING_COLUMNS, ["ts"])
-    alerts, n_al = table("alerts", _ALERT_COLUMNS, ["ts"])
-    counts = {"devices": n_dev, "sightings": n_sig, "alerts": n_al}
-    artifacts = {
-        "README.txt": _readme(now_ts=now_ts, since_ts=since_ts, until_ts=until_ts, counts=counts),
-        "data/devices.csv": devices,
-        "data/sightings.csv": sightings,
-        "data/alerts.csv": alerts,
-    }
-    artifacts[MANIFEST_NAME] = (
-        json.dumps(build_manifest(artifacts), indent=2, sort_keys=True) + "\n"
-    ).encode("utf-8")
-    return artifacts
+
+def _write_bundle(db, open_file, *, now_ts, since_ts, until_ts, max_bytes=None) -> str:
+    """Stream every file through ``open_file(name)``; return the manifest digest."""
+    budget = None if max_bytes is None else [max_bytes]
+    hashes: dict[str, dict] = {}
+    counts: dict[str, int] = {}
+    # One read transaction, so the daemon writing meanwhile cannot leave a
+    # sighting in one file whose device is missing from another.
+    with db.unit(readonly=True) as conn:
+        for table in _TABLES:
+            name = f"data/{table}.csv"
+            with open_file(name) as fh:
+                out = _HashingWriter(fh, budget)
+                cursor = conn.execute(*export_query(table, since_ts, until_ts))
+                counts[table] = _write_csv(out, cursor)
+            hashes[name] = out.entry()
+    with open_file(README_NAME) as fh:
+        out = _HashingWriter(fh, budget)
+        out.write(_readme(now_ts=now_ts, since_ts=since_ts, until_ts=until_ts, counts=counts))
+    hashes[README_NAME] = out.entry()
+    manifest = manifest_from_hashes(hashes)
+    with open_file(MANIFEST_NAME) as fh:
+        fh.write((json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+    return manifest["manifest_sha256"]
 
 
 def bundle_name(now_ts: int) -> str:
     return "lynceus-export-" + datetime.fromtimestamp(int(now_ts), tz=UTC).strftime("%Y-%m-%d")
 
 
-def build_zip_bytes(artifacts: dict[str, bytes], root: str) -> bytes:
+def build_zip_bytes(
+    db: Database, *, now_ts: int, since_ts: int | None = None, until_ts: int | None = None
+) -> bytes:
+    """The bundle as a zip in memory. Raises ExportTooLarge past MAX_WEB_BYTES."""
+    root = bundle_name(now_ts)
     buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for name, payload in sorted(artifacts.items()):
+    with zipfile.ZipFile(buf, "w") as zf:
+
+        def open_file(name: str):
             info = zipfile.ZipInfo(filename=f"{root}/{name}", date_time=_ZIP_EPOCH)
             info.compress_type = zipfile.ZIP_DEFLATED
-            zf.writestr(info, payload)
+            return zf.open(info, "w")
+
+        _write_bundle(
+            db,
+            open_file,
+            now_ts=now_ts,
+            since_ts=since_ts,
+            until_ts=until_ts,
+            max_bytes=MAX_WEB_BYTES,
+        )
     return buf.getvalue()
 
 
+def _is_our_bundle(root: Path) -> bool:
+    """True only when the directory holds exactly one of these exports."""
+    if root.is_symlink() or not root.is_dir():
+        return False
+    found = {str(p.relative_to(root)) for p in root.rglob("*") if not p.is_dir() or p.is_symlink()}
+    if found != _FILES | {MANIFEST_NAME}:
+        return False
+    try:
+        manifest = json.loads((root / MANIFEST_NAME).read_text(encoding="utf-8"))
+        return set(manifest["files"]) == _FILES and "manifest_sha256" in manifest
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def write_directory(
-    artifacts: dict[str, bytes], out_dir, root_name: str, *, overwrite: bool = False
-) -> Path:
-    """Write under ``out_dir/root_name``. An existing bundle is refused, not
-    merged into: leftover files would sit beside a manifest that does not cover
-    them. With ``overwrite`` only a directory holding a manifest is replaced."""
-    root = Path(out_dir) / root_name
-    if root.exists() and any(root.iterdir()):
-        if not overwrite or not (root / MANIFEST_NAME).exists():
-            raise BundleExists(root)
-        shutil.rmtree(root)
-    root.mkdir(parents=True, exist_ok=True)
-    for name, payload in artifacts.items():
-        target = root / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(payload)
-    return root
+    db: Database,
+    out_dir,
+    *,
+    now_ts: int,
+    since_ts: int | None = None,
+    until_ts: int | None = None,
+    overwrite: bool = False,
+) -> tuple[Path, str]:
+    """Write the bundle under ``out_dir``; return its directory and digest.
+
+    Built beside its final name and moved into place whole, so a full disk
+    leaves no half-written export and an earlier one survives until the new one
+    is complete. ``overwrite`` replaces an earlier export and nothing else: a
+    directory holding any other file is refused.
+    """
+    out_dir = Path(out_dir)
+    root = out_dir / bundle_name(now_ts)
+    if os.path.lexists(root):
+        ours = _is_our_bundle(root)
+        if not (overwrite and ours):
+            raise BundleExists(root, ours=ours)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # mkdtemp makes it 0700: this is personal data.
+    work = Path(tempfile.mkdtemp(prefix=f".{root.name}-", dir=out_dir))
+    try:
+        new = work / "new"
+        (new / "data").mkdir(parents=True)
+        digest = _write_bundle(
+            db,
+            lambda name: (new / name).open("wb"),
+            now_ts=now_ts,
+            since_ts=since_ts,
+            until_ts=until_ts,
+        )
+        new.chmod(0o700)
+        replacing = os.path.lexists(root)
+        if replacing:
+            root.rename(work / "old")
+        try:
+            new.rename(root)
+        except OSError:
+            if replacing:
+                (work / "old").rename(root)
+            raise
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return root, digest

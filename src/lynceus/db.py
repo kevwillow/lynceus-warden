@@ -519,6 +519,44 @@ def _contains_pattern(text: str) -> str:
     return f"%{escaped}%"
 
 
+# What the full export (lynceus.export_all) reads, and nothing else.
+# {w} is the time window on ts. A window picks the devices sighted or
+# alerted inside it, and exported_* counts only what is in this export.
+_EXPORT_SQL = {
+    "devices": (
+        "SELECT d.mac, d.device_type, d.first_seen, d.last_seen, d.sighting_count,"
+        " COALESCE(s.n, 0) AS exported_sightings, s.first_ts AS exported_first,"
+        " s.last_ts AS exported_last, d.oui_vendor, d.is_randomized, d.ble_name,"
+        " d.ble_device_class, d.probe_ssids, d.notes"
+        " FROM devices d LEFT JOIN (SELECT mac, COUNT(*) AS n, MIN(ts) AS first_ts,"
+        " MAX(ts) AS last_ts FROM sightings WHERE {w} GROUP BY mac) s ON s.mac = d.mac"
+        " WHERE :all OR s.mac IS NOT NULL"
+        " OR d.mac IN (SELECT mac FROM alerts WHERE {w} AND mac IS NOT NULL)"
+        " ORDER BY d.first_seen, d.mac"
+    ),
+    "sightings": (
+        "SELECT id, mac, ts, rssi, ssid, location_id, gps_lat, gps_lon, gps_alt"
+        " FROM sightings WHERE {w} ORDER BY ts, id"
+    ),
+    "alerts": (
+        "SELECT id, ts, rule_name, rule_type, mac, severity, message, acknowledged,"
+        " note, note_updated_at, matched_watchlist_id, notified_at,"
+        " EXISTS (SELECT 1 FROM evidence_snapshots e WHERE e.alert_id = alerts.id)"
+        " AS has_evidence FROM alerts WHERE {w} ORDER BY ts, id"
+    ),
+    "locations": "SELECT id, label FROM locations ORDER BY id",
+}
+
+
+def export_query(table: str, since_ts: int | None, until_ts: int | None) -> tuple[str, dict]:
+    """SQL and parameters for one exported table, to run on a unit's connection."""
+    sql = _EXPORT_SQL[table].replace(
+        "{w}", "(:since IS NULL OR ts >= :since) AND (:until IS NULL OR ts <= :until)"
+    )
+    everything = since_ts is None and until_ts is None
+    return sql, {"since": since_ts, "until": until_ts, "all": everything}
+
+
 class Database:
     def __init__(self, path: str) -> None:
         # sqlite3.connect with a nested non-existent path fails with the
@@ -1617,55 +1655,6 @@ class Database:
             )
             return cur.lastrowid
 
-    # The whole-database export (lynceus.export_all) reads these, and only these.
-    _EXPORT_TABLES = {
-        "devices": ("first_seen, mac", None),
-        "sightings": ("ts, id", "ts"),
-        "alerts": ("ts, id", "ts"),
-    }
-
-    def _export_where(self, table: str, since_ts, until_ts) -> tuple[str, list]:
-        clauses, params = [], []
-        if since_ts is not None:
-            clauses.append("ts >= ?")
-            params.append(int(since_ts))
-        if until_ts is not None:
-            clauses.append("ts <= ?")
-            params.append(int(until_ts))
-        if not clauses:
-            return "", []
-        window = " AND ".join(clauses)
-        if table == "devices":
-            # A window selects the devices sighted inside it.
-            return f" WHERE mac IN (SELECT mac FROM sightings WHERE {window})", params
-        return f" WHERE {window}", params
-
-    def export_counts(self, *, since_ts=None, until_ts=None) -> dict:
-        """Rows per exported table inside the window (all rows without one)."""
-        out = {}
-        with self._lock:
-            for table in self._EXPORT_TABLES:
-                where, params = self._export_where(table, since_ts, until_ts)
-                out[table] = self._conn.execute(
-                    f"SELECT COUNT(*) FROM {table}{where}", params
-                ).fetchone()[0]
-        return out
-
-    def export_rows(self, table: str, columns: list[str], *, since_ts=None, until_ts=None):
-        """Every row of one exported table inside the window, oldest first."""
-        if table not in self._EXPORT_TABLES:
-            raise ValueError(f"not an exported table: {table!r}")
-        known = {r[1] for r in self._conn.execute(f"PRAGMA table_info({table})")}
-        unknown = [c for c in columns if c not in known]
-        if unknown:
-            raise ValueError(f"unknown {table} columns: {unknown}")
-        order, _ = self._EXPORT_TABLES[table]
-        where, params = self._export_where(table, since_ts, until_ts)
-        with self._lock:
-            return self._conn.execute(
-                f"SELECT {', '.join(columns)} FROM {table}{where} ORDER BY {order}", params
-            ).fetchall()
-
     def sighting_gps_summary(self) -> dict:
         """How many sightings carry a stored position, and the newest one's ts."""
         with self._lock:
@@ -1674,14 +1663,38 @@ class Database:
             ).fetchone()
         return {"count": int(row["n"]), "last_ts": row["last_ts"]}
 
+    def evidence_gps_count(self) -> int:
+        """Alert evidence rows holding a position (``evidence_store_gps``)."""
+        return self._conn.execute(
+            "SELECT COUNT(*) FROM evidence_snapshots WHERE gps_lat IS NOT NULL"
+        ).fetchone()[0]
+
     def clear_sighting_gps(self) -> int:
-        """Set every sighting's GPS columns to NULL; return rows that had a fix."""
-        with self._lock, self._conn:
-            cur = self._conn.execute(
-                "UPDATE sightings SET gps_lat = NULL, gps_lon = NULL, gps_alt = NULL"
-                " WHERE gps_lat IS NOT NULL OR gps_lon IS NOT NULL OR gps_alt IS NOT NULL"
+        """Blank every sighting's position and scrub the old values from disk.
+
+        A plain UPDATE leaves the old coordinates in freed page space and in
+        the write-ahead log. ``secure_delete`` zeroes the first and the
+        TRUNCATE checkpoint empties the second. Returns rows that had a fix.
+        """
+        with self._lock:
+            # Some SQLite builds already default to on: restore, never just turn off.
+            previous = int(self._conn.execute("PRAGMA secure_delete").fetchone()[0])
+            self._conn.execute("PRAGMA secure_delete = ON")
+            try:
+                with self._conn:
+                    cur = self._conn.execute(
+                        "UPDATE sightings SET gps_lat = NULL, gps_lon = NULL, gps_alt = NULL"
+                        " WHERE gps_lat IS NOT NULL OR gps_lon IS NOT NULL OR gps_alt IS NOT NULL"
+                    )
+                busy = self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+            finally:
+                self._conn.execute(f"PRAGMA secure_delete = {previous}")
+        if busy:
+            logger.warning(
+                "positions were deleted, but another process was using the database, so the "
+                "old values stay in its write-ahead log until the next checkpoint"
             )
-            return cur.rowcount
+        return cur.rowcount
 
     def ensure_location(self, location_id: str, label: str) -> None:
         with self._lock, self._conn:

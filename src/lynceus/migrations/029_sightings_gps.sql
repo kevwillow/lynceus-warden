@@ -8,7 +8,7 @@
 -- every stored coordinate.
 --
 -- Used by the case file (sightings.csv and its places table) and the
--- whole-database export, so a record can show "this device was near me here,
+-- full export, so a record can show "this device was near me here,
 -- and here, and here".
 
 ALTER TABLE sightings ADD COLUMN gps_lat REAL;

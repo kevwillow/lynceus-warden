@@ -12,16 +12,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   settings page. Each Kismet sighting then stores where the scanner was (its own
   position, not the device's), but only a fresh, real fix: not Kismet's 0,0 "no
   fix", and not one more than 120 seconds from the sighting. It is a log of your
-  own movements, so the same card shows how many positions are stored and can
-  delete them all. While off, the location block is not read at all.
+  own movements, so the same card shows how many sightings have a position and
+  can delete those positions. While off, the location block is not read at all.
 - **Positions in the case file.** A device's case file now carries each
   sighting's position in `data/sightings.csv`, and a "GPS positions" table that
   groups them to about 11 metres with first and last seen. Each position opens in
   your own map app; the file contacts no map service.
-- **Whole-database export.** A new export page downloads every device, sighting
+- **Full export.** A new export page downloads every device, sighting
   and alert as CSV in one zip, with a README and a SHA-256 manifest, optionally
   for a date range. `lynceus-export-all` writes the same bundle to disk with no
-  size cap. It holds every device heard, bystanders included, and says so.
+  size cap. It holds every device heard, bystanders included, and leaves out
+  alert evidence, which stays in the case files. It is not a backup.
 
 ### Fixed
 
