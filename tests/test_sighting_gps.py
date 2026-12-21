@@ -150,7 +150,7 @@ def test_garbage_in_the_setting_reads_as_off(db):
 def test_clear_removes_every_stored_coordinate(db):
     db.insert_sighting("0a:00:00:00:00:01", T, -50, None, "default", gps=(42.36, -71.06, 12.5))
     db.insert_sighting("0a:00:00:00:00:01", T + 1, -50, None, "default")
-    assert gps_setting.clear_coordinates(db) == 1
+    assert gps_setting.clear_coordinates(db) == (1, True)
     rows = db._conn.execute("SELECT gps_lat, gps_lon, gps_alt FROM sightings").fetchall()
     assert [tuple(r) for r in rows] == [(None, None, None)] * 2
 
@@ -282,7 +282,7 @@ def test_deleted_positions_are_gone_from_the_files_on_disk(tmp_path, secure_dele
 
     needle = struct.pack(">d", lat)
     assert needle in on_disk()  # the search finds it before the delete
-    assert gps_setting.clear_coordinates(d) == 50
+    assert gps_setting.clear_coordinates(d) == (50, True)
     assert needle not in on_disk()
     assert d._conn.execute("PRAGMA secure_delete").fetchone()[0] == secure_delete
     d.close()
@@ -302,3 +302,10 @@ def test_turning_gps_off_during_a_fetch_stores_no_position(db, tmp_path):
 
     poll_once(SlowClient(), db, _cfg(tmp_path), T)
     assert db.sighting_gps_summary()["count"] == 0
+
+
+def test_case_file_readme_explains_the_added_apostrophe(db):
+    db.insert_sighting(M, T, -50, "-home", "default")
+    art = build_artifacts(build_case_file(db, M, now_ts=T + 9000))
+    assert "'-home" in art["data/sightings.csv"].decode()
+    assert "has a ' put in front of it" in " ".join(art["README.txt"].decode().split())

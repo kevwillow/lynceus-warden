@@ -181,20 +181,23 @@ These are design commitments, not current limitations:
 - **The UI never edits your config files.** `lynceus.yaml`, `rules.yaml` and
   `severity_overrides.yaml` change only out of band, through `lynceus-setup`,
   `lynceus-reset-config`, or your editor. Nothing you click can rewrite them,
-  and nothing you click can change the bind address, the capture settings or
-  the password. Measured 2026-08-27 at `3ebba56`: the only file the web
-  process writes is the daemon-managed `allowlist_ui.yaml`, and `app.py`
-  imports `load_credentials` without ever importing the writer.
+  and nothing you click can change the bind address, the password or the
+  `capture:` settings in `lynceus.yaml`. Measured 2026-08-27 at `3ebba56`: the
+  only file the web process writes is the daemon-managed `allowlist_ui.yaml`,
+  and `app.py` imports `load_credentials` without ever importing the writer.
 
-  **What it does write is your triage.** Of 45 routes, 25 are POSTs:
+  **What it does write is your triage, plus two features you set up there.** Of
+  57 routes, 33 are POSTs (with a password set; 31 of 54 without). Two switch GPS
+  with every sighting on or off and delete its positions, and six set up and arm
+  home presence. Both features are off until you turn them on. The rest are
   acknowledgements, notes, per-alert and per-device and per-rule-type snoozes,
   the watchful lifecycle, allowlist entries, and adding a MAC to the watchlist
   with a severity. That last one changes what alerts, so it is a detection
   decision rather than triage and it is listed here rather than buried.
 
   ⭐ **The boundary is the config file, not the database.** Everything the UI
-  changes is state the daemon owns and can rebuild. Everything it refuses to
-  touch is a file you wrote.
+  changes lives in the database or in `allowlist_ui.yaml`, which the daemon
+  manages. Everything it refuses to touch is a file you wrote.
 
   (Whether that line should move is an open design question, argued in
   [docs/UI_CONFIGURATION_DESIGN.md](docs/UI_CONFIGURATION_DESIGN.md). It has
@@ -690,11 +693,13 @@ browser auto-launch, clean Ctrl+C shutdown. Not for unattended use.
 
 - **The UI is read-only about the *world*, not about your own decisions.** It
   never transmits, and never edits `rules.yaml` or `lynceus.yaml`, which stay
-  operator config on disk. It changes one capture setting, GPS with every
-  sighting, so you can start and stop it from a phone. Anyone who can use the UI
-  can turn it on, so set a password before opening the UI beyond this machine. It does let you act on
-  what you are shown: acknowledge, note, snooze, allowlist, watch, and add a
-  MAC to the watchlist. Every one of those is a POST carrying a CSRF token
+  operator config on disk. Two things you set there change what is recorded or
+  read: GPS with every sighting stores the scanner's position, and listing home
+  networks for home presence reads which access point each phone joined. You can
+  also arm and disarm home presence. Anyone who can use the UI can do all of
+  that, so set a password before opening the UI beyond this machine. It does let
+  you act on what you are shown: acknowledge, note, snooze, allowlist, watch, and
+  add a MAC to the watchlist. Every one of those is a POST carrying a CSRF token
   behind a confirmation prompt, and every allowlisting is written to the audit
   log, because suppressing an alert is exactly the action an attacker would
   want.

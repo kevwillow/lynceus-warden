@@ -1,1 +1,1 @@
-"""Lynceus read-only web UI package."""
+"""Lynceus web UI package."""

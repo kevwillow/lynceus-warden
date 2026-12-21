@@ -1,4 +1,4 @@
-"""Lynceus read-only web UI. FastAPI app factory."""
+"""Lynceus web UI. FastAPI app factory."""
 
 from __future__ import annotations
 
@@ -6761,8 +6761,10 @@ def create_app(
             context={
                 "version": __version__,
                 "active": "settings",
-                "gps_notice": gps if gps in ("on", "off", "cleared") else None,
-                "gps_cleared": n if gps == "cleared" else None,
+                "gps_notice": (
+                    gps if gps in ("on", "off", "cleared", "cleared-busy") else None
+                ),
+                "gps_cleared": n if gps in ("cleared", "cleared-busy") else None,
                 **ctx,
             },
         )
@@ -6785,9 +6787,12 @@ def create_app(
                 status_code=400,
                 detail="tick the box to confirm: this deletes every stored position",
             )
-        n = gps_setting.clear_coordinates(db)
+        n, scrubbed = gps_setting.clear_coordinates(db)
         logger.info("deleted %d stored sighting positions from the web UI", n)
-        return RedirectResponse(f"/settings?gps=cleared&n={n}#sighting-gps", status_code=303)
+        notice = "cleared" if scrubbed else "cleared-busy"
+        return RedirectResponse(
+            f"/settings?gps={notice}&n={n}#sighting-gps", status_code=303
+        )
 
     def _render_allowlist(
         request: Request,

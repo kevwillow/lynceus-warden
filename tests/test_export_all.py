@@ -273,3 +273,35 @@ def test_a_failed_replacement_keeps_the_earlier_export(db, tmp_path, monkeypatch
     assert cli.main(["--db", str(tmp_path / "x.db"), "--out", str(out), "--force"]) == 1
     assert [p.name for p in out.iterdir()] == [root.name]
     assert (root / "manifest.json").read_bytes() == before
+
+
+def test_ctrl_c_during_the_swap_keeps_the_earlier_export(db, tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    root, _ = export_all.write_directory(db, out, now_ts=NOW)
+    before = (root / "manifest.json").read_bytes()
+    real, calls = Path.rename, []
+
+    def rename(self, target):
+        calls.append(target)
+        if len(calls) == 2:  # the old export is aside, the new one not yet in place
+            raise KeyboardInterrupt
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    with pytest.raises(KeyboardInterrupt):
+        export_all.write_directory(db, out, now_ts=NOW, overwrite=True)
+    assert (root / "manifest.json").read_bytes() == before
+    assert [p.name for p in out.iterdir()] == [root.name]
+
+
+def test_readme_explains_the_added_apostrophe_and_what_else_is_left_out(db):
+    readme = " ".join(_build(db, now_ts=NOW)["README.txt"].decode().split())
+    assert "has a ' put in front of it" in readme
+    assert "home presence settings" in readme
+
+
+def test_cli_reports_a_file_that_is_not_a_database(tmp_path, capsys):
+    junk = tmp_path / "junk.db"
+    junk.write_text("not a database " * 100)
+    assert cli.main(["--db", str(junk), "--out", str(tmp_path / "out")]) == 1
+    assert "could not read" in capsys.readouterr().err

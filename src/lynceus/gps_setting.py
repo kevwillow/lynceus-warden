@@ -24,6 +24,6 @@ def set_enabled(db: Database, on: bool) -> None:
     db.set_state(KEY, "1" if on else "0")
 
 
-def clear_coordinates(db: Database) -> int:
-    """Blank every stored sighting coordinate. Returns how many rows had one."""
+def clear_coordinates(db: Database) -> tuple[int, bool]:
+    """Blank every stored sighting coordinate: (rows that had one, gone from disk)."""
     return db.clear_sighting_gps()

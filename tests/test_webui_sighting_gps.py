@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import tempfile
 from pathlib import Path
 
@@ -94,3 +95,19 @@ def test_clear_with_confirm_deletes_every_coordinate(env):
     assert r.status_code == 303
     assert db._conn.execute("SELECT gps_lat FROM sightings").fetchone()[0] is None
     assert "Deleted 1 stored position" in client.get(r.headers["location"]).text
+
+
+def test_page_says_when_deleted_values_are_still_in_the_log_file(env, monkeypatch):
+    client, db = env
+    db.insert_sighting(MAC, T, -50, None, "default", gps=(42.36, -71.06, None))
+    reader = sqlite3.connect(db._conn.execute("PRAGMA database_list").fetchone()["file"])
+    reader.execute("BEGIN")
+    reader.execute("SELECT COUNT(*) FROM sightings").fetchone()
+    db._conn.execute("PRAGMA busy_timeout = 50")
+    try:
+        r = _post(client, "/settings/sighting-gps/clear", {"confirm": "yes"})
+    finally:
+        reader.close()
+    page = client.get(r.headers["location"]).text
+    assert "Deleted 1 stored position" in page
+    assert "Restart every Lynceus service" in page

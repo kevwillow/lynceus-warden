@@ -136,10 +136,15 @@ Files
 
 Times are unix seconds, with a UTC copy in the column after each one.
 
+Text that starts with = + - @ or a tab has a ' put in front of it, so that a
+spreadsheet shows it instead of running it as a formula. The ' is not part of what
+was recorded: a network named -home is written as '-home.
+
 Not included
   Evidence records (the captured radio data behind an alert), the history of who
-  acknowledged what, the watchlist, the allowlist and the rules. Evidence is in each
-  device's case file. This is not a backup: to back up, copy the database.
+  acknowledged what, the watchlist, the allowlist, the rules, and the home presence
+  settings (your schedule and home networks). Evidence is in each device's case
+  file. This is not a backup: to back up, copy the database.
 
   Sightings older than sightings_retention_days, if that is set, were deleted before
   this export and cannot be in it.
@@ -272,14 +277,14 @@ def write_directory(
             until_ts=until_ts,
         )
         new.chmod(0o700)
-        replacing = os.path.lexists(root)
-        if replacing:
-            root.rename(work / "old")
+        old = work / "old"
         try:
+            if os.path.lexists(root):
+                root.rename(old)
             new.rename(root)
-        except OSError:
-            if replacing:
-                (work / "old").rename(root)
+        except BaseException:  # Ctrl-C too: the cleanup below would delete the old one
+            if old.exists() and not os.path.lexists(root):
+                old.rename(root)
             raise
     finally:
         shutil.rmtree(work, ignore_errors=True)

@@ -56,8 +56,9 @@
       <p role="status">GPS recording is on. It starts with the next poll.</p>
     {% elif gps_notice == "off" %}
       <p role="status">GPS recording is off. Positions already stored are kept until you delete them.</p>
-    {% elif gps_notice == "cleared" %}
-      <p role="status">Deleted {{ gps_cleared }} stored position{{ "" if gps_cleared == 1 else "s" }}.</p>
+    {% elif gps_notice in ("cleared", "cleared-busy") %}
+      <p role="status">Deleted {{ gps_cleared }} stored position{{ "" if gps_cleared == 1 else "s" }}.
+        {% if gps_notice == "cleared-busy" %}The database was in use, so the old values are still in its log file. Restart every Lynceus service to clear them.{% endif %}</p>
     {% endif %}
     <p>
       {% if sighting_gps.on %}

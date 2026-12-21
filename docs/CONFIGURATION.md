@@ -102,7 +102,7 @@ Off by default. Turned on and off on `/settings`, card "GPS with every sighting"
 
 While it is on, each sighting from Kismet stores the scanner's GPS fix (`gps_lat`, `gps_lon`, `gps_alt` on `sightings`). It needs a GPS receiver on the scanner and Kismet set up to use it (gpsd). A fix is stored only when it is in range, is not Kismet's `0,0` "no fix", and was taken within 120 seconds of the sighting, so a stale fix from before the GPS lost lock never lands on a sighting. The BLE bridge has no GPS source, so its sightings never carry a position. While it is off, the Kismet parser does not read the location block at all.
 
-⚠️ **This is a log of your own movements**, kept as long as the sightings themselves (`sightings_retention_days`, default forever). Turning it off keeps what was stored; the same card has a "Delete stored positions" button, behind a confirm tick, that blanks them all and scrubs the old values from the database file and its write-ahead log. Copies you made earlier keep theirs, and so do positions in alert evidence. It is separate from `evidence_store_gps`, which stores a fix only in the evidence snapshot taken when an alert fires.
+⚠️ **This is a log of your own movements**, kept as long as the sightings themselves (`sightings_retention_days`, default forever). Turning it off keeps what was stored; the same card has a "Delete stored positions" button, behind a confirm tick, that blanks them all and scrubs the old values from the database file and its write-ahead log. If the database was busy at that moment, the page says so, and restarting every Lynceus service finishes the job. Copies you made earlier keep theirs, and so do positions in alert evidence. It is separate from `evidence_store_gps`, which stores a fix only in the evidence snapshot taken when an alert fires.
 
 The positions appear in a device's case file (`data/sightings.csv` and a "GPS positions" table grouped to about 11 m) and in the full export.
 
@@ -369,6 +369,8 @@ Read-only views:
 | `/watchlist` | Bundled + imported watchlist entries (vendor / category / confidence from Argus metadata). |
 | `/watchlist/{id}` | Watchlist entry detail. |
 | `/allowlist` | Allowlist management surface: paginated list, search + filter by `pattern_type`, add-one form, bulk-remove form. Mutation endpoints listed below. |
+| `/presence` | Home presence: whether it is armed, the setup form, the walk test and the test-mode counts. See [RULES.md](RULES.md). |
+| `/presence/walk` | The walk test's device table on its own; the page refreshes it. |
 | `/export` | Full export: how many rows there are, and a form for `/export.zip` (optional `since`/`until` dates, UTC). The zip holds devices, sightings, alerts and location names as CSV, a README and a SHA-256 manifest. Evidence records are left out, and it is not a backup. Refused with 413 above 200,000 rows or 64 MB, where `lynceus-export-all` takes over. |
 | `/export.zip` | The download itself. |
 | `/settings` | Capture state, the GPS-with-every-sighting switch, Kismet/ntfy connectivity, watchlist origin breakdown, system info. Sensitive values redacted server-side. |
@@ -388,6 +390,10 @@ Mutation endpoints (POST, redirect on success):
 | `/alerts/ack-all-visible` | Acknowledge everything matching the current `/alerts` filter (capped at 1000; the cap is enforced via a count read before any write). |
 | `/allowlist/add` | Add a single allowlist entry (`pattern`, `pattern_type`, optional `note`). Validated against the seven supported `pattern_type` values. |
 | `/allowlist/bulk_remove` | Remove a list of allowlist entries by composite key (`pattern_type` + `pattern`). |
+| `/presence/config` | Save the home presence setup. |
+| `/presence/arm`, `/presence/disarm`, `/presence/resume` | Arm or disarm now, or go back to the schedule. |
+| `/presence/household` | Mark a device from the walk test as yours, which adds it to the allowlist. |
+| `/presence/test-reset` | Clear the test-mode counts. |
 | `/settings/sighting-gps` | Turn GPS with every sighting on (`on=1`) or off (anything else). |
 | `/settings/sighting-gps/clear` | Blank every stored sighting position. Refused with 400 unless `confirm=yes`. |
 

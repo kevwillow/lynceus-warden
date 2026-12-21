@@ -8,6 +8,7 @@ zip in memory; this has no cap because it streams rows straight to disk. See
 from __future__ import annotations
 
 import argparse
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -80,8 +81,9 @@ def main(argv: list[str] | None = None) -> int:
         return _fail("--since is after --until")
 
     out_dir = (args.out or Path.cwd()).expanduser()
-    db = Database(db_path)
+    db = None
     try:
+        db = Database(db_path)
         root, digest = write_directory(
             db,
             out_dir,
@@ -103,8 +105,14 @@ def main(argv: list[str] | None = None) -> int:
         )
     except OSError as exc:
         return _fail(f"could not write under {out_dir}: {exc}")
+    except sqlite3.Error as exc:
+        return _fail(
+            f"could not read {db_path}: {exc}. It must be a Lynceus database that this "
+            "user can write to: opening one brings it up to the current version."
+        )
     finally:
-        db.close()
+        if db is not None:
+            db.close()
 
     print(f"wrote {root}/")
     print(f"manifest sha256:{digest}")

@@ -1669,12 +1669,13 @@ class Database:
             "SELECT COUNT(*) FROM evidence_snapshots WHERE gps_lat IS NOT NULL"
         ).fetchone()[0]
 
-    def clear_sighting_gps(self) -> int:
+    def clear_sighting_gps(self) -> tuple[int, bool]:
         """Blank every sighting's position and scrub the old values from disk.
 
         A plain UPDATE leaves the old coordinates in freed page space and in
         the write-ahead log. ``secure_delete`` zeroes the first and the
-        TRUNCATE checkpoint empties the second. Returns rows that had a fix.
+        TRUNCATE checkpoint empties the second. Returns the rows that had a fix,
+        and False when a busy reader kept the log from being emptied.
         """
         with self._lock:
             # Some SQLite builds already default to on: restore, never just turn off.
@@ -1692,9 +1693,9 @@ class Database:
         if busy:
             logger.warning(
                 "positions were deleted, but another process was using the database, so the "
-                "old values stay in its write-ahead log until the next checkpoint"
+                "old values stay in its write-ahead log until every Lynceus service is restarted"
             )
-        return cur.rowcount
+        return cur.rowcount, not busy
 
     def ensure_location(self, location_id: str, label: str) -> None:
         with self._lock, self._conn:
