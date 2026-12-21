@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Home presence.** While armed, alert on any device the scanner hears close
+  to the house, randomized MAC or not. Set up entirely on the web UI's new
+  presence page: on/off, a test mode that counts instead of alerting, separate
+  Wi-Fi and BLE thresholds, a daily armed schedule plus Arm now / Disarm now, a
+  quiet time between alerts, and your own access points. A walk test lists what
+  the scanner hears by signal strength, refreshing on a phone, with a button to
+  mark each household device. Off by default. The access point a phone joined
+  is read from Kismet only while home networks are listed. See `docs/RULES.md`
+  "`home_presence`" for calibration and limits.
+
 ### Changed
 
 - **CI installs Python packages only from hash-pinned lock files**

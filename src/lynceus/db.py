@@ -1671,6 +1671,7 @@ class Database:
         matched_watchlist_id: int | None,
         rule_type: str | None,
         since_ts: int,
+        rule_quiet_since: int | None = None,
     ) -> int | None:
         """Write the alert ONLY if no alert for this rule+mac exists since
         ``since_ts``. Returns the new id, or ``None`` when another writer got
@@ -1700,6 +1701,10 @@ class Database:
         reinstate Wave 5 Finding 12, where one failed send swallowed the alert
         for the whole window.
 
+        ``rule_quiet_since`` additionally refuses the write when ANY alert for
+        this rule, whatever its MAC, exists since then. Home presence uses it
+        for its cooldown: as a separate read it raced the same two writers.
+
         ⚠️ The NULL-mac predicate is duplicated from
         ``get_recent_alert_for_rule_and_mac`` rather than shared, because the
         two must agree exactly: a mismatch would make this method's idea of
@@ -1722,11 +1727,15 @@ class Database:
                       AND ts >= ?
                       AND ((? IS NOT NULL AND mac = ?) OR (? IS NULL AND mac IS NULL))
                 )
+                AND NOT (? IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM alerts WHERE rule_name = ? AND ts >= ?
+                ))
                 """,
                 (
                     ts, rule_name, mac, message, severity,
                     matched_watchlist_id, rule_type,
                     rule_name, since_ts, mac, mac, mac,
+                    rule_quiet_since, rule_name, rule_quiet_since,
                 ),
             )
             if cur.rowcount == 0:
@@ -2786,6 +2795,59 @@ class Database:
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (key, value),
             )
+
+    def increment_state(self, key: str, by: int = 1) -> None:
+        """Add ``by`` to an integer poller_state value in ONE statement.
+
+        The poll loop and the BLE bridge thread hold separate connections, so a
+        get_state/set_state pair from each can interleave and lose a count.
+        """
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO poller_state(key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET "
+                "value = CAST(CAST(value AS INTEGER) + ? AS TEXT)",
+                (key, str(by), by),
+            )
+
+    def list_state_prefix(self, prefix: str) -> list[tuple[str, str]]:
+        rows = self._conn.execute(
+            "SELECT key, value FROM poller_state WHERE substr(key, 1, ?) = ? ORDER BY key",
+            (len(prefix), prefix),
+        ).fetchall()
+        return [(r[0], r[1]) for r in rows]
+
+    def delete_state_prefix(self, prefix: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "DELETE FROM poller_state WHERE substr(key, 1, ?) = ?", (len(prefix), prefix)
+            )
+
+    def delete_state(self, key: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM poller_state WHERE key = ?", (key,))
+
+    def strongest_recent_sightings(self, since_ts: int, limit: int = 50) -> list[dict]:
+        """One row per device heard since ``since_ts``: its LATEST real RSSI,
+        strongest first.
+
+        For the home presence walk test, where the operator walks away from
+        the scanner: a peak over the window would stay stuck at the reading
+        from where they started. An RSSI of 0 or NULL is no reading and is
+        left out.
+        """
+        rows = self._conn.execute(
+            "SELECT s.mac, s.rssi AS rssi, s.ts AS last_ts, "
+            "d.device_type, d.is_randomized, d.oui_vendor, d.ble_name "
+            "FROM sightings s JOIN devices d ON d.mac = s.mac "
+            "WHERE s.id = ("
+            "  SELECT s2.id FROM sightings s2 WHERE s2.mac = s.mac AND s2.ts >= ? "
+            "  AND s2.rssi IS NOT NULL AND s2.rssi < 0 ORDER BY s2.ts DESC, s2.id DESC LIMIT 1"
+            ") "
+            "ORDER BY rssi DESC, s.mac LIMIT ?",
+            (since_ts, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     def healthcheck(self) -> dict:
         """Return a small dict useful for the /healthz endpoint."""

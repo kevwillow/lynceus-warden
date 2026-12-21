@@ -4,6 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{% block title %}lynceus{% endblock %}</title>
+    {% block head_extra %}{% endblock %}
     {# Inline theme bootstrap: runs synchronously before the stylesheet loads
        so an operator who picked "light" or "dark" never sees a flash of the
        OS-default theme. Reads the same localStorage key the toggle in

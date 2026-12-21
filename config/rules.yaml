@@ -4,7 +4,8 @@
 # watchlist_ssid, watchlist_mac_range, ble_uuid,
 # watchlist_ble_manufacturer_id, watchlist_drone_id_prefix,
 # watchlist_ble_local_name, new_non_randomized_device, watchful_recurrence,
-# or ble_device_class.
+# or ble_device_class. home_presence is set up on the web UI's presence page,
+# not here; docs/RULES.md explains why.
 rules:
   # Hak5 WiFi Pineapple uses a recognizable OUI prefix, flag it on sight.
   - name: hak5_pineapple_oui

@@ -31,7 +31,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from lynceus import __version__, kismet, paths
+from lynceus import __version__, kismet, paths, presence
 from lynceus import allowlist as allowlist_mod
 from lynceus import rules as rules_mod
 from lynceus.allowlist import (
@@ -314,6 +314,74 @@ _RULE_TYPE_SNOOZE_DURATION_SECONDS: frozenset[int] = frozenset(
 _RULE_TYPE_SNOOZE_ALLOWED: frozenset[str] = frozenset(
     _typing_get_args(rules_mod.RuleType)
 )
+
+
+_PRESENCE_WALK_WINDOW_SECONDS = 120
+_PRESENCE_SUCCESS = frozenset(
+    {
+        "saved", "saved_off", "saved_resumed", "armed", "disarmed",
+        "resumed", "household", "test_reset",
+    }
+)
+
+
+def _presence_int(value: str, label: str) -> int | None:
+    if value == "":
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        raise ValueError(f"{label} must be a whole number, like -60") from None
+
+
+def _presence_config_from_form(form: dict) -> presence.PresenceConfig:
+    """Build a PresenceConfig from the /presence form, or raise ValueError
+    with a message fit to show the operator."""
+    if form["mode"] not in ("test", "live"):
+        raise ValueError("mode must be test or live")
+    if form["severity"] not in ("low", "med", "high"):
+        raise ValueError("severity must be low, med or high")
+    windows = []
+    for start, end in form["windows"]:
+        if not start and not end:
+            continue
+        if not start or not end:
+            raise ValueError("each schedule window needs both a start and an end time")
+        windows.append(f"{start}-{end}")
+    minutes = _presence_int(form["cooldown_minutes"], "cooldown") or 0
+    bssids = [line.strip() for line in form["home_bssids"].splitlines() if line.strip()]
+    for b in bssids:
+        try:
+            kismet.normalize_mac(b)
+        except ValueError:
+            raise ValueError(
+                f"home network {b!r} is not a MAC address like 0a:1b:2c:3d:4e:5f"
+            ) from None
+    try:
+        return presence.PresenceConfig(
+            enabled=form["enabled"],
+            mode=form["mode"],
+            min_rssi_wifi=_presence_int(form["min_rssi_wifi"], "Wi-Fi threshold"),
+            min_rssi_ble=_presence_int(form["min_rssi_ble"], "BLE threshold"),
+            schedule=windows,
+            cooldown_seconds=minutes * 60,
+            severity=form["severity"],
+            home_bssids=bssids,
+        )
+    except ValidationError as exc:
+        raise ValueError("; ".join(_presence_error_text(e) for e in exc.errors())) from None
+
+
+def _presence_error_text(err: dict) -> str:
+    field = ".".join(str(x) for x in err.get("loc", ()))
+    msg = str(err.get("msg", "invalid")).removeprefix("Value error, ")
+    labels = {
+        "min_rssi_wifi": "Wi-Fi threshold",
+        "min_rssi_ble": "BLE threshold",
+        "cooldown_seconds": "cooldown",
+    }
+    label = labels.get(field.split(".")[0], "")
+    return f"{label}: {msg}" if label else msg
 
 
 def _resolve_window_to_since_ts(
@@ -2654,7 +2722,7 @@ def create_app(
     # Registered only when a password is configured, so on a default loopback
     # install the POST-route surface is byte-for-byte what it was before this
     # feature landed. `tests/test_webui_post_routes_are_classified.py` asserts
-    # both halves of that: 23 POST routes with no credentials file, 25 with.
+    # both halves of that: 29 POST routes with no credentials file, 31 with.
 
     if credentials:
         #: One message for every failure mode. "No password configured",
@@ -5741,6 +5809,237 @@ def create_app(
             f"/rules?success=snooze_removed&rule_type={rule_type}",
             status_code=303,
         )
+
+    # ---- home presence -------------------------------------------------
+    # Set up and run entirely from here. The config lives in poller_state,
+    # which the poller and the BLE bridge read on every observation, so a save
+    # takes effect on the next observation with no restart. See presence.py.
+
+    def _local_hhmm(ts: int | None) -> str | None:
+        if ts is None:
+            return None
+        return time.strftime("%a %H:%M", time.localtime(ts))
+
+    def _presence_form_values(cfg: presence.PresenceConfig) -> dict:
+        windows = [w.split("-") for w in cfg.schedule]
+        windows += [["", ""]] * (presence.MAX_WINDOWS - len(windows))
+        return {
+            "enabled": cfg.enabled,
+            "mode": cfg.mode,
+            "min_rssi_wifi": "" if cfg.min_rssi_wifi is None else str(cfg.min_rssi_wifi),
+            "min_rssi_ble": "" if cfg.min_rssi_ble is None else str(cfg.min_rssi_ble),
+            "windows": windows,
+            "cooldown_minutes": str(cfg.cooldown_seconds // 60),
+            "severity": cfg.severity,
+            "home_bssids": "\n".join(cfg.home_bssids),
+        }
+
+    def _presence_nearby(cfg: presence.PresenceConfig | None, now_ts: int) -> list[dict]:
+        rows = db.strongest_recent_sightings(now_ts - _PRESENCE_WALK_WINDOW_SECONDS)
+        entries = _merged_allowlist_entries(app.state.config) if rows else []
+        out = []
+        for r in rows:
+            threshold = presence.threshold_for(cfg, r["device_type"]) if cfg else None
+            household = _match_mac_in_entries(entries, r["mac"], now_ts) is not None
+            enabled = cfg is not None and cfg.enabled
+            out.append(
+                {
+                    **r,
+                    "enabled": enabled,
+                    "live": enabled and cfg.mode == "live",
+                    "radio": {"wifi": "Wi-Fi", "ble": "BLE"}.get(
+                        r["device_type"], r["device_type"]
+                    ),
+                    "threshold": threshold,
+                    "household": household,
+                    "over_threshold": (
+                        threshold is not None and r["rssi"] >= threshold and not household
+                    ),
+                    "age": now_ts - int(r["last_ts"]),
+                }
+            )
+        return out
+
+    def _render_presence(
+        request: Request,
+        *,
+        form: dict | None = None,
+        error: str | None = None,
+        success: str | None = None,
+        http_status: int = 200,
+    ) -> HTMLResponse:
+        now_ts = int(time.time())
+        state = presence.current_state(db, now_ts)
+        stored_raw = db.get_state(presence.CONFIG_KEY)
+        cfg = state.config
+        counts = presence.counts_by_bucket(db)
+        test_since = db.get_state(presence.TEST_SINCE_KEY)
+        bssid_seen = db.get_state(presence.BSSID_SEEN_KEY)
+        ctx = {
+            "active": "presence",
+            "cfg": cfg,
+            "config_unreadable": stored_raw is not None and cfg is None,
+            "state": state,
+            "until_text": _local_hhmm(state.override["until"]) if state.override else None,
+            "next_change_text": _local_hhmm(
+                presence.next_boundary_ts(cfg.windows(), now_ts) if cfg else None
+            ),
+            "form": form or _presence_form_values(cfg or presence.PresenceConfig()),
+            "error": error,
+            "success": success,
+            "nearby": _presence_nearby(cfg, now_ts)[:10],
+            "walk_window_minutes": _PRESENCE_WALK_WINDOW_SECONDS // 60,
+            "counts": {
+                radio: sorted(b.items(), reverse=True) for radio, b in counts.items() if b
+            },
+            "test_since_text": (
+                _local_hhmm(int(test_since)) if test_since and test_since.isdigit() else None
+            ),
+            "scanner_clock": time.strftime("%a %H:%M %Z", time.localtime(now_ts)),
+            "bssid_seen_text": (
+                relative_time(int(bssid_seen)) if bssid_seen and bssid_seen.isdigit() else None
+            ),
+            "allowlist_configured": bool(app.state.config.allowlist_path),
+            "max_windows": presence.MAX_WINDOWS,
+        }
+        return app.state.templates.TemplateResponse(
+            request=request, name="presence.html", context=ctx, status_code=http_status
+        )
+
+    @app.get("/presence", response_class=HTMLResponse)
+    def presence_view(request: Request, success: str | None = Query(default=None)):
+        return _render_presence(
+            request, success=success if success in _PRESENCE_SUCCESS else None
+        )
+
+    @app.get("/presence/walk", response_class=HTMLResponse)
+    def presence_walk_view(request: Request):
+        now_ts = int(time.time())
+        cfg = presence.load_config(db)
+        return app.state.templates.TemplateResponse(
+            request=request,
+            name="presence_walk.html",
+            context={
+                "active": "presence",
+                "cfg": cfg,
+                "allowlist_configured": bool(app.state.config.allowlist_path),
+                "nearby": _presence_nearby(cfg, now_ts),
+                "walk_window_minutes": _PRESENCE_WALK_WINDOW_SECONDS // 60,
+                "refresh_seconds": 5,
+            },
+        )
+
+    @app.post("/presence/config")
+    async def presence_config_post(request: Request):
+        raw = await request.form()
+        form = {
+            "enabled": raw.get("enabled") == "on",
+            "mode": str(raw.get("mode", "")).strip(),
+            "min_rssi_wifi": str(raw.get("min_rssi_wifi", "")).strip(),
+            "min_rssi_ble": str(raw.get("min_rssi_ble", "")).strip(),
+            "windows": [
+                [
+                    str(raw.get(f"window_start_{i}", "")).strip(),
+                    str(raw.get(f"window_end_{i}", "")).strip(),
+                ]
+                for i in range(presence.MAX_WINDOWS)
+            ],
+            "cooldown_minutes": str(raw.get("cooldown_minutes", "")).strip(),
+            "severity": str(raw.get("severity", "")).strip(),
+            "home_bssids": str(raw.get("home_bssids", "")),
+        }
+        try:
+            cfg = _presence_config_from_form(form)
+            floor = app.state.config.min_rssi
+            if floor is not None and cfg.min_rssi_wifi is not None and cfg.min_rssi_wifi < floor:
+                raise ValueError(
+                    f"Wi-Fi threshold: the scanner drops anything weaker than {floor} dBm "
+                    f"(min_rssi in lynceus.yaml), so {cfg.min_rssi_wifi} could never fire. "
+                    f"Use {floor} or stronger, or lower min_rssi"
+                )
+        except ValueError as exc:
+            return _render_presence(request, form=form, error=str(exc), http_status=400)
+        old = presence.load_config(db)
+        presence.save_config(db, cfg)
+        if old is not None and (old.min_rssi_wifi, old.min_rssi_ble) != (
+            cfg.min_rssi_wifi,
+            cfg.min_rssi_ble,
+        ):
+            # The counts were taken at the old thresholds; mixing them with new
+            # ones would describe neither.
+            presence.reset_test_counts(db)
+        if old is not None and old.schedule != cfg.schedule and presence.current_state(
+            db, int(time.time())
+        ).override is not None:
+            # An Arm now / Disarm now lasts until the OLD schedule's next change,
+            # which may be hours past the new one's. Hand control back to the
+            # schedule the operator just set.
+            presence.clear_override(db)
+            return RedirectResponse("/presence?success=saved_resumed", status_code=303)
+        return RedirectResponse(
+            f"/presence?success={'saved' if cfg.enabled else 'saved_off'}", status_code=303
+        )
+
+    def _presence_override(request: Request, armed: bool) -> RedirectResponse:
+        cfg = presence.load_config(db)
+        if cfg is None:
+            raise HTTPException(
+                status_code=404, detail="home presence is not set up yet; save the form first"
+            )
+        now_ts = int(time.time())
+        until = presence.next_boundary_ts(cfg.windows(), now_ts)
+        if until is not None:
+            clock_refusal = refuse_if_clock_behind(db, now_ts, until - now_ts)
+            if clock_refusal:
+                raise HTTPException(status_code=400, detail=clock_refusal)
+        presence.set_override(db, cfg, armed=armed, now_ts=now_ts)
+        return RedirectResponse(
+            f"/presence?success={'armed' if armed else 'disarmed'}", status_code=303
+        )
+
+    @app.post("/presence/arm")
+    def presence_arm_post(request: Request):
+        return _presence_override(request, True)
+
+    @app.post("/presence/disarm")
+    def presence_disarm_post(request: Request):
+        return _presence_override(request, False)
+
+    @app.post("/presence/resume")
+    def presence_resume_post(request: Request):
+        presence.clear_override(db)
+        return RedirectResponse("/presence?success=resumed", status_code=303)
+
+    @app.post("/presence/household")
+    def presence_household_post(request: Request, mac: str = Form(...)):
+        try:
+            normalized = kismet.normalize_mac(mac)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"malformed MAC: {mac!r}") from exc
+        if not app.state.config.allowlist_path:
+            raise HTTPException(
+                status_code=400,
+                detail="allowlist_path is not configured; nothing to write to",
+            )
+        now_ts = int(time.time())
+        entry = AllowlistEntry(
+            pattern=normalized,
+            pattern_type="mac",
+            note=f"household device, marked on the presence page at {unix_to_iso(now_ts)}",
+            added_at=now_ts,
+            expires_at=None,
+        )
+        add_ui_entry(
+            app.state.config.resolved_ui_allowlist_path(),
+            entry,
+            app.state.config.legacy_ui_allowlist_path(),
+        )
+        return RedirectResponse("/presence?success=household", status_code=303)
+
+    @app.post("/presence/test-reset")
+    def presence_test_reset_post(request: Request):
+        presence.reset_test_counts(db)
+        return RedirectResponse("/presence?success=test_reset", status_code=303)
 
     @app.get("/watchlist", response_class=HTMLResponse)
     def watchlist_list(

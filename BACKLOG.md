@@ -1713,3 +1713,19 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
 - **GitHub settings, Kev's to change, not code:** branch protection on `main` (require PRs, status
   checks, no force-push), which also feeds Scorecard's Code-Review check. With one maintainer,
   Code-Review stays low unless PRs get a second approver.
+
+## Home presence (2026-12-20): measured on hardware, not yet
+
+- **Kismet `dot11.device.last_bssid` is unconfirmed on a live capture.** Home networks on
+  `/presence` depend on it. The page says whether Kismet has ever reported it
+  (`poller_state.presence_bssid_last_ts`). Check on a rig: if it never fills, drop the home
+  networks field or find the right path.
+- **BLE door-distance separation is unmeasured** (design task 1b: house quiet, phone at front
+  door, phone at back door, 10 minutes each, Pi 5 rig). BLE stays off by default until it is.
+- **The presence page has no wireframe sign-off.** Built straight into the existing Pico layout;
+  Kev to look at it and say what to change.
+- **The walk test ignores home networks.** A device connected to one of your listed home
+  networks still shows "would alert" there, though the live rule skips it. The devices table
+  does not store the joined network, so the walk test cannot tell. Fix if home networks prove
+  useful on a rig (the item above): store the last joined network per device, or drop the label
+  for such devices.

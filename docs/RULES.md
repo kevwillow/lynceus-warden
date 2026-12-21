@@ -51,7 +51,7 @@ types, and it instructed exactly the shape that hard-fails for
 
 ## The rule types
 
-⚠️ **There are eleven, and only five are documented in detail below.** This
+⚠️ **There are twelve, and only six are documented in detail below.** This
 heading read "The five rule types" until 2026-08-31, which was true when
 written and stopped being true as types were added without the doc following.
 The authoritative list is the `rule_type` literal in
@@ -71,6 +71,7 @@ is rejected at load.
 | `watchlist_ble_local_name` | ⛔ not yet | ships commented out |
 | `watchful_recurrence` | ⛔ not yet | |
 | `ble_device_class` | ⛔ not yet | |
+| `home_presence` | ✅ | set up on the web UI's presence page; rules.yaml refuses it |
 
 Writing the six missing sections is open work. They are named here rather than
 omitted, because a list that silently stops at five reads as complete.
@@ -161,6 +162,78 @@ Fires the **first** time a device shows up at this location, but only if it look
   severity: low
   description: first sighting of a non-randomized device at this location
 ```
+
+### `home_presence`
+
+While armed, alerts on **any** device the scanner hears at or above a signal
+threshold: something close to the house. It is for a property where nobody is
+supposed to be near the house at certain times. It does not care whether the
+MAC is randomized.
+
+⚠️ It alerts on neighbors' phones, delivery drivers and your own family's
+devices too. Mark your household's devices, and start in test mode.
+
+**Set it up on the web UI's presence page (`/presence`), not in `rules.yaml`.**
+A `rules.yaml` entry of this type is refused at load. The settings are stored in
+the database, so a save applies to the next device the scanner hears with no
+restart.
+
+| setting | meaning |
+| --- | --- |
+| on / off | off by default |
+| mode | **test** counts matching sightings while armed, by signal strength, and sends nothing; **live** alerts |
+| Wi-Fi threshold | alert at this dBm or stronger (default -60); empty = Wi-Fi not watched |
+| BLE threshold | the same for BLE (default empty = not watched). BLE and Wi-Fi dBm at one distance differ, so each has its own |
+| armed schedule | up to 4 daily windows in the scanner's local time; a window may cross midnight (22:00 to 06:00). None = arm by hand only |
+| quiet time after an alert | one alert per this many minutes for the whole rule (default 5), so a group walking past is one notification. A retry of an undelivered alert is never held back. One device alerts at most once per `alert_dedup_window_seconds` (default an hour), like every rule |
+| severity | low, med or high (default high) |
+| home networks | BSSIDs of your own access points; a Wi-Fi client connected to one does not alert |
+
+**Arming.** "Arm now" and "Disarm now" last until the schedule next changes,
+then the schedule takes over again; with no schedule they last until you
+change them. Pressed when the schedule already agrees (Arm now at 05:45 under
+22:00 to 06:00), they last until the schedule comes back round to agree, so
+they are not undone minutes later. "Follow the schedule" cancels them. While the scanner's clock is
+untrusted (right after boot, before time sync), a manual arm or disarm does not
+expire.
+
+**Calibrating.**
+
+1. Turn it on in test mode with the default threshold.
+2. Open the walk test (`/presence/walk`, reloads every 5 seconds) on your phone,
+   walk to each door and note your phone's latest signal. Set the threshold 5 to
+   10 dBm weaker (further from 0) than the weakest door reading: a phone in a
+   pocket with its screen off reads weaker than one in your hand.
+3. Press "This is ours" on each household device the list shows. That writes a
+   permanent MAC allowlist entry. Any allowlist entry, hard or soft, silences
+   this rule, and so does a snooze on a device you are watching (`/watchful`).
+4. Leave it in test mode, armed, for a few days. The counts table shows matching
+   sightings per 5 dBm band (sightings, not alerts: live mode sends at most one
+   per quiet time). If the weaker bands are busy, raise the threshold. Changing
+   a threshold clears the counts.
+5. Switch to live.
+
+**Limits.**
+
+- RSSI is rough: walls, bodies and how a phone is held all move it, so leave a margin.
+- A phone with its screen off transmits rarely, so it can pass unseen.
+- Most phones keep one randomized MAC for each Wi-Fi network they join, so a
+  household phone marked while connected stays marked. Some phones can be set
+  to rotate it; those need marking again.
+- **Home networks depend on a Kismet field (`dot11.device.last_bssid`) not yet
+  confirmed against a live capture.** The presence page says whether Kismet has
+  ever reported it; until it has, the list does nothing. The field is read only
+  while home presence is on with at least one home network listed: the network a
+  phone joined hints at where its owner lives or works, so it is not read otherwise.
+- BLE: the house's own BLE gear changes address often, so the allowlist cannot
+  hold it, and it is often closer than the door. Whether door distance separates
+  from it has not been measured. That is why BLE is off by default.
+- The global `min_rssi` in `lynceus.yaml` drops weaker Kismet observations
+  before any rule sees them, so the page refuses a Wi-Fi threshold weaker than
+  it.
+- Changing the schedule cancels an Arm now or Disarm now.
+- Passive scanning for BLE needs `bluetoothd --experimental` (BlueZ 5.56 or
+  later).
 
 ## Severity tiers
 
