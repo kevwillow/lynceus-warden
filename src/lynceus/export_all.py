@@ -83,40 +83,11 @@ def _utc(ts) -> str:
     return datetime.fromtimestamp(int(ts), tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _window(since_ts: int | None, until_ts: int | None, column: str = "ts"):
-    clauses, params = [], []
-    if since_ts is not None:
-        clauses.append(f"{column} >= ?")
-        params.append(int(since_ts))
-    if until_ts is not None:
-        clauses.append(f"{column} <= ?")
-        params.append(int(until_ts))
-    return (" WHERE " + " AND ".join(clauses)) if clauses else "", params
-
-
-def _device_filter(since_ts, until_ts):
-    """All devices with no window; with one, devices sighted inside it."""
-    where, params = _window(since_ts, until_ts)
-    if not params:
-        return "", []
-    return f" WHERE mac IN (SELECT mac FROM sightings{where})", params
-
-
 def count_rows(db: Database, *, since_ts: int | None = None, until_ts: int | None = None) -> dict:
-    dev_where, dev_params = _device_filter(since_ts, until_ts)
-    where, params = _window(since_ts, until_ts)
-    conn = db._conn
-    with db._lock:
-        return {
-            "devices": conn.execute(f"SELECT COUNT(*) FROM devices{dev_where}", dev_params)
-            .fetchone()[0],
-            "sightings": conn.execute(f"SELECT COUNT(*) FROM sightings{where}", params)
-            .fetchone()[0],
-            "alerts": conn.execute(f"SELECT COUNT(*) FROM alerts{where}", params).fetchone()[0],
-        }
+    return db.export_counts(since_ts=since_ts, until_ts=until_ts)
 
 
-def _csv(db: Database, sql: str, params: list, columns: list[str], ts_columns: list[str]):
+def _csv(rows, columns: list[str], ts_columns: list[str]) -> tuple[bytes, int]:
     """Rows as CSV, with a readable UTC column after each unix timestamp."""
     header: list[str] = []
     for c in columns:
@@ -126,11 +97,6 @@ def _csv(db: Database, sql: str, params: list, columns: list[str], ts_columns: l
     buf = io.StringIO(newline="")
     writer = csv.writer(buf, lineterminator="\n")
     writer.writerow(header)
-    n = 0
-    # kiss: the whole table is built in memory. Fine to a few million rows;
-    # stream to the file if a real install outgrows that.
-    with db._lock:
-        rows = db._conn.execute(sql, params).fetchall()
     for row in rows:
         out = []
         for c in columns:
@@ -138,8 +104,7 @@ def _csv(db: Database, sql: str, params: list, columns: list[str], ts_columns: l
             if c in ts_columns:
                 out.append(_utc(row[c]))
         writer.writerow(out)
-        n += 1
-    return buf.getvalue().encode("utf-8"), n
+    return buf.getvalue().encode("utf-8"), len(rows)
 
 
 def _readme(*, now_ts, since_ts, until_ts, counts) -> bytes:
@@ -187,29 +152,15 @@ def build_artifacts(
     since_ts: int | None = None,
     until_ts: int | None = None,
 ) -> dict[str, bytes]:
-    dev_where, dev_params = _device_filter(since_ts, until_ts)
-    where, params = _window(since_ts, until_ts)
-    devices, n_dev = _csv(
-        db,
-        f"SELECT {', '.join(_DEVICE_COLUMNS)} FROM devices{dev_where} ORDER BY first_seen, mac",
-        dev_params,
-        _DEVICE_COLUMNS,
-        ["first_seen", "last_seen"],
-    )
-    sightings, n_sig = _csv(
-        db,
-        f"SELECT {', '.join(_SIGHTING_COLUMNS)} FROM sightings{where} ORDER BY ts, id",
-        params,
-        _SIGHTING_COLUMNS,
-        ["ts"],
-    )
-    alerts, n_al = _csv(
-        db,
-        f"SELECT {', '.join(_ALERT_COLUMNS)} FROM alerts{where} ORDER BY ts, id",
-        params,
-        _ALERT_COLUMNS,
-        ["ts"],
-    )
+    # kiss: each table is read into memory whole. Fine to a few million rows;
+    # stream to the file if a real install outgrows that.
+    def table(name, columns, ts_columns):
+        rows = db.export_rows(name, columns, since_ts=since_ts, until_ts=until_ts)
+        return _csv(rows, columns, ts_columns)
+
+    devices, n_dev = table("devices", _DEVICE_COLUMNS, ["first_seen", "last_seen"])
+    sightings, n_sig = table("sightings", _SIGHTING_COLUMNS, ["ts"])
+    alerts, n_al = table("alerts", _ALERT_COLUMNS, ["ts"])
     counts = {"devices": n_dev, "sightings": n_sig, "alerts": n_al}
     artifacts = {
         "README.txt": _readme(now_ts=now_ts, since_ts=since_ts, until_ts=until_ts, counts=counts),

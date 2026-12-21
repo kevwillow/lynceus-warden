@@ -1617,6 +1617,55 @@ class Database:
             )
             return cur.lastrowid
 
+    # The whole-database export (lynceus.export_all) reads these, and only these.
+    _EXPORT_TABLES = {
+        "devices": ("first_seen, mac", None),
+        "sightings": ("ts, id", "ts"),
+        "alerts": ("ts, id", "ts"),
+    }
+
+    def _export_where(self, table: str, since_ts, until_ts) -> tuple[str, list]:
+        clauses, params = [], []
+        if since_ts is not None:
+            clauses.append("ts >= ?")
+            params.append(int(since_ts))
+        if until_ts is not None:
+            clauses.append("ts <= ?")
+            params.append(int(until_ts))
+        if not clauses:
+            return "", []
+        window = " AND ".join(clauses)
+        if table == "devices":
+            # A window selects the devices sighted inside it.
+            return f" WHERE mac IN (SELECT mac FROM sightings WHERE {window})", params
+        return f" WHERE {window}", params
+
+    def export_counts(self, *, since_ts=None, until_ts=None) -> dict:
+        """Rows per exported table inside the window (all rows without one)."""
+        out = {}
+        with self._lock:
+            for table in self._EXPORT_TABLES:
+                where, params = self._export_where(table, since_ts, until_ts)
+                out[table] = self._conn.execute(
+                    f"SELECT COUNT(*) FROM {table}{where}", params
+                ).fetchone()[0]
+        return out
+
+    def export_rows(self, table: str, columns: list[str], *, since_ts=None, until_ts=None):
+        """Every row of one exported table inside the window, oldest first."""
+        if table not in self._EXPORT_TABLES:
+            raise ValueError(f"not an exported table: {table!r}")
+        known = {r[1] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+        unknown = [c for c in columns if c not in known]
+        if unknown:
+            raise ValueError(f"unknown {table} columns: {unknown}")
+        order, _ = self._EXPORT_TABLES[table]
+        where, params = self._export_where(table, since_ts, until_ts)
+        with self._lock:
+            return self._conn.execute(
+                f"SELECT {', '.join(columns)} FROM {table}{where} ORDER BY {order}", params
+            ).fetchall()
+
     def sighting_gps_summary(self) -> dict:
         """How many sightings carry a stored position, and the newest one's ts."""
         with self._lock:
