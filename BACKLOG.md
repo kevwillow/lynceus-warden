@@ -1724,3 +1724,8 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
   door, phone at back door, 10 minutes each, Pi 5 rig). BLE stays off by default until it is.
 - **The presence page has no wireframe sign-off.** Built straight into the existing Pico layout;
   Kev to look at it and say what to change.
+- **The walk test ignores home networks.** A device connected to one of your listed home
+  networks still shows "would alert" there, though the live rule skips it. The devices table
+  does not store the joined network, so the walk test cannot tell. Fix if home networks prove
+  useful on a rig (the item above): store the last joined network per device, or drop the label
+  for such devices.
