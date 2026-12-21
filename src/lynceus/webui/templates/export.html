@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}export &middot; lynceus{% endblock %}
+{% block content %}
+  {% include "_topnav.html" %}
+  <h2>export</h2>
+
+  <article>
+    <header><strong>Download everything</strong></header>
+    <p>
+      The database holds
+      {{ counts.devices }} devices, {{ counts.sightings }} sightings and {{ counts.alerts }} alerts.
+      The download is one zip: those rows as CSV, a
+      README, and a SHA-256 manifest that shows later whether any file was changed.
+    </p>
+    <p>
+      It holds every device the scanner heard, including neighbours and passers-by.
+      Treat it as personal data. To give one device's record to someone else, use the
+      case file on that device's page instead.
+    </p>
+    {% if not gps_on %}
+      <p>
+        Sightings carry no position while GPS with every sighting is off. Turn it on
+        in <a href="/settings#sighting-gps">settings</a>.
+      </p>
+    {% endif %}
+    <form method="get" action="/export.zip">
+      <fieldset>
+        <label>From (UTC, optional)
+          <input type="date" name="since">
+        </label>
+        <label>To (UTC, optional, includes the whole day)
+          <input type="date" name="until">
+        </label>
+      </fieldset>
+      <button type="submit">Download export</button>
+    </form>
+    <p><small>
+      This page builds the zip in memory and stops at {{ max_rows }} rows. For more, run
+      <code>lynceus-export-all --out &lt;directory&gt;</code> on the scanner.
+    </small></p>
+  </article>
+{% endblock %}

@@ -31,7 +31,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from lynceus import __version__, gps_setting, kismet, paths
+from lynceus import __version__, export_all, gps_setting, kismet, paths
 from lynceus import allowlist as allowlist_mod
 from lynceus import rules as rules_mod
 from lynceus.allowlist import (
@@ -6368,6 +6368,78 @@ def create_app(
                     and row.get("pattern")
                     else []
                 ),
+            },
+        )
+
+    def _export_window(since: str | None, until: str | None) -> tuple[int | None, int | None]:
+        """Parse YYYY-MM-DD (UTC) dates; ``until`` covers the whole named day."""
+        out: list[int | None] = []
+        for name, value, end in (("since", since, False), ("until", until, True)):
+            if not value:
+                out.append(None)
+                continue
+            try:
+                day = _dt.datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=_dt.UTC)
+            except ValueError:
+                raise HTTPException(
+                    status_code=400, detail=f"{name} must be a date like 2026-01-31"
+                ) from None
+            out.append(int(day.timestamp()) + (86399 if end else 0))
+        if out[0] is not None and out[1] is not None and out[0] > out[1]:
+            raise HTTPException(status_code=400, detail="the start date is after the end date")
+        return out[0], out[1]
+
+    @app.get("/export", response_class=HTMLResponse)
+    def export_view(request: Request):
+        return app.state.templates.TemplateResponse(
+            request=request,
+            name="export.html",
+            context={
+                "version": __version__,
+                "active": "export",
+                "counts": export_all.count_rows(db),
+                "max_rows": export_all.MAX_WEB_ROWS,
+                "gps_on": gps_setting.is_enabled(db),
+            },
+        )
+
+    @app.get("/export.zip")
+    def export_zip(request: Request, since: str | None = None, until: str | None = None):
+        """Everything in the window as one zip, built in memory, never on disk.
+
+        Refused above MAX_WEB_ROWS rows so a Pi does not run out of memory;
+        the CLI has no cap because it writes straight to disk.
+        """
+        since_ts, until_ts = _export_window(since, until)
+        counts = export_all.count_rows(db, since_ts=since_ts, until_ts=until_ts)
+        total = sum(counts.values())
+        if total > export_all.MAX_WEB_ROWS:
+            return app.state.templates.TemplateResponse(
+                request=request,
+                name="not_found.html",
+                context={
+                    "version": __version__,
+                    "active": "export",
+                    "message": (
+                        f"That is {total} rows, more than this page builds in memory "
+                        f"({export_all.MAX_WEB_ROWS}). Pick a shorter date range, or "
+                        "export from the command line, which writes straight to disk: "
+                        "lynceus-export-all --out <directory>"
+                    ),
+                },
+                status_code=413,
+            )
+        now_ts = int(time.time())
+        artifacts = export_all.build_artifacts(
+            db, now_ts=now_ts, since_ts=since_ts, until_ts=until_ts
+        )
+        root = export_all.bundle_name(now_ts)
+        return Response(
+            content=export_all.build_zip_bytes(artifacts, root),
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="{root}.zip"',
+                "Cache-Control": "no-store",
             },
         )
 
