@@ -80,12 +80,11 @@ from that: this says what the database holds, not where the device was.</p>
   This is the scanner's position, not the device's. Each link opens the point in
   this computer's map app; nothing in this file contacts a map service.
   {% if excluded.sightings_without_position %}
-  {{ excluded.sightings_without_position }} sightings in this window have no position
+  Sightings in this window with no position: {{ excluded.sightings_without_position }}
   (GPS recording off, no GPS fix, or heard by the BLE bridge).
   {% endif %}
   {% if excluded.gps_places_over_cap %}
-  {{ excluded.gps_places_over_cap }} further places are in the database and are not
-  listed here; every position is in data/sightings.csv for the rows exported there.
+  Further places in the database, not listed here: {{ excluded.gps_places_over_cap }}. The whole-database export has every one.
   {% endif %}
 </p>
 <table>

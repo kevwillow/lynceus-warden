@@ -1713,3 +1713,9 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
 - **GitHub settings, Kev's to change, not code:** branch protection on `main` (require PRs, status
   checks, no force-push), which also feeds Scorecard's Code-Review check. With one maintainer,
   Code-Review stays low unless PRs get a second approver.
+
+## Settings page overflows on a phone (2026-12-21)
+
+- **`/settings` is 157 px wider than a 390 px screen**, so it scrolls sideways. The Kismet
+  connection card causes it (`dd` and `code` that do not wrap). Measured the same on `main` at
+  `57d03dd`, so it predates GPS with every sighting.

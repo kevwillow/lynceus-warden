@@ -116,7 +116,7 @@ def _readme(*, now_ts, since_ts, until_ts, counts) -> bytes:
 
 Exported {_utc(now_ts)} by Lynceus Warden {__version__}.
 Window: {window}.
-Contains {counts['devices']} devices, {counts['sightings']} sightings, {counts['alerts']} alerts.
+Rows: devices {counts['devices']}, sightings {counts['sightings']}, alerts {counts['alerts']}.
 
 Files
   data/devices.csv     every device in the window: when first and last seen, vendor,

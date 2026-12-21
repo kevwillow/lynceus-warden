@@ -315,7 +315,7 @@ These are design commitments, not current limitations:
 - **Deployment that expects to be left alone.** Hardened systemd units
   (`NoNewPrivileges`, `ProtectSystem=strict`, restricted namespaces), an
   installer that fetches no code or data of its own, an opt-in weekly
-  watchlist refresh timer, and a read-only `/settings` page that tells you
+  watchlist refresh timer, and a `/settings` page that tells you
   what's actually running: capture state, Kismet and ntfy reachability, BLE
   bridge status and what it has decoded, watchlist origin and freshness.
   Secrets redacted server-side.
@@ -616,8 +616,9 @@ Config lives at XDG-aware paths: `~/.config/lynceus/lynceus.yaml` for
 tuning lives alongside it in `severity_overrides.yaml`.
 
 To inspect the running configuration without touching files, open `/settings`.
-That page really is read-only: it serves a `GET` and nothing else. To change
-something, re-run the wizard. To get back to a known state after breaking a
+It changes one thing: GPS with every sighting, which you can turn on or off and
+whose stored positions you can delete there. To change anything else, re-run the
+wizard. To get back to a known state after breaking a
 config the daemon can no longer load, run `lynceus-reset-config`, which
 previews by default and backs up rather than deletes.
 
@@ -673,7 +674,7 @@ browser auto-launch, clean Ctrl+C shutdown. Not for unattended use.
 | Command | Purpose |
 | --- | --- |
 | `lynceus` | Poller daemon. |
-| `lynceus-ui` | Read-only web UI. |
+| `lynceus-ui` | Web UI: view, triage and export. Never transmits. |
 | `lynceus-quickstart` | Foreground dev/demo launcher. |
 | `lynceus-setup` | Configuration wizard. `--web` for the browser flow. |
 | `lynceus-seed-watchlist` | Add watchlist entries from YAML. |
@@ -688,8 +689,10 @@ browser auto-launch, clean Ctrl+C shutdown. Not for unattended use.
 ## Privacy / threat model
 
 - **The UI is read-only about the *world*, not about your own decisions.** It
-  never transmits, never reconfigures capture, and never edits `rules.yaml` or
-  `lynceus.yaml`, which stay operator config on disk. It does let you act on
+  never transmits, and never edits `rules.yaml` or `lynceus.yaml`, which stay
+  operator config on disk. It changes one capture setting, GPS with every
+  sighting, so you can start and stop it from a phone. Anyone who can use the UI
+  can turn it on, so set a password before opening the UI beyond this machine. It does let you act on
   what you are shown: acknowledge, note, snooze, allowlist, watch, and add a
   MAC to the watchlist. Every one of those is a POST carrying a CSRF token
   behind a confirmation prompt, and every allowlisting is written to the audit

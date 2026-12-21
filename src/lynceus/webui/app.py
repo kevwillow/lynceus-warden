@@ -6421,8 +6421,8 @@ def create_app(
                     "version": __version__,
                     "active": "export",
                     "message": (
-                        f"That is {total} rows, more than this page builds in memory "
-                        f"({export_all.MAX_WEB_ROWS}). Pick a shorter date range, or "
+                        f"That is {total:,} rows, more than this page builds in memory "
+                        f"({export_all.MAX_WEB_ROWS:,}). Pick a shorter date range, or "
                         "export from the command line, which writes straight to disk: "
                         "lynceus-export-all --out <directory>"
                     ),

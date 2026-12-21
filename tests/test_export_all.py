@@ -87,7 +87,7 @@ def test_a_window_limits_sightings_alerts_and_devices(db):
 
 def test_readme_says_what_it_is_and_is_not(db):
     readme = export_all.build_artifacts(db, now_ts=NOW)["README.txt"].decode()
-    assert "2 devices, 3 sightings, 2 alerts" in readme
+    assert "Rows: devices 2, sightings 3, alerts 2." in readme
     assert "bystanders" in readme
     assert "scanner's position" in readme
     assert "have not changed since" in readme

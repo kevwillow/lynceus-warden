@@ -85,7 +85,8 @@
         If this stays at 0, Kismet is not reporting a GPS fix.
       {% endif %}
     </p>
-    <form method="post" action="/settings/sighting-gps">
+    <form method="post" action="/settings/sighting-gps"
+          {%- if not sighting_gps.on %} data-confirm="Record the scanner's position with every sighting? This builds a log of your own movements."{% endif %}>
       <input type="hidden" name="_csrf" value="{{ csrf_token(request) }}">
       {% if sighting_gps.on %}
         <input type="hidden" name="on" value="0">
@@ -96,7 +97,10 @@
       {% endif %}
     </form>
     {% if sighting_gps.count %}
-      <form method="post" action="/settings/sighting-gps/clear">
+      <details>
+      <summary>Delete stored positions</summary>
+      <form method="post" action="/settings/sighting-gps/clear"
+            data-confirm="Delete every stored position? This cannot be undone.">
         <input type="hidden" name="_csrf" value="{{ csrf_token(request) }}">
         <label>
           <input type="checkbox" name="confirm" value="yes" required>
@@ -104,6 +108,7 @@
         </label>
         <button type="submit">Delete stored positions</button>
       </form>
+      </details>
     {% endif %}
   </article>
 
