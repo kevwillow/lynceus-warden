@@ -25,3 +25,11 @@ def test_a_home_presence_hit_validates():
         message="m", mac="0a:00:00:00:00:01",
     )
     assert hit.rule_type == "home_presence"
+
+
+def test_the_name_home_presence_is_reserved(tmp_path):
+    p = tmp_path / "rules.yaml"
+    p.write_text("rules:\n  - name: home_presence\n    rule_type: watchlist_mac\n"
+                 "    severity: high\n    patterns: ['0a:00:00:00:00:01']\n")
+    with pytest.raises(Exception, match="reserved"):
+        load_ruleset(str(p))

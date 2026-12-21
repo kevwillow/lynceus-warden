@@ -1194,10 +1194,16 @@ def process_observation(
     )
     if shadow_hits:
         _record_shadow_hits(db, shadow_hits, now_ts)
-    # Home presence runs here, AFTER the allowlist return above, so any
-    # allowlist entry (hard or soft) silences it. Its config comes from the DB,
+    # Home presence runs here, AFTER the allowlist return above. A SOFT
+    # allowlist match that a watchlist hit overrode still reaches this line,
+    # so the match is checked again: any allowlist entry silences presence.
+    # Its config comes from the DB,
     # set on /presence, not from the ruleset.
-    presence_cooldown = _evaluate_home_presence(db, obs, now_ts, hits, clock_trusted)
+    presence_cooldown = (
+        0
+        if matched_allowlist_entry is not None
+        else _evaluate_home_presence(db, obs, now_ts, hits, clock_trusted)
+    )
     # A DB-delegating rule already knows the row it matched (hit.matched_watchlist_id).
     # Only an inline-pattern hit needs a lookup, and rule types that match no
     # watchlist row get none: re-resolving across every field of the
@@ -1280,18 +1286,6 @@ def process_observation(
                     recent["id"],
                     int(recent.get("notify_attempts") or 0) + 1,
                 )
-        if (
-            retry_alert is None
-            and hit.rule_type == "home_presence"
-            and presence_cooldown
-        ):
-            # One alert per cooldown for the whole rule, so a crowd walking past
-            # is one notification, not one per phone. Fresh alerts only: a
-            # retry of an undelivered one is never held back.
-            last = db.latest_alert_ts_for_rule(hit.rule_name)
-            if last is not None and last >= now_ts - presence_cooldown:
-                logger.debug("home presence cooldown-skip %s", hit.mac)
-                continue
         if hit.matched_watchlist_id is not None:
             hit_match_id = hit.matched_watchlist_id
         elif hit.rule_type in _RULE_TYPES_WITHOUT_A_ROW:
@@ -1304,7 +1298,28 @@ def process_observation(
             new_alert_id = int(retry_alert["id"])
         else:
             try:
-                if config.alert_dedup_window_seconds > 0:
+                if hit.rule_type == "home_presence" and presence_cooldown:
+                    # One alert per cooldown for the whole rule, so a crowd
+                    # walking past is one notification, not one per phone.
+                    # Checked INSIDE the insert: as a separate read, the poll
+                    # loop and the BLE thread could both pass it. Fresh alerts
+                    # only; the retry arm above never comes here.
+                    dedup = config.alert_dedup_window_seconds
+                    new_alert_id = db.add_alert_if_none_since(
+                        ts=now_ts,
+                        rule_name=hit.rule_name,
+                        mac=hit.mac,
+                        message=hit.message,
+                        severity=hit.severity,
+                        matched_watchlist_id=hit_match_id,
+                        rule_type=hit.rule_type,
+                        since_ts=now_ts - dedup if dedup > 0 else now_ts + 1,
+                        rule_quiet_since=now_ts - presence_cooldown,
+                    )
+                    if new_alert_id is None:
+                        logger.debug("home presence cooldown-skip %s", hit.mac)
+                        continue
+                elif config.alert_dedup_window_seconds > 0:
                     # ⛔ Finding 58. The dedup above is a READ; this is the
                     # WRITE, and the read is not true any more by the time we
                     # get here if another writer inserted in between.

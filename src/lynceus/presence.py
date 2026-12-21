@@ -87,26 +87,29 @@ def _local_minute(ts: int) -> int:
     return t.hour * 60 + t.minute
 
 
-def next_boundary_ts(windows: list[tuple[int, int]], now_ts: int) -> int | None:
-    """The next window start or end after ``now_ts``, in local time.
+#: How far ahead next_boundary_ts looks. Two days covers any daily schedule.
+_BOUNDARY_HORIZON_MINUTES = 2 * 24 * 60
 
-    Built from local wall-clock dates rather than ``now + minutes`` so a DST
-    change between now and the boundary lands on the right wall-clock time.
+
+def next_boundary_ts(windows: list[tuple[int, int]], now_ts: int) -> int | None:
+    """When the schedule's armed state next CHANGES after ``now_ts``.
+
+    Walks forward a real minute at a time and asks ``in_schedule`` at each
+    step, so the answer is by construction the moment ``is_armed`` flips:
+    overlapping or touching windows (22:00-06:00 plus 05:00-07:00 changes at
+    07:00, not 05:00) and DST jumps (a 02:30 that does not exist) come out
+    right without special cases. None when nothing changes within two days,
+    which includes having no schedule.
     """
     if not windows:
         return None
-    today = dt.datetime.fromtimestamp(now_ts).date()
-    best: int | None = None
-    for day_offset in (0, 1, 2):
-        day = today + dt.timedelta(days=day_offset)
-        for start, end in windows:
-            for minute in (start, end):
-                cand = int(
-                    dt.datetime.combine(day, dt.time(minute // 60, minute % 60)).timestamp()
-                )
-                if cand > now_ts and (best is None or cand < best):
-                    best = cand
-    return best
+    current = in_schedule(windows, _local_minute(now_ts))
+    step = now_ts - now_ts % 60 + 60
+    for _ in range(_BOUNDARY_HORIZON_MINUTES):
+        if in_schedule(windows, _local_minute(step)) != current:
+            return step
+        step += 60
+    return None
 
 
 def _valid_override(ov: object) -> dict | None:

@@ -318,7 +318,7 @@ _RULE_TYPE_SNOOZE_ALLOWED: frozenset[str] = frozenset(
 
 _PRESENCE_WALK_WINDOW_SECONDS = 120
 _PRESENCE_SUCCESS = frozenset(
-    {"saved", "armed", "disarmed", "resumed", "household", "test_reset"}
+    {"saved", "saved_resumed", "armed", "disarmed", "resumed", "household", "test_reset"}
 )
 
 
@@ -5942,9 +5942,25 @@ def create_app(
         }
         try:
             cfg = _presence_config_from_form(form)
+            floor = app.state.config.min_rssi
+            if floor is not None and cfg.min_rssi_wifi is not None and cfg.min_rssi_wifi < floor:
+                raise ValueError(
+                    f"Wi-Fi threshold: the scanner drops anything weaker than {floor} dBm "
+                    f"(min_rssi in lynceus.yaml), so {cfg.min_rssi_wifi} could never fire. "
+                    f"Use {floor} or stronger, or lower min_rssi"
+                )
         except ValueError as exc:
             return _render_presence(request, form=form, error=str(exc), http_status=400)
+        old = presence.load_config(db)
         presence.save_config(db, cfg)
+        if old is not None and old.schedule != cfg.schedule and presence.current_state(
+            db, int(time.time())
+        ).override is not None:
+            # An Arm now / Disarm now lasts until the OLD schedule's next change,
+            # which may be hours past the new one's. Hand control back to the
+            # schedule the operator just set.
+            presence.clear_override(db)
+            return RedirectResponse("/presence?success=saved_resumed", status_code=303)
         return RedirectResponse("/presence?success=saved", status_code=303)
 
     def _presence_override(request: Request, armed: bool) -> RedirectResponse:

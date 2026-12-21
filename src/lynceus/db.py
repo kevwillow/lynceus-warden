@@ -1671,6 +1671,7 @@ class Database:
         matched_watchlist_id: int | None,
         rule_type: str | None,
         since_ts: int,
+        rule_quiet_since: int | None = None,
     ) -> int | None:
         """Write the alert ONLY if no alert for this rule+mac exists since
         ``since_ts``. Returns the new id, or ``None`` when another writer got
@@ -1700,6 +1701,10 @@ class Database:
         reinstate Wave 5 Finding 12, where one failed send swallowed the alert
         for the whole window.
 
+        ``rule_quiet_since`` additionally refuses the write when ANY alert for
+        this rule, whatever its MAC, exists since then. Home presence uses it
+        for its cooldown: as a separate read it raced the same two writers.
+
         ⚠️ The NULL-mac predicate is duplicated from
         ``get_recent_alert_for_rule_and_mac`` rather than shared, because the
         two must agree exactly: a mismatch would make this method's idea of
@@ -1722,11 +1727,15 @@ class Database:
                       AND ts >= ?
                       AND ((? IS NOT NULL AND mac = ?) OR (? IS NULL AND mac IS NULL))
                 )
+                AND NOT (? IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM alerts WHERE rule_name = ? AND ts >= ?
+                ))
                 """,
                 (
                     ts, rule_name, mac, message, severity,
                     matched_watchlist_id, rule_type,
                     rule_name, since_ts, mac, mac, mac,
+                    rule_quiet_since, rule_name, rule_quiet_since,
                 ),
             )
             if cur.rowcount == 0:
@@ -2817,12 +2826,6 @@ class Database:
     def delete_state(self, key: str) -> None:
         with self._lock, self._conn:
             self._conn.execute("DELETE FROM poller_state WHERE key = ?", (key,))
-
-    def latest_alert_ts_for_rule(self, rule_name: str) -> int | None:
-        row = self._conn.execute(
-            "SELECT MAX(ts) FROM alerts WHERE rule_name = ?", (rule_name,)
-        ).fetchone()
-        return int(row[0]) if row and row[0] is not None else None
 
     def strongest_recent_sightings(self, since_ts: int, limit: int = 50) -> list[dict]:
         """One row per device heard since ``since_ts``: its strongest real RSSI.

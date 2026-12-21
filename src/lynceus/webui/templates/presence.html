@@ -5,6 +5,7 @@
   <h2>home presence</h2>
 
   {% if success == "saved" %}<article role="status"><p>Settings saved. They apply to the next device the scanner hears.</p></article>
+  {% elif success == "saved_resumed" %}<article role="status"><p>Settings saved. The schedule changed, so the manual arm or disarm was cancelled and the new schedule is in charge.</p></article>
   {% elif success == "armed" %}<article role="status"><p>Armed.</p></article>
   {% elif success == "disarmed" %}<article role="status"><p>Disarmed.</p></article>
   {% elif success == "resumed" %}<article role="status"><p>Back on the schedule.</p></article>

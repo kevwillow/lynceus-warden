@@ -225,3 +225,60 @@ def test_startup_warns_loudly_when_live(env, caplog):
         _log_home_presence_at_startup(db)
     assert "alerting on ANY unknown device at or above Wi-Fi -60 / BLE off dBm" in caplog.text
     assert any(r.levelname == "WARNING" for r in caplog.records)
+
+
+def test_cooldown_is_enforced_inside_the_insert_across_connections(tmp_path):
+    """The poll loop and the BLE thread write on separate connections; the
+    cooldown must hold even when neither has seen the other's row before writing."""
+    path = str(tmp_path / "race.db")
+    a, b = Database(path), Database(path)
+    try:
+        for m in (MAC_A, MAC_B):
+            a.upsert_device(mac=m, device_type="wifi", oui_vendor=None, is_randomized=1,
+                            now_ts=T0)
+        kw = dict(message="m", severity="high", matched_watchlist_id=None,
+                  rule_type="home_presence", rule_name="home_presence")
+        first = a.add_alert_if_none_since(ts=T0, mac=MAC_A, since_ts=T0 - 3600,
+                                          rule_quiet_since=T0 - 300, **kw)
+        second = b.add_alert_if_none_since(ts=T0, mac=MAC_B, since_ts=T0 - 3600,
+                                           rule_quiet_since=T0 - 300, **kw)
+        later = b.add_alert_if_none_since(ts=T0 + 301, mac=MAC_B, since_ts=T0 + 301 - 3600,
+                                          rule_quiet_since=T0 + 1, **kw)
+        assert first is not None
+        assert second is None
+        assert later is not None
+    finally:
+        a.close()
+        b.close()
+
+
+def test_rule_quiet_since_none_changes_nothing_for_other_rules(tmp_path):
+    db = Database(str(tmp_path / "x.db"))
+    try:
+        for m in (MAC_A, MAC_B):
+            db.upsert_device(mac=m, device_type="wifi", oui_vendor=None, is_randomized=1,
+                             now_ts=T0)
+        kw = dict(message="m", severity="high", matched_watchlist_id=None, rule_type=None,
+                  rule_name="r", since_ts=T0 - 3600)
+        assert db.add_alert_if_none_since(ts=T0, mac=MAC_A, **kw) is not None
+        assert db.add_alert_if_none_since(ts=T0, mac=MAC_B, **kw) is not None
+    finally:
+        db.close()
+
+
+def test_soft_allowlist_silences_presence_even_when_a_watchlist_hit_overrides_it(env):
+    """A soft (spoofable) allowlist entry cannot silence a watchlist hit, so the
+    pipeline continues; presence must still treat the device as allowlisted."""
+    cfg, db, _ = env
+    _arm(db, min_rssi_ble=-65)
+    db.add_watchlist(pattern=MAC_A, pattern_type="mac", severity="high")
+    open(cfg.rules_path, "w").write(
+        "rules:\n  - name: wl\n    rule_type: watchlist_mac\n    severity: high\n"
+    )
+    _run(env, _obs(device_type="ble", name="AcmeBuds"), T0, allow_body="""
+        entries:
+          - pattern: "AcmeBuds"
+            pattern_type: ble_local_name
+            note: my headphones
+        """)
+    assert [a["rule_name"] for a in _alerts(db)] == ["wl"]

@@ -266,6 +266,12 @@ class Ruleset(BaseModel):
     def _check_unique_names(self) -> Ruleset:
         seen: set[str] = set()
         for rule in self.rules:
+            if rule.name == "home_presence":
+                # Home presence writes its alerts under this name and its
+                # cooldown counts every alert carrying it.
+                raise ValueError(
+                    "rule name 'home_presence' is reserved for the web UI's home presence"
+                )
             if rule.name in seen:
                 raise ValueError(f"duplicate rule name: {rule.name!r}")
             seen.add(rule.name)

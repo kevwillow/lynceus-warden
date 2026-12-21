@@ -303,3 +303,46 @@ def test_corrupt_stored_config_still_renders(env):
     r = client.get("/presence")
     assert r.status_code == 200
     assert "could not be read" in r.text
+
+
+def test_changing_the_schedule_cancels_a_manual_override(env):
+    client, db, _ = env
+    _post(client, "/presence/config", FULL_FORM)
+    _post(client, "/presence/arm")
+    assert presence.current_state(db, int(time.time())).override is not None
+    r = _post(client, "/presence/config", dict(FULL_FORM, window_start_0="12:05",
+                                                window_end_0="12:10"))
+    assert r.headers["location"] == "/presence?success=saved_resumed"
+    assert presence.current_state(db, int(time.time())).override is None
+
+
+def test_saving_without_a_schedule_change_keeps_the_override(env):
+    client, db, _ = env
+    _post(client, "/presence/config", FULL_FORM)
+    _post(client, "/presence/arm")
+    r = _post(client, "/presence/config", dict(FULL_FORM, min_rssi_wifi="-58"))
+    assert r.headers["location"] == "/presence?success=saved"
+    assert presence.current_state(db, int(time.time())).override is not None
+
+
+def test_a_wifi_threshold_below_the_global_floor_is_refused(tmp_path):
+    al = tmp_path / "allow.yaml"
+    al.write_text("entries: []\n")
+    cfg = Config(
+        db_path=str(tmp_path / "s.db"),
+        rules_path=str(REPO_ROOT / "config" / "rules.yaml"),
+        allowlist_path=str(al),
+        min_rssi=-50,
+    )
+    db = Database(cfg.db_path)
+    try:
+        client = TestClient(create_app(cfg, db), follow_redirects=False)
+        client.get("/presence")
+        r = _post(client, "/presence/config", dict(FULL_FORM, min_rssi_wifi="-60"))
+        assert r.status_code == 400
+        assert "could never fire" in r.text
+        assert presence.load_config(db) is None
+        assert _post(client, "/presence/config",
+                     dict(FULL_FORM, min_rssi_wifi="-50")).status_code == 303
+    finally:
+        db.close()

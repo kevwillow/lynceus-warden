@@ -185,7 +185,7 @@ restart.
 | Wi-Fi threshold | alert at this dBm or stronger (default -60); empty = Wi-Fi not watched |
 | BLE threshold | the same for BLE (default empty = not watched). BLE and Wi-Fi dBm at one distance differ, so each has its own |
 | armed schedule | up to 4 daily windows in the scanner's local time; a window may cross midnight (22:00 to 06:00). None = arm by hand only |
-| quiet time after an alert | one alert per this many minutes for the whole rule (default 5), so a group walking past is one notification. A retry of an undelivered alert is never held back |
+| quiet time after an alert | one alert per this many minutes for the whole rule (default 5), so a group walking past is one notification. A retry of an undelivered alert is never held back. One device alerts at most once per `alert_dedup_window_seconds` (default an hour), like every rule |
 | severity | low, med or high (default high) |
 | home networks | BSSIDs of your own access points; a Wi-Fi client connected to one does not alert |
 
@@ -203,7 +203,7 @@ expire.
    weaker (further from 0) than the weakest door reading.
 3. Press "This is ours" on each household device the list shows. That writes a
    permanent MAC allowlist entry. Any allowlist entry, hard or soft, silences
-   this rule.
+   this rule, and so does a snooze on a device you are watching (`/watchful`).
 4. Leave it in test mode for a few days. The counts table shows what would have
    alerted per 5 dBm band; if the weaker bands are busy, raise the threshold.
 5. Switch to live.
@@ -221,6 +221,10 @@ expire.
 - BLE: the house's own BLE gear changes address often, so the allowlist cannot
   hold it, and it is often closer than the door. Whether door distance separates
   from it has not been measured. That is why BLE is off by default.
+- The global `min_rssi` in `lynceus.yaml` drops weaker Kismet observations
+  before any rule sees them, so the page refuses a Wi-Fi threshold weaker than
+  it.
+- Changing the schedule cancels an Arm now or Disarm now.
 - Passive scanning for BLE needs `bluetoothd --experimental` (BlueZ 5.56 or
   later).
 

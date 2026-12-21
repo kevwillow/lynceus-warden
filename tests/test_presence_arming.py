@@ -222,3 +222,41 @@ def test_current_state_reads_config_and_override(db):
     assert st.config == cfg
     assert (st.armed, st.source) == (True, "schedule")
     assert _minute(_local_ts(23, 0)) == 23 * 60
+
+
+def test_next_boundary_skips_a_handover_between_overlapping_windows():
+    w = [presence.parse_window("22:00-06:00"), presence.parse_window("05:00-07:00")]
+    assert presence.next_boundary_ts(w, _local_ts(23, 0)) == _local_ts(7, 0, day=16)
+
+
+def test_next_boundary_skips_touching_windows():
+    w = [presence.parse_window("22:00-02:00"), presence.parse_window("02:00-06:00")]
+    assert presence.next_boundary_ts(w, _local_ts(23, 0)) == _local_ts(6, 0, day=16)
+
+
+def test_next_boundary_none_when_the_schedule_never_changes():
+    w = [presence.parse_window("00:00-12:00"), presence.parse_window("12:00-00:00")]
+    assert presence.next_boundary_ts(w, _local_ts(9, 0)) is None
+
+
+def test_next_boundary_is_where_the_armed_state_really_flips_across_dst():
+    """2026-03-08 in New York: 02:00 jumps to 03:00, so 02:30 never happens."""
+    import os
+
+    orig = os.environ.get("TZ")
+    os.environ["TZ"] = "America/New_York"
+    time.tzset()
+    try:
+        w = [presence.parse_window("00:00-02:30")]
+        now = int(dt.datetime(2026, 3, 8, 1, 0).timestamp())
+        nb = presence.next_boundary_ts(w, now)
+        assert nb is not None
+        assert presence.is_armed(w, None, nb - 60) == (True, "schedule")
+        assert presence.is_armed(w, None, nb) == (False, "schedule")
+        assert nb - now == 3600  # 03:00 EDT, one real hour after 01:00 EST
+    finally:
+        if orig is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = orig
+        time.tzset()
