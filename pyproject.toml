@@ -65,7 +65,15 @@ dependencies = [
 ble = [
     "bleak>=3.1.0,<4.0",
 ]
+# Pinned to one major: the canonical CBOR bytes are the signed bytes, so a
+# cbor2 change could break outpost/collector interop (golden-vector tests).
+mesh = [
+    "cbor2>=6.3,<7",
+]
 dev = [
+    # The mesh payload tests need cbor2; in `dev` so every `.[dev]` install
+    # (CI, weekly, Makefile) runs them instead of skipping them.
+    "cbor2>=6.3,<7",
     "pytest>=9.2.0",
     "pytest-mock>=3.17.0",
     # Coverage is measurement, not a gate on quality -- see the note on
@@ -94,6 +102,7 @@ lynceus-export-config = "lynceus.cli.export_config:main"
 lynceus-export-case = "lynceus.cli.export_case:main"
 lynceus-export-all = "lynceus.cli.export_all:main"
 lynceus-reset-config = "lynceus.cli.reset_config:main"
+lynceus-mesh-keygen = "lynceus.cli.mesh_keygen:main"
 
 [project.urls]
 Homepage = "https://gurutechnology.services/projects/lynceus"
