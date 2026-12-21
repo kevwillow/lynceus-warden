@@ -10,6 +10,8 @@ remember, and the failure is silent in exactly the place nobody looks.
 
 from __future__ import annotations
 
+import math
+
 #: The four characters that flag a CSV cell as a formula to Excel, Google
 #: Sheets, and LibreOffice Calc when the CSV is opened. The CSV standard does
 #: not require these to be quoted, so ``csv.QUOTE_MINIMAL`` emits them verbatim
@@ -46,6 +48,16 @@ def csv_safe_cell(value) -> str:
     """
     if value is None:
         return ""
+    # A real number cannot carry a formula, so it is written as itself. Quoting
+    # it made every negative signal strength and longitude a text cell ('-50)
+    # for any reader that is not a spreadsheet. bool is an int subclass and
+    # inf/nan are not numbers a reader expects, so both take the string path.
+    if (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    ):
+        return str(value)
     text = value if isinstance(value, str) else str(value)
     # Tab and CR are triggers too (OWASP), and some spreadsheets trim leading
     # spaces before deciding a cell is a formula, so look past them.
