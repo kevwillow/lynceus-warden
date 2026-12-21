@@ -1606,13 +1606,25 @@ class Database:
         rssi: int | None,
         ssid: str | None,
         location_id: str,
+        gps: tuple[float | None, float | None, float | None] = (None, None, None),
     ) -> int:
+        """``gps`` is the receiver's (lat, lon, alt) fix, or Nones without one."""
         with self._lock, self._conn:
             cur = self._conn.execute(
-                "INSERT INTO sightings(mac, ts, rssi, ssid, location_id) VALUES (?, ?, ?, ?, ?)",
-                (mac, ts, rssi, ssid, location_id),
+                "INSERT INTO sightings(mac, ts, rssi, ssid, location_id, gps_lat, gps_lon, gps_alt)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (mac, ts, rssi, ssid, location_id, *gps),
             )
             return cur.lastrowid
+
+    def clear_sighting_gps(self) -> int:
+        """Set every sighting's GPS columns to NULL; return rows that had a fix."""
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "UPDATE sightings SET gps_lat = NULL, gps_lon = NULL, gps_alt = NULL"
+                " WHERE gps_lat IS NOT NULL OR gps_lon IS NOT NULL OR gps_alt IS NOT NULL"
+            )
+            return cur.rowcount
 
     def ensure_location(self, location_id: str, label: str) -> None:
         with self._lock, self._conn:

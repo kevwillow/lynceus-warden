@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import time
 from typing import Any, Literal
@@ -137,6 +138,12 @@ class DeviceObservation(BaseModel):
     # the Kismet record — see _extract_drone_id_prefix for the
     # field-path uncertainty caveat.
     drone_id_prefix: str | None = None
+    # Where the RECEIVER was when it heard this device (not the device's own
+    # position). Only read while "Record GPS with every sighting" is on; see
+    # _extract_receiver_gps for what counts as a usable fix.
+    gps_lat: float | None = None
+    gps_lon: float | None = None
+    gps_alt: float | None = None
     # Carries the original Kismet device record so the alert path can hand
     # it to evidence capture without a second REST call. Only populated by
     # parse_kismet_device — test stubs that build observations directly
@@ -523,12 +530,64 @@ def _extract_drone_id_prefix(raw: dict) -> str | None:
     return None
 
 
+_LOCATION_FIELD = "kismet.device.base.location"
+_LOCATION_LAST_FIELD = "kismet.common.location.last"
+_LOCATION_GEOPOINT_FIELD = "kismet.common.location.geopoint"
+_LOCATION_ALT_FIELD = "kismet.common.location.alt"
+_LOCATION_TIME_FIELD = "kismet.common.location.time_sec"
+# A fix further than this from the sighting is from before the GPS lost lock
+# (or after it regained it), so it says where the scanner was at some other time.
+GPS_FIX_MAX_AGE_SECONDS = 120
+
+
+def _finite(v: object) -> float | None:
+    if isinstance(v, bool) or not isinstance(v, int | float):
+        return None
+    f = float(v)
+    return f if math.isfinite(f) else None
+
+
+def _extract_receiver_gps(
+    raw: dict, seen_at: int
+) -> tuple[float | None, float | None, float | None]:
+    """The scanner's GPS fix when it heard this device, or three Nones.
+
+    Kismet's geopoint is [lon, lat]. It reports [0, 0] when it has no fix,
+    and the fix it keeps can be stale, so a position is kept only when it is
+    in range, not 0,0, and timed within GPS_FIX_MAX_AGE_SECONDS of the
+    sighting. A record without a fix time is not trusted: a court-style
+    record should show no position rather than a wrong one.
+    """
+    none = (None, None, None)
+    loc = raw.get(_LOCATION_FIELD)
+    if not isinstance(loc, dict):
+        return none
+    last = loc.get(_LOCATION_LAST_FIELD)
+    if not isinstance(last, dict):
+        return none
+    point = last.get(_LOCATION_GEOPOINT_FIELD)
+    if not isinstance(point, list) or len(point) < 2:
+        return none
+    lon, lat = _finite(point[0]), _finite(point[1])
+    if lat is None or lon is None or not (-90 <= lat <= 90) or not (-180 <= lon <= 180):
+        return none
+    if lat == 0 and lon == 0:
+        return none
+    fix_ts = last.get(_LOCATION_TIME_FIELD)
+    if isinstance(fix_ts, bool) or not isinstance(fix_ts, int):
+        return none
+    if abs(fix_ts - seen_at) > GPS_FIX_MAX_AGE_SECONDS:
+        return none
+    return (lat, lon, _finite(last.get(_LOCATION_ALT_FIELD)))
+
+
 def parse_kismet_device(
     raw: dict,
     *,
     capture_probe_ssids: bool = False,
     capture_ble_name: bool = False,
     evidence_capture_enabled: bool = False,
+    capture_gps: bool = False,
 ) -> DeviceObservation | None:
     """Parse one Kismet device record, or None if it cannot be understood.
 
@@ -560,6 +619,7 @@ def parse_kismet_device(
             capture_probe_ssids=capture_probe_ssids,
             capture_ble_name=capture_ble_name,
             evidence_capture_enabled=evidence_capture_enabled,
+            capture_gps=capture_gps,
         )
     except Exception:
         # ⚠️ The record's SHAPE, not any value out of it.
@@ -593,6 +653,7 @@ def _parse_kismet_device(
     capture_probe_ssids: bool = False,
     capture_ble_name: bool = False,
     evidence_capture_enabled: bool = False,
+    capture_gps: bool = False,
 ) -> DeviceObservation | None:
     raw_mac = raw.get("kismet.device.base.macaddr")
     kismet_type = raw.get("kismet.device.base.type")
@@ -773,6 +834,11 @@ def _parse_kismet_device(
     # get_devices_since fetch and aborting the whole poll tick, which froze
     # last_poll and livelocked the daemon. The caller counts the None in
     # unparseable_counter exactly like the missing-field/bad-mac drops.
+    gps = (
+        _extract_receiver_gps(raw, last_time)
+        if capture_gps and isinstance(last_time, int)
+        else (None, None, None)
+    )
     try:
         return DeviceObservation(
             mac=mac,
@@ -789,6 +855,9 @@ def _parse_kismet_device(
             ble_local_name=ble_name,
             ble_manufacturer_id=ble_manufacturer_id,
             drone_id_prefix=drone_id_prefix,
+            gps_lat=gps[0],
+            gps_lon=gps[1],
+            gps_alt=gps[2],
             # Only carry the full Kismet record forward when evidence
             # capture is enabled. Each record is tens of KB; for a poll
             # batch of hundreds of devices, holding all of them in memory
@@ -837,6 +906,7 @@ class KismetClient:
         capture_probe_ssids: bool = False,
         capture_ble_name: bool = False,
         evidence_capture_enabled: bool = False,
+        capture_gps: bool = False,
         unparseable_counter: list[int] | None = None,
     ) -> list[DeviceObservation]:
         url = f"{self.base_url}/devices/last-time/{since_ts}/devices.json"
@@ -855,6 +925,7 @@ class KismetClient:
                 capture_probe_ssids=capture_probe_ssids,
                 capture_ble_name=capture_ble_name,
                 evidence_capture_enabled=evidence_capture_enabled,
+                capture_gps=capture_gps,
             )
             if obs is None:
                 if unparseable_counter is not None:
@@ -1027,6 +1098,7 @@ class FakeKismetClient(KismetClient):
         capture_probe_ssids: bool = False,
         capture_ble_name: bool = False,
         evidence_capture_enabled: bool = False,
+        capture_gps: bool = False,
         unparseable_counter: list[int] | None = None,
     ) -> list[DeviceObservation]:
         results: list[DeviceObservation] = []
@@ -1037,6 +1109,7 @@ class FakeKismetClient(KismetClient):
                     capture_probe_ssids=capture_probe_ssids,
                     capture_ble_name=capture_ble_name,
                     evidence_capture_enabled=evidence_capture_enabled,
+                    capture_gps=capture_gps,
                 )
                 if obs is None:
                     if unparseable_counter is not None:
