@@ -29,14 +29,14 @@
         {% if not cfg %}Fill in the setup form below to turn it on.{% endif %}</p>
     {% else %}
       <p class="presence-state">
-        {% if state.armed %}<span class="badge-high">armed</span> Armed
-        {% else %}<span class="badge-low">disarmed</span> Disarmed{% endif %}
+        {% if state.armed %}<span class="badge-high">Armed</span>
+        {% else %}<span class="badge-low">Disarmed</span>{% endif %}
         {% if state.source == "override" %}
-          by hand{% if until_text %} until {{ until_text }}{% else %} until you change it{% endif %}.
+          Set by hand{% if until_text %} until {{ until_text }}, then the schedule takes over{% else %} until you change it{% endif %}.
         {% elif state.source == "schedule" %}
-          by the schedule{% if next_change_text %}; it next changes {{ next_change_text }}{% endif %}.
+          Set by the schedule{% if next_change_text %}; it next changes {{ next_change_text }}{% endif %}.
         {% else %}
-          (no schedule set; arm it by hand).
+          No schedule is set, so it is armed only by hand.
         {% endif %}
       </p>
       {% if cfg.mode == "test" %}
@@ -49,12 +49,12 @@
         </form>
         <form method="post" action="/presence/disarm">
           <input type="hidden" name="_csrf" value="{{ csrf_token(request) }}">
-          <button type="submit" class="secondary">Disarm now</button>
+          <button type="submit" class="presence-secondary">Disarm now</button>
         </form>
         {% if state.source == "override" and cfg.schedule %}
           <form method="post" action="/presence/resume">
             <input type="hidden" name="_csrf" value="{{ csrf_token(request) }}">
-            <button type="submit" class="secondary outline">Follow the schedule</button>
+            <button type="submit" class="presence-secondary">Follow the schedule</button>
           </form>
         {% endif %}
       </div>
@@ -83,7 +83,7 @@
           Live: alert</label>
       </fieldset>
 
-      <div class="grid">
+      <div class="presence-cols">
         <label>Wi-Fi threshold (dBm)
           <input type="text" inputmode="numeric" name="min_rssi_wifi" value="{{ form.min_rssi_wifi }}"
                  placeholder="-60" autocomplete="off" spellcheck="false">
@@ -100,7 +100,7 @@
         <legend>Armed schedule</legend>
         <small>Armed between these times every day. A window may run past midnight, like 22:00 to 06:00. Leave all empty to arm only by hand.</small>
         {% for start, end in form.windows %}
-          <div class="grid presence-window">
+          <div class="presence-window">
             <label>From <input type="time" name="window_start_{{ loop.index0 }}" value="{{ start }}"></label>
             <label>To <input type="time" name="window_end_{{ loop.index0 }}" value="{{ end }}"></label>
           </div>
@@ -109,7 +109,7 @@
 
       <details>
         <summary>More settings</summary>
-        <div class="grid">
+        <div class="presence-cols">
           <label>Quiet time after an alert (minutes)
             <input type="number" name="cooldown_minutes" min="0" max="1440" value="{{ form.cooldown_minutes }}">
             <small>One alert per quiet time, so a group walking past is one notification.</small>
@@ -143,7 +143,7 @@
     <header><strong>walk test</strong></header>
     <p>Devices heard in the last {{ walk_window_minutes }} minutes, strongest first. Walk to a door with your phone and watch its number: set the threshold a little weaker than what you see there.</p>
     {% include "_presence_nearby.html" %}
-    <p><a href="/presence/walk" role="button" class="secondary">Start live walk test</a></p>
+    <p><a href="/presence/walk" role="button" class="presence-secondary">Start live walk test</a></p>
   </article>
 
   <article id="test-counts">
@@ -162,7 +162,7 @@
       {% endfor %}
       <form method="post" action="/presence/test-reset">
         <input type="hidden" name="_csrf" value="{{ csrf_token(request) }}">
-        <button type="submit" class="secondary outline">Clear test counts</button>
+        <button type="submit" class="presence-secondary">Clear test counts</button>
       </form>
     {% else %}
       <p>No counts yet. In test mode, every device that would have alerted is counted here.</p>

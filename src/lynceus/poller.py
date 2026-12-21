@@ -2106,6 +2106,25 @@ def _record_shadow_field_presence(db, obs, now_ts: int) -> None:
         logger.warning("shadow field-presence accounting failed: %s", exc)
 
 
+def _log_home_presence_at_startup(db) -> None:
+    """Say loudly at boot when home presence will alert on strangers' devices."""
+    try:
+        cfg = presence.load_config(db)
+    except Exception:  # noqa: BLE001
+        return
+    if cfg is None or not cfg.enabled:
+        logger.info("home presence is off (set it up on the web UI's presence page)")
+    elif cfg.mode == "test":
+        logger.info("home presence is in test mode: counting matches, sending no alerts")
+    else:
+        logger.warning(
+            "home presence is enabled: alerting on ANY unknown device at or above "
+            "Wi-Fi %s / BLE %s dBm while armed",
+            cfg.min_rssi_wifi if cfg.min_rssi_wifi is not None else "off",
+            cfg.min_rssi_ble if cfg.min_rssi_ble is not None else "off",
+        )
+
+
 def _evaluate_home_presence(db, obs, now_ts: int, hits: list, clock_trusted: bool) -> int:
     """Append a live home presence hit to ``hits``, or count it in test mode.
 
@@ -3058,6 +3077,7 @@ class Poller:
             logger.info(
                 "no rules_path configured; ruleset is empty — no alerts will fire"
             )
+        _log_home_presence_at_startup(self.db)
         # Allowlist load + mtime cache for the per-tick reload watch.
         # Both files (operator-curated primary + daemon-managed UI sibling)
         # are stat()ed at every poll and reloaded when either has moved;

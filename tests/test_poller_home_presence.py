@@ -214,3 +214,14 @@ def test_a_presence_failure_does_not_stop_watchlist_alerts(env, monkeypatch):
     monkeypatch.setattr(presence, "current_state", boom)
     _run(env, _obs(), T0)
     assert [a["rule_name"] for a in _alerts(db)] == ["wl"]
+
+
+def test_startup_warns_loudly_when_live(env, caplog):
+    from lynceus.poller import _log_home_presence_at_startup
+
+    _, db, _ = env
+    _arm(db)
+    with caplog.at_level("INFO"):
+        _log_home_presence_at_startup(db)
+    assert "alerting on ANY unknown device at or above Wi-Fi -60 / BLE off dBm" in caplog.text
+    assert any(r.levelname == "WARNING" for r in caplog.records)

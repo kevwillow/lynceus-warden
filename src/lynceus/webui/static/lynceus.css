@@ -1558,4 +1558,26 @@ form button[type="submit"] {
 .presence-actions form, .presence-inline { margin: 0; }
 .presence-actions button, .presence-inline button { width: auto; margin: 0; }
 .presence-nearby .num, .presence-counts td { font-variant-numeric: tabular-nums; }
-.presence-nearby code { overflow-wrap: anywhere; }
+.presence-nearby code { white-space: nowrap; font-size: 0.85em; }
+.presence-inline { margin-top: 0.4rem; }
+.presence-rssi { font-size: 1.25em; font-weight: 600; }
+.presence-nearby .badge-high, .presence-nearby .badge-privacy-on { white-space: nowrap; }
+/* The vendored Pico is classless: no .grid, no .secondary. Our own versions. */
+.presence-cols { display: grid; gap: 0 1rem; }
+@media (min-width: 768px) { .presence-cols { grid-template-columns: 1fr 1fr; } }
+.presence-window { display: flex; flex-wrap: wrap; gap: 0 1rem; }
+.presence-window label { flex: 0 1 12rem; }
+button.presence-secondary, a.presence-secondary {
+  background: transparent;
+  /* Not --pico-color: Pico redefines that to the inverse colour on <button>,
+     which made this label white on white. */
+  color: var(--pico-muted-color);
+  border: var(--pico-border-width, 1px) solid var(--lyn-topnav-border);
+  min-height: 44px;
+  width: auto;
+}
+button.presence-secondary:hover, button.presence-secondary:focus-visible,
+a.presence-secondary:hover, a.presence-secondary:focus-visible {
+  color: var(--pico-primary);
+  border-color: currentColor;
+}
