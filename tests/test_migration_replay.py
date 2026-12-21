@@ -131,6 +131,7 @@ REPLAY_RAISES_OPERATIONAL = {
     26: "table watchful_escalations already exists",
     27: "duplicate column name: notify_abandoned_at",
     29: "duplicate column name: gps_lat",
+    30: "table mesh_settings already exists",
 }
 
 # watchlist table-rebuild migrations. Replay is silent on an empty watchlist and
