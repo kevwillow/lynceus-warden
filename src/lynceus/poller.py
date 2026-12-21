@@ -2283,6 +2283,7 @@ def poll_once(
         capture_probe_ssids=config.capture.probe_ssids,
         capture_ble_name=config.capture.ble_friendly_names,
         evidence_capture_enabled=config.evidence_capture_enabled,
+        capture_associated_bssid=presence.wants_associated_bssid(db),
         unparseable_counter=unparseable_counter,
     )
     processed = [0]

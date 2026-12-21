@@ -27,10 +27,10 @@
   <article id="status">
     <header><strong>status</strong></header>
     {% if not cfg or not cfg.enabled %}
-      <p class="presence-state"><span class="badge-snoozed">Off</span> Home presence is off.
+      <p><span class="badge-snoozed">Off</span> Home presence is off.
         {% if not cfg %}Fill in the setup form below to turn it on.{% endif %}</p>
     {% else %}
-      <p class="presence-state">
+      <p>
         {% if state.armed and cfg.mode == "test" %}<span class="badge-med">Armed, test only</span>
         {% elif state.armed %}<span class="badge-high">Armed</span>
         {% else %}<span class="badge-low">Disarmed</span>{% endif %}

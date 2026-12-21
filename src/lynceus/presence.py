@@ -279,6 +279,18 @@ class PresenceState:
     override: dict | None
 
 
+def wants_associated_bssid(db: Database) -> bool:
+    """True when the parser should read each Wi-Fi client's joined AP.
+
+    The AP a phone joined hints at where its owner lives or works, so the
+    parser only looks when home presence is on and has home networks to
+    skip. Otherwise nothing under dot11.device is read unless probe SSID
+    capture is on.
+    """
+    cfg = load_config(db)
+    return cfg is not None and cfg.enabled and bool(cfg.home_bssids)
+
+
 def current_state(db: Database, now_ts: int, *, clock_trusted: bool = True) -> PresenceState:
     cfg = load_config(db)
     raw_ov = load_override(db)

@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from lynceus.kismet import parse_kismet_device
+from lynceus.kismet import parse_kismet_device as _parse_kismet_device
+
+
+def parse_kismet_device(raw):
+    return _parse_kismet_device(raw, capture_associated_bssid=True)
 
 BASE = {
     "kismet.device.base.macaddr": "0a:00:00:00:00:01",
@@ -43,3 +47,27 @@ def test_ble_record_is_none():
     assert obs is not None
     assert obs.device_type == "ble"
     assert obs.associated_bssid is None
+
+
+class _TrackingDict(dict):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.accessed: list[str] = []
+
+    def get(self, key, default=None):
+        self.accessed.append(key)
+        return super().get(key, default)
+
+    def __getitem__(self, key):
+        self.accessed.append(key)
+        return super().__getitem__(key)
+
+
+def test_flag_off_never_reads_the_dot11_subtree():
+    """Privacy: the AP a phone joined says where its owner lives or works.
+    Unless home presence asked for it, the parser must not look."""
+    raw = _TrackingDict(_rec("0a:00:00:00:00:aa"))
+    obs = _parse_kismet_device(raw)
+    assert obs is not None
+    assert obs.associated_bssid is None
+    assert "dot11.device" not in raw.accessed

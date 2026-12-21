@@ -222,7 +222,9 @@ expire.
   to rotate it; those need marking again.
 - **Home networks depend on a Kismet field (`dot11.device.last_bssid`) not yet
   confirmed against a live capture.** The presence page says whether Kismet has
-  ever reported it; until it has, the list does nothing.
+  ever reported it; until it has, the list does nothing. The field is read only
+  while home presence is on with at least one home network listed: the network a
+  phone joined hints at where its owner lives or works, so it is not read otherwise.
 - BLE: the house's own BLE gear changes address often, so the allowlist cannot
   hold it, and it is often closer than the door. Whether door distance separates
   from it has not been measured. That is why BLE is off by default.

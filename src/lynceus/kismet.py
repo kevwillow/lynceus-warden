@@ -336,6 +336,10 @@ _LAST_BSSID_FIELD = "dot11.device.last_bssid"
 def _extract_associated_bssid(raw: dict) -> str | None:
     """The AP a Wi-Fi client last associated with, or None.
 
+    Only called when ``capture_associated_bssid`` is True, which the poller
+    sets only while home presence has home networks listed: the AP a phone
+    joined is location data, so it is not read otherwise.
+
     ⚠️ Field path taken from Kismet's dot11 device record; not yet confirmed
     against a live capture from this project's rigs. /presence reports whether
     any observation has carried it, so an empty field is visible, not silent.
@@ -557,6 +561,7 @@ def parse_kismet_device(
     capture_probe_ssids: bool = False,
     capture_ble_name: bool = False,
     evidence_capture_enabled: bool = False,
+    capture_associated_bssid: bool = False,
 ) -> DeviceObservation | None:
     """Parse one Kismet device record, or None if it cannot be understood.
 
@@ -588,6 +593,7 @@ def parse_kismet_device(
             capture_probe_ssids=capture_probe_ssids,
             capture_ble_name=capture_ble_name,
             evidence_capture_enabled=evidence_capture_enabled,
+            capture_associated_bssid=capture_associated_bssid,
         )
     except Exception:
         # ⚠️ The record's SHAPE, not any value out of it.
@@ -621,6 +627,7 @@ def _parse_kismet_device(
     capture_probe_ssids: bool = False,
     capture_ble_name: bool = False,
     evidence_capture_enabled: bool = False,
+    capture_associated_bssid: bool = False,
 ) -> DeviceObservation | None:
     raw_mac = raw.get("kismet.device.base.macaddr")
     kismet_type = raw.get("kismet.device.base.type")
@@ -818,7 +825,9 @@ def _parse_kismet_device(
             ble_manufacturer_id=ble_manufacturer_id,
             drone_id_prefix=drone_id_prefix,
             associated_bssid=(
-                _extract_associated_bssid(raw) if radio_family == "wifi" else None
+                _extract_associated_bssid(raw)
+                if capture_associated_bssid and radio_family == "wifi"
+                else None
             ),
             # Only carry the full Kismet record forward when evidence
             # capture is enabled. Each record is tens of KB; for a poll
@@ -868,6 +877,7 @@ class KismetClient:
         capture_probe_ssids: bool = False,
         capture_ble_name: bool = False,
         evidence_capture_enabled: bool = False,
+        capture_associated_bssid: bool = False,
         unparseable_counter: list[int] | None = None,
     ) -> list[DeviceObservation]:
         url = f"{self.base_url}/devices/last-time/{since_ts}/devices.json"
@@ -886,6 +896,7 @@ class KismetClient:
                 capture_probe_ssids=capture_probe_ssids,
                 capture_ble_name=capture_ble_name,
                 evidence_capture_enabled=evidence_capture_enabled,
+                capture_associated_bssid=capture_associated_bssid,
             )
             if obs is None:
                 if unparseable_counter is not None:
@@ -1058,6 +1069,7 @@ class FakeKismetClient(KismetClient):
         capture_probe_ssids: bool = False,
         capture_ble_name: bool = False,
         evidence_capture_enabled: bool = False,
+        capture_associated_bssid: bool = False,
         unparseable_counter: list[int] | None = None,
     ) -> list[DeviceObservation]:
         results: list[DeviceObservation] = []
@@ -1068,6 +1080,7 @@ class FakeKismetClient(KismetClient):
                     capture_probe_ssids=capture_probe_ssids,
                     capture_ble_name=capture_ble_name,
                     evidence_capture_enabled=evidence_capture_enabled,
+                    capture_associated_bssid=capture_associated_bssid,
                 )
                 if obs is None:
                     if unparseable_counter is not None:

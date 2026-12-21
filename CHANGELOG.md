@@ -14,7 +14,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Wi-Fi and BLE thresholds, a daily armed schedule plus Arm now / Disarm now, a
   quiet time between alerts, and your own access points. A walk test lists what
   the scanner hears by signal strength, refreshing on a phone, with a button to
-  mark each household device. Off by default. See `docs/RULES.md`
+  mark each household device. Off by default. The access point a phone joined
+  is read from Kismet only while home networks are listed. See `docs/RULES.md`
   "`home_presence`" for calibration and limits.
 
 ### Changed

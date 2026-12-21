@@ -282,3 +282,33 @@ def test_soft_allowlist_silences_presence_even_when_a_watchlist_hit_overrides_it
             note: my headphones
         """)
     assert [a["rule_name"] for a in _alerts(db)] == ["wl"]
+
+
+class _KwargsClient:
+    def __init__(self):
+        self.kwargs = {}
+
+    def get_devices_since(self, since_ts, **kwargs):
+        self.kwargs = kwargs
+        return []
+
+
+@pytest.mark.parametrize(
+    ("cfg_over", "expected"),
+    [
+        (None, False),
+        ({"enabled": False, "home_bssids": ["0a:00:00:00:00:aa"]}, False),
+        ({"home_bssids": []}, False),
+        ({"home_bssids": ["0a:00:00:00:00:aa"]}, True),
+    ],
+)
+def test_poll_reads_last_bssid_only_when_home_networks_are_set(env, cfg_over, expected):
+    """The parser reads a client's joined AP only when presence needs it."""
+    from lynceus.poller import poll_once
+
+    cfg, db, _ = env
+    if cfg_over is not None:
+        _arm(db, **cfg_over)
+    client = _KwargsClient()
+    poll_once(client, db, cfg, T0)
+    assert client.kwargs["capture_associated_bssid"] is expected

@@ -124,12 +124,14 @@ class _SingleObsClient:
         capture_probe_ssids: bool = False,
         capture_ble_name: bool = False,
         evidence_capture_enabled: bool = False,
+        capture_associated_bssid: bool = False,
         unparseable_counter: list[int] | None = None,
     ) -> list[DeviceObservation]:
         self.last_kwargs = {
             "capture_probe_ssids": capture_probe_ssids,
             "capture_ble_name": capture_ble_name,
             "evidence_capture_enabled": evidence_capture_enabled,
+            "capture_associated_bssid": capture_associated_bssid,
         }
         return list(self._obs)
 
@@ -462,6 +464,7 @@ def test_poller_passes_capture_flag_to_kismet_client(db, db_path):
         "capture_probe_ssids": True,
         "capture_ble_name": False,
         "evidence_capture_enabled": True,
+        "capture_associated_bssid": False,
     }
 
 
@@ -482,17 +485,20 @@ def test_poller_probe_ssids_opt_out_does_not_read_kismet_field(db, db_path):
             capture_probe_ssids=False,
             capture_ble_name=False,
             evidence_capture_enabled=False,
+            capture_associated_bssid=False,
             unparseable_counter: list[int] | None = None,
         ):
             self.kwargs = {
                 "capture_probe_ssids": capture_probe_ssids,
                 "capture_ble_name": capture_ble_name,
                 "evidence_capture_enabled": evidence_capture_enabled,
+                "capture_associated_bssid": capture_associated_bssid,
             }
             obs = parse_kismet_device(
                 raw,
                 capture_probe_ssids=capture_probe_ssids,
                 capture_ble_name=capture_ble_name,
+                capture_associated_bssid=capture_associated_bssid,
             )
             return [obs] if obs is not None else []
 
@@ -506,6 +512,7 @@ def test_poller_probe_ssids_opt_out_does_not_read_kismet_field(db, db_path):
         "capture_probe_ssids": False,
         "capture_ble_name": False,
         "evidence_capture_enabled": True,
+        "capture_associated_bssid": False,
     }
     # Critical: the probe-SSID-related keys must never be read.
     assert "dot11.device" not in raw.accessed
