@@ -73,6 +73,22 @@ NON_DEFAULT: dict = {
         "gap_seconds": 120,
         "max_candidates": 50,
     },
+    "mesh": {
+        "enabled": True,
+        "node_id": "o7",
+        "port": "/dev/ttyUSB7",
+        "dest_node": 707,
+        "ack_timeout_s": 45,
+        "max_attempts": 9,
+        "ttl_s": 7200,
+        "hb_interval_s": 600,
+        "key_path": "/somewhere/node.key",
+        "collector": {
+            "db_path": "/somewhere/hq.db",
+            "allowed_nodes": [808],
+            "keys_dir": "/somewhere/keys",
+        },
+    },
 }
 
 

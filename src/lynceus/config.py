@@ -8,7 +8,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 import yaml
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from lynceus.yaml_duplicates import warn_duplicate_keys
 
@@ -163,6 +163,60 @@ class BleBridgeConfig(BaseModel):
         return v
 
 
+class MeshCollectorConfig(BaseModel):
+    """The receiving end of the LoRa alert link (``lynceus-mesh-collector``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    db_path: str = "/var/lib/lynceus/mesh-collector.db"
+    #: Radio node numbers allowed to report. Empty accepts nobody.
+    allowed_nodes: list[int] = []
+    keys_dir: str = "/etc/lynceus/mesh-keys"
+
+
+class MeshConfig(BaseModel):
+    """LoRa alert link over a Meshtastic radio. OFF by default.
+
+    The only part of Lynceus that transmits. ``enabled`` makes the daemon queue
+    each new alert; ``lynceus-mesh-bridge`` sends the queue.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    #: This box's short name on the link. It goes on air, so not the site's name.
+    node_id: str | None = None
+    #: The radio's serial port. A /dev/serial/by-id path survives replugging.
+    port: str | None = None
+    #: The collector's radio node number.
+    dest_node: int | None = Field(default=None, ge=1, le=0xFFFFFFFE)
+    ack_timeout_s: int = Field(default=60, ge=10, le=600)
+    #: ttl_s is meant to be what ends the retries: 24 hours is about 100 tries.
+    max_attempts: int = Field(default=120, ge=1, le=1000)
+    ttl_s: int = Field(default=86400, ge=300, le=30 * 86400)
+    #: Must match on both ends: the collector calls a node quiet after three.
+    hb_interval_s: int = Field(default=1800, ge=60, le=86400)
+    key_path: str = "/etc/lynceus/mesh-node.key"
+    collector: MeshCollectorConfig = MeshCollectorConfig()
+
+    @field_validator("node_id")
+    @classmethod
+    def _node_id(cls, v: str | None) -> str | None:
+        from .mesh.payload import NODE_ID_RE
+
+        if v is not None and not NODE_ID_RE.fullmatch(v):
+            raise ValueError("mesh.node_id must be 1-16 characters: a-z, 0-9 and '-'")
+        return v
+
+    @model_validator(mode="after")
+    def _complete_when_enabled(self) -> MeshConfig:
+        if self.enabled:
+            missing = [k for k in ("node_id", "port", "dest_node") if getattr(self, k) is None]
+            if missing:
+                raise ValueError("mesh.enabled needs mesh." + ", mesh.".join(missing))
+        return self
+
+
 class Config(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -242,6 +296,7 @@ class Config(BaseModel):
     capture: CaptureConfig = CaptureConfig()
     ble_bridge: BleBridgeConfig = BleBridgeConfig()
     co_observation: CoObservationConfig = CoObservationConfig()
+    mesh: MeshConfig = MeshConfig()
     evidence_capture_enabled: bool = True
     evidence_retention_days: int = 90
     # ⛔ None means NEVER prune, which is what every install has always done.

@@ -2561,7 +2561,11 @@ class Database:
         return bytes(row["install_id"])
 
     def next_mesh_outbox_row(self, *, now_ts: int, ack_timeout_s: int) -> dict | None:
-        """Return the oldest queued row, or a sent row whose ACK timed out.
+        """Return the oldest queued row, or a sent row whose retry wait is over.
+
+        The wait doubles with each attempt from 60 seconds, up to 15 minutes,
+        and is never under ``ack_timeout_s``. A row still waiting does not hold
+        back newer ones.
 
         A sent row whose ``last_attempt_ts`` is AFTER ``now_ts`` is also due:
         the clock moved backwards since the send, and without this the row
@@ -2574,11 +2578,14 @@ class Database:
                 SELECT id, alert_id, created_ts, state, attempts, last_attempt_ts
                 FROM mesh_outbox
                 WHERE state = 'queued'
-                   OR (state = 'sent' AND (last_attempt_ts < ? OR last_attempt_ts > ?))
+                   OR (state = 'sent' AND (
+                        last_attempt_ts < :now
+                            - MAX(:ack, MIN(30 * (1 << MIN(attempts, 5)), 900))
+                        OR last_attempt_ts > :now))
                 ORDER BY id ASC
                 LIMIT 1
                 """,
-                (int(now_ts) - int(ack_timeout_s), int(now_ts)),
+                {"now": int(now_ts), "ack": int(ack_timeout_s)},
             ).fetchone()
         return dict(row) if row else None
 

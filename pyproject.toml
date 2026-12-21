@@ -69,6 +69,8 @@ ble = [
 # cbor2 change could break outpost/collector interop (golden-vector tests).
 mesh = [
     "cbor2>=6.3,<7",
+    # Exact: the version the radio bench ran on.
+    "meshtastic==2.7.11",
 ]
 dev = [
     # The mesh payload tests need cbor2; in `dev` so every `.[dev]` install
@@ -103,6 +105,8 @@ lynceus-export-case = "lynceus.cli.export_case:main"
 lynceus-export-all = "lynceus.cli.export_all:main"
 lynceus-reset-config = "lynceus.cli.reset_config:main"
 lynceus-mesh-keygen = "lynceus.cli.mesh_keygen:main"
+lynceus-mesh-bridge = "lynceus.mesh.bridge:main"
+lynceus-mesh-collector = "lynceus.mesh.collector:main"
 
 [project.urls]
 Homepage = "https://gurutechnology.services/projects/lynceus"

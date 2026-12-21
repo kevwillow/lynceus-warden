@@ -3051,6 +3051,7 @@ class Poller:
         # flagged (a new process takes a new anchor).
         self._clock = ClockAnchor()
         self.db = Database(config.db_path)
+        self.db.set_mesh_enabled(config.mesh.enabled)
         self.client = build_kismet_client(config)
         if config.kismet_health_check_on_startup:
             self._startup_health_check()

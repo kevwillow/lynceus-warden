@@ -58,6 +58,8 @@ CONSOLE_SCRIPTS=(
     lynceus-export-all
     lynceus-reset-config
     lynceus-mesh-keygen
+    lynceus-mesh-bridge
+    lynceus-mesh-collector
 )
 
 ACTION=install

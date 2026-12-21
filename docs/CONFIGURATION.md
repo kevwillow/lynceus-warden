@@ -64,6 +64,29 @@ It therefore needs a Bluetooth adapter **Kismet is not already capturing on**. R
 
 Observations from the bridge are stamped with a synthetic source of `ble:<adapter>` (e.g. `ble:hci1`). If `kismet_sources` is set, that exact string must appear in it, or the poller's source gate drops every observation the bridge produces.
 
+### `mesh`: LoRa alert link
+
+Nested block, **off by default**. Sends each new alert over a Meshtastic LoRa radio to a second Lynceus box, with no internet at either end. ⚠️ **This is the only part of Lynceus that transmits.** Each alert is a few seconds on air and there is a heartbeat every half hour, so someone with a direction finder can locate the box. Lynceus still never transmits on Wi-Fi or Bluetooth.
+
+What goes on air is the rule type, the severity, the time, this box's `node_id`, two counters and, for a match from the Argus list, that record's public id. Never a MAC, a network name or the alert text. Messages are encrypted to the receiving radio and signed with a key you make with `lynceus-mesh-keygen`.
+
+The sending box (the outpost) runs the daemon plus `lynceus-mesh-bridge`. The receiving box runs `lynceus-mesh-collector`, which stores each alert once, confirms it, and pushes it to ntfy if that is configured there. Both need `pip install 'lynceus-warden[mesh]'`. `lynceus-mesh-collector --config <file> --list` prints what has arrived. Restart the daemon after changing `mesh.enabled`.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `mesh.enabled` | bool | `false` | Outpost: queue each new alert for the radio. Needs `node_id`, `port` and `dest_node`. Alerts from before it was on are not sent. |
+| `mesh.node_id` | string \| null | `null` | Outpost: this box's name on the link, 1-16 of `a-z`, `0-9`, `-`. It goes on air, so don't name the site. |
+| `mesh.port` | string \| null | `null` | Both: the radio's serial port. Use the `/dev/serial/by-id/...` path, which survives replugging. |
+| `mesh.dest_node` | integer \| null | `null` | Outpost: the collector radio's node number. |
+| `mesh.ack_timeout_s` | integer | `60` | Outpost: seconds to wait for the collector's confirmation before moving on. Range `10`-`600`. |
+| `mesh.max_attempts` | integer | `120` | Outpost: tries before giving up on an alert. Tries are 1 to 15 minutes apart, so at the default `ttl_s` runs out first. |
+| `mesh.ttl_s` | integer | `86400` | Outpost: give up on an alert this many seconds after it was raised, once it has had at least one try. Collector: an alert more than an hour older than this is marked as arrived late. |
+| `mesh.hb_interval_s` | integer | `1800` | Both, and it must match: how often the outpost says it is alive. After three missed ones the collector reports it as unknown / unreachable, which does not mean nothing was detected there. |
+| `mesh.key_path` | string | `/etc/lynceus/mesh-node.key` | Outpost: its signing key. Refused if other users can read it. |
+| `mesh.collector.db_path` | string | `/var/lib/lynceus/mesh-collector.db` | Collector: its own database, separate from the daemon's. |
+| `mesh.collector.allowed_nodes` | list of integers | `[]` | Collector: radio node numbers to accept. Empty accepts nobody. |
+| `mesh.collector.keys_dir` | string | `/etc/lynceus/mesh-keys` | Collector: one `<node_id>.key` file for each outpost, a copy of that box's key. |
+
 ### `co_observation`: co-observation explorer
 
 Nested block, **off by default**. A read-only panel showing which other devices keep turning up at the same time as a given device. It adds no capture path, raises no alerts, and changes no schema.

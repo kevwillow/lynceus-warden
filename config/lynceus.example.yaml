@@ -271,6 +271,24 @@ co_observation:
   # Candidates per request. Truncation is shown, never silent.
   max_candidates: 25
 
+# --- LoRa alert link ---
+
+# Sends each new alert over a Meshtastic LoRa radio to a second Lynceus box,
+# with no internet at either end. This is the ONLY part of Lynceus that
+# transmits, and a box that transmits can be located. Off by default.
+#
+# The outpost runs lynceus-mesh-bridge; the receiving box runs
+# lynceus-mesh-collector. See docs/CONFIGURATION.md before enabling.
+mesh:
+  enabled: false
+  # Outpost. The node_id goes on air, so do not name the site.
+  # node_id: o1
+  # port: /dev/serial/by-id/usb-...
+  # dest_node: 1234567890
+  # Collector. Radio node numbers to accept; empty accepts nobody.
+  # collector:
+  #   allowed_nodes: [1234567891]
+
 # --- Alert-time evidence snapshots ---
 
 # Capture the full Kismet device record (subject to the capture.* toggles
