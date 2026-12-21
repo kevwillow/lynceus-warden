@@ -149,6 +149,11 @@ class DeviceObservation(BaseModel):
     # parse_kismet_device — test stubs that build observations directly
     # leave this None and the capture path no-ops.
     raw_record: dict | None = None
+    #: Wi-Fi only: the AP this client last associated with (Kismet
+    #: ``dot11.device.last_bssid``), normalized like ``mac``. None when absent,
+    #: all zeros or malformed. Home presence uses it to ignore clients of the
+    #: operator's own networks.
+    associated_bssid: str | None = None
 
     @field_validator("mac")
     @classmethod
@@ -330,6 +335,33 @@ def _extract_probe_ssids(raw: dict) -> tuple[str, ...]:
         seen.add(ssid)
         collected.append(ssid)
     return tuple(collected)
+
+
+_LAST_BSSID_FIELD = "dot11.device.last_bssid"
+
+
+def _extract_associated_bssid(raw: dict) -> str | None:
+    """The AP a Wi-Fi client last associated with, or None.
+
+    Only called when ``capture_associated_bssid`` is True, which the poller
+    sets only while home presence has home networks listed: the AP a phone
+    joined is location data, so it is not read otherwise.
+
+    ⚠️ Field path taken from Kismet's dot11 device record; not yet confirmed
+    against a live capture from this project's rigs. /presence reports whether
+    any observation has carried it, so an empty field is visible, not silent.
+    """
+    dot11 = raw.get(_DOT11_DEVICE_FIELD)
+    if not isinstance(dot11, dict):
+        return None
+    value = dot11.get(_LAST_BSSID_FIELD)
+    if not isinstance(value, str):
+        return None
+    try:
+        bssid = normalize_mac(value)
+    except ValueError:
+        return None
+    return None if bssid == "00:00:00:00:00:00" else bssid
 
 
 def _extract_ble_name(raw: dict) -> str | None:
@@ -588,6 +620,7 @@ def parse_kismet_device(
     capture_ble_name: bool = False,
     evidence_capture_enabled: bool = False,
     capture_gps: bool = False,
+    capture_associated_bssid: bool = False,
 ) -> DeviceObservation | None:
     """Parse one Kismet device record, or None if it cannot be understood.
 
@@ -620,6 +653,7 @@ def parse_kismet_device(
             capture_ble_name=capture_ble_name,
             evidence_capture_enabled=evidence_capture_enabled,
             capture_gps=capture_gps,
+            capture_associated_bssid=capture_associated_bssid,
         )
     except Exception:
         # ⚠️ The record's SHAPE, not any value out of it.
@@ -654,6 +688,7 @@ def _parse_kismet_device(
     capture_ble_name: bool = False,
     evidence_capture_enabled: bool = False,
     capture_gps: bool = False,
+    capture_associated_bssid: bool = False,
 ) -> DeviceObservation | None:
     raw_mac = raw.get("kismet.device.base.macaddr")
     kismet_type = raw.get("kismet.device.base.type")
@@ -858,6 +893,11 @@ def _parse_kismet_device(
             gps_lat=gps[0],
             gps_lon=gps[1],
             gps_alt=gps[2],
+            associated_bssid=(
+                _extract_associated_bssid(raw)
+                if capture_associated_bssid and radio_family == "wifi"
+                else None
+            ),
             # Only carry the full Kismet record forward when evidence
             # capture is enabled. Each record is tens of KB; for a poll
             # batch of hundreds of devices, holding all of them in memory
@@ -907,6 +947,7 @@ class KismetClient:
         capture_ble_name: bool = False,
         evidence_capture_enabled: bool = False,
         capture_gps: bool = False,
+        capture_associated_bssid: bool = False,
         unparseable_counter: list[int] | None = None,
     ) -> list[DeviceObservation]:
         url = f"{self.base_url}/devices/last-time/{since_ts}/devices.json"
@@ -926,6 +967,7 @@ class KismetClient:
                 capture_ble_name=capture_ble_name,
                 evidence_capture_enabled=evidence_capture_enabled,
                 capture_gps=capture_gps,
+                capture_associated_bssid=capture_associated_bssid,
             )
             if obs is None:
                 if unparseable_counter is not None:
@@ -1099,6 +1141,7 @@ class FakeKismetClient(KismetClient):
         capture_ble_name: bool = False,
         evidence_capture_enabled: bool = False,
         capture_gps: bool = False,
+        capture_associated_bssid: bool = False,
         unparseable_counter: list[int] | None = None,
     ) -> list[DeviceObservation]:
         results: list[DeviceObservation] = []
@@ -1110,6 +1153,7 @@ class FakeKismetClient(KismetClient):
                     capture_ble_name=capture_ble_name,
                     evidence_capture_enabled=evidence_capture_enabled,
                     capture_gps=capture_gps,
+                    capture_associated_bssid=capture_associated_bssid,
                 )
                 if obs is None:
                     if unparseable_counter is not None:

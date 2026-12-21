@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import __version__, gps_setting, paths
+from . import __version__, gps_setting, paths, presence
 from .allowlist import (
     Allowlist,
     AllowlistParseError,
@@ -673,7 +673,9 @@ def build_kismet_client(config: Config) -> KismetClient:
 
 
 #: Rule types that never match a watchlist row, so an alert from one links to none.
-_RULE_TYPES_WITHOUT_A_ROW = frozenset({"new_non_randomized_device", "ble_device_class"})
+_RULE_TYPES_WITHOUT_A_ROW = frozenset(
+    {"new_non_randomized_device", "ble_device_class", "home_presence"}
+)
 
 
 def process_observation(
@@ -1198,6 +1200,16 @@ def process_observation(
     )
     if shadow_hits:
         _record_shadow_hits(db, shadow_hits, now_ts)
+    # Home presence runs here, AFTER the allowlist return above. A SOFT
+    # allowlist match that a watchlist hit overrode still reaches this line,
+    # so the match is checked again: any allowlist entry silences presence.
+    # Its config comes from the DB,
+    # set on /presence, not from the ruleset.
+    presence_cooldown = (
+        0
+        if matched_allowlist_entry is not None
+        else _evaluate_home_presence(db, obs, now_ts, hits, clock_trusted)
+    )
     # A DB-delegating rule already knows the row it matched (hit.matched_watchlist_id).
     # Only an inline-pattern hit needs a lookup, and rule types that match no
     # watchlist row get none: re-resolving across every field of the
@@ -1292,7 +1304,28 @@ def process_observation(
             new_alert_id = int(retry_alert["id"])
         else:
             try:
-                if config.alert_dedup_window_seconds > 0:
+                if hit.rule_type == "home_presence" and presence_cooldown:
+                    # One alert per cooldown for the whole rule, so a crowd
+                    # walking past is one notification, not one per phone.
+                    # Checked INSIDE the insert: as a separate read, the poll
+                    # loop and the BLE thread could both pass it. Fresh alerts
+                    # only; the retry arm above never comes here.
+                    dedup = config.alert_dedup_window_seconds
+                    new_alert_id = db.add_alert_if_none_since(
+                        ts=now_ts,
+                        rule_name=hit.rule_name,
+                        mac=hit.mac,
+                        message=hit.message,
+                        severity=hit.severity,
+                        matched_watchlist_id=hit_match_id,
+                        rule_type=hit.rule_type,
+                        since_ts=now_ts - dedup if dedup > 0 else now_ts + 1,
+                        rule_quiet_since=now_ts - presence_cooldown,
+                    )
+                    if new_alert_id is None:
+                        logger.debug("home presence cooldown-skip %s", hit.mac)
+                        continue
+                elif config.alert_dedup_window_seconds > 0:
                     # ⛔ Finding 58. The dedup above is a READ; this is the
                     # WRITE, and the read is not true any more by the time we
                     # get here if another writer inserted in between.
@@ -2094,6 +2127,52 @@ def _record_shadow_field_presence(db, obs, now_ts: int) -> None:
         logger.warning("shadow field-presence accounting failed: %s", exc)
 
 
+def _log_home_presence_at_startup(db) -> None:
+    """Say loudly at boot when home presence will alert on strangers' devices."""
+    try:
+        cfg = presence.load_config(db)
+    except Exception:  # noqa: BLE001
+        return
+    if cfg is None or not cfg.enabled:
+        logger.info("home presence is off (set it up on the web UI's presence page)")
+    elif cfg.mode == "test":
+        logger.info("home presence is in test mode: counting matches, sending no alerts")
+    else:
+        logger.warning(
+            "home presence is enabled: alerting on ANY unknown device at or above "
+            "Wi-Fi %s / BLE %s dBm while armed",
+            cfg.min_rssi_wifi if cfg.min_rssi_wifi is not None else "off",
+            cfg.min_rssi_ble if cfg.min_rssi_ble is not None else "off",
+        )
+
+
+def _evaluate_home_presence(db, obs, now_ts: int, hits: list, clock_trusted: bool) -> int:
+    """Append a live home presence hit to ``hits``, or count it in test mode.
+
+    Returns the cooldown in seconds to apply (0 when presence is off).
+
+    ⛔ Never raises. Presence is an add-on to the watchlist pipeline it runs
+    inside; a bug here must cost a presence alert, never a watchlist one.
+    """
+    try:
+        state = presence.current_state(db, now_ts, clock_trusted=clock_trusted)
+        cfg = state.config
+        if cfg is None or not cfg.enabled:
+            return 0
+        presence.note_bssid_seen(db, obs, now_ts)
+        hit = presence.match(cfg, obs, armed=state.armed)
+        if hit is None:
+            return cfg.cooldown_seconds
+        if cfg.mode == "test":
+            presence.record_test_hit(db, obs, now_ts)
+        else:
+            hits.append(hit)
+        return cfg.cooldown_seconds
+    except Exception:  # noqa: BLE001
+        logger.exception("home presence evaluation failed; other rules unaffected")
+        return 0
+
+
 def _record_shadow_hits(db, shadow_hits: list, now_ts: int) -> None:
     """Count what a shadow rule WOULD have alerted, and alert on none of it.
 
@@ -2211,6 +2290,7 @@ def poll_once(
         capture_ble_name=config.capture.ble_friendly_names,
         evidence_capture_enabled=config.evidence_capture_enabled,
         capture_gps=gps_setting.is_enabled(db),
+        capture_associated_bssid=presence.wants_associated_bssid(db),
         unparseable_counter=unparseable_counter,
     )
     processed = [0]
@@ -3020,6 +3100,7 @@ class Poller:
             logger.info(
                 "no rules_path configured; ruleset is empty — no alerts will fire"
             )
+        _log_home_presence_at_startup(self.db)
         # Allowlist load + mtime cache for the per-tick reload watch.
         # Both files (operator-curated primary + daemon-managed UI sibling)
         # are stat()ed at every poll and reloaded when either has moved;

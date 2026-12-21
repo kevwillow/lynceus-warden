@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}walk test &middot; lynceus{% endblock %}
+{% block head_extra %}<meta http-equiv="refresh" content="{{ refresh_seconds }}">{% endblock %}
+{% block content %}
+  {% include "_topnav.html" %}
+  <h2>walk test</h2>
+  <p>This page reloads every {{ refresh_seconds }} seconds. Carry your phone to each door and note its signal.
+    {% if cfg and cfg.min_rssi_wifi is not none %}Wi-Fi threshold now: {{ cfg.min_rssi_wifi }} dBm.{% endif %}
+    {% if cfg and cfg.min_rssi_ble is not none %}BLE threshold now: {{ cfg.min_rssi_ble }} dBm.{% endif %}</p>
+  <p><a href="/presence#setup" role="button">Done, back to setup</a></p>
+  {% include "_presence_nearby.html" %}
+{% endblock %}

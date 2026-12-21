@@ -81,7 +81,9 @@ NO_WATCHLIST_ROW = frozenset({"new_non_randomized_device", "ble_device_class"})
 
 #: System-emitted by the poller at the watchful escalation site (migration 018).
 #: `evaluate` has no branch for it at all, so it is not measurable here.
-NOT_EVALUATED = frozenset({"watchful_recurrence"})
+#: `home_presence` is matched by `lynceus.presence`, outside `evaluate`, with
+#: its severity set on /presence; there is no watchlist row to override.
+NOT_EVALUATED = frozenset({"watchful_recurrence", "home_presence"})
 
 #: rule_type -> (watchlist (pattern, pattern_type) or None, obs kwargs, rule patterns)
 CASES: dict[str, tuple[tuple[str, str] | None, dict, list[str]]] = {
@@ -112,6 +114,7 @@ CASES: dict[str, tuple[tuple[str, str] | None, dict, list[str]]] = {
     "new_non_randomized_device": (None, {}, []),
     "ble_device_class": (None, {"ble_device_class": "find_my"}, ["find_my"]),
     "watchful_recurrence": (None, {}, []),
+    "home_presence": (None, {}, []),
 }
 
 #: Each runtime override key, and what applying it should do to a matched row
@@ -327,6 +330,11 @@ def test_the_system_emitted_rule_types_produce_no_hit_from_evaluate(rule_type, t
     Pinned so that if a branch is ever added, someone has to come back here and
     decide whether it should consult overrides rather than inheriting silence.
     """
+    if rule_type == "home_presence":
+        # Stronger than "no hit": no ruleset can even contain one.
+        with pytest.raises(ValueError, match="web UI"):
+            Rule(name="probe", rule_type=rule_type, severity="low")
+        return
     assert _evaluate(rule_type, None, tmp_path, "control") == [], (
         f"{rule_type} now produces hits from evaluate(); classify whether it "
         f"should honour severity overrides and move it out of NOT_EVALUATED"

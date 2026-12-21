@@ -110,6 +110,7 @@ RuleType = Literal[
     "new_non_randomized_device",
     "watchful_recurrence",
     "ble_device_class",
+    "home_presence",
 ]
 Severity = Literal["low", "med", "high"]
 
@@ -170,6 +171,13 @@ class Rule(BaseModel):
                 raise ValueError(
                     f"rule {self.name!r}: watchful_recurrence must have empty patterns"
                 )
+        elif self.rule_type == "home_presence":
+            # Emitted by lynceus.presence from the config set on /presence;
+            # the type exists here only so its alerts validate.
+            raise ValueError(
+                f"rule {self.name!r}: home_presence is set up in the web UI "
+                "(the presence page), not in rules.yaml"
+            )
         elif self.rule_type == "ble_device_class":
             # Inverse of the watchlist_* types: no watchlist backs this
             # rule type, so empty patterns cannot mean "delegate to the
@@ -258,6 +266,12 @@ class Ruleset(BaseModel):
     def _check_unique_names(self) -> Ruleset:
         seen: set[str] = set()
         for rule in self.rules:
+            if rule.name == "home_presence":
+                # Home presence writes its alerts under this name and its
+                # cooldown counts every alert carrying it.
+                raise ValueError(
+                    "rule name 'home_presence' is reserved for the web UI's home presence"
+                )
             if rule.name in seen:
                 raise ValueError(f"duplicate rule name: {rule.name!r}")
             seen.add(rule.name)
