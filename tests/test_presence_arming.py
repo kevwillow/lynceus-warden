@@ -110,7 +110,15 @@ def test_override_with_null_until_holds():
 
 def test_malformed_override_falls_back_to_schedule_never_armed(caplog):
     w = [presence.parse_window("22:00-06:00")]
-    for bad in ({"armed": "yes"}, {"until": 5}, "junk", {"armed": True, "until": "x"}):
+    for bad in (
+        {"armed": "yes"},
+        {"armed": "yes", "until": None},  # only `armed` is wrong: a truthy string must not arm
+        {"armed": 1, "until": None},
+        {"until": 5},
+        "junk",
+        {"armed": True, "until": "x"},
+        {"armed": True, "until": True},
+    ):
         assert presence.is_armed(w, bad, _local_ts(12, 0)) == (False, "schedule")
 
 
