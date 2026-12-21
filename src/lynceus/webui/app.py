@@ -31,7 +31,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from lynceus import __version__, kismet, paths
+from lynceus import __version__, gps_setting, kismet, paths
 from lynceus import allowlist as allowlist_mod
 from lynceus import rules as rules_mod
 from lynceus.allowlist import (
@@ -1306,6 +1306,11 @@ def _build_settings_context(
         "capture": {
             "probe_ssids": bool(config.capture.probe_ssids),
             "ble_friendly_names": bool(config.capture.ble_friendly_names),
+        },
+        "sighting_gps": {
+            "on": gps_setting.is_enabled(db),
+            "retention_days": config.sightings_retention_days,
+            **db.sighting_gps_summary(),
         },
         "ble_bridge": {
             "enabled": bool(config.ble_bridge.enabled),
@@ -2654,7 +2659,7 @@ def create_app(
     # Registered only when a password is configured, so on a default loopback
     # install the POST-route surface is byte-for-byte what it was before this
     # feature landed. `tests/test_webui_post_routes_are_classified.py` asserts
-    # both halves of that: 23 POST routes with no credentials file, 25 with.
+    # both halves of that: 25 POST routes with no credentials file, 27 with.
 
     if credentials:
         #: One message for every failure mode. "No password configured",
@@ -6367,7 +6372,7 @@ def create_app(
         )
 
     @app.get("/settings", response_class=HTMLResponse)
-    def settings_view(request: Request):
+    def settings_view(request: Request, gps: str | None = None, n: int | None = None):
         now = time.time()
         kismet_status = _get_kismet_status(app, now)
         ctx = _build_settings_context(
@@ -6379,9 +6384,33 @@ def create_app(
             context={
                 "version": __version__,
                 "active": "settings",
+                "gps_notice": gps if gps in ("on", "off", "cleared") else None,
+                "gps_cleared": n if gps == "cleared" else None,
                 **ctx,
             },
         )
+
+    @app.post("/settings/sighting-gps")
+    async def settings_sighting_gps_post(request: Request):
+        form = await request.form()
+        on = form.get("on") == "1"
+        gps_setting.set_enabled(db, on)
+        logger.info("GPS per sighting turned %s from the web UI", "on" if on else "off")
+        return RedirectResponse(
+            f"/settings?gps={'on' if on else 'off'}#sighting-gps", status_code=303
+        )
+
+    @app.post("/settings/sighting-gps/clear")
+    async def settings_sighting_gps_clear_post(request: Request):
+        form = await request.form()
+        if form.get("confirm") != "yes":
+            raise HTTPException(
+                status_code=400,
+                detail="tick the box to confirm: this deletes every stored position",
+            )
+        n = gps_setting.clear_coordinates(db)
+        logger.info("deleted %d stored sighting positions from the web UI", n)
+        return RedirectResponse(f"/settings?gps=cleared&n={n}#sighting-gps", status_code=303)
 
     def _render_allowlist(
         request: Request,

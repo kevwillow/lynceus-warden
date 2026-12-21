@@ -5,7 +5,8 @@
   <h2>settings</h2>
 
   <p><small>
-    Read-only view of the active configuration. Use the noted CLI tools to make changes.
+    Mostly a read-only view of the active configuration. Use the noted CLI tools to
+    make changes; GPS with every sighting is set here.
   </small></p>
 
   <article class="settings-card">
@@ -47,6 +48,63 @@
     </p>
 
     <p><small>To change, run <code>lynceus-setup --reconfigure</code>, then restart the daemon.</small></p>
+  </article>
+
+  <article class="settings-card" id="sighting-gps">
+    <header><strong>GPS with every sighting</strong></header>
+    {% if gps_notice == "on" %}
+      <p role="status">GPS recording is on. It starts with the next poll.</p>
+    {% elif gps_notice == "off" %}
+      <p role="status">GPS recording is off. Positions already stored are kept until you delete them.</p>
+    {% elif gps_notice == "cleared" %}
+      <p role="status">Deleted {{ gps_cleared }} stored position{{ "" if gps_cleared == 1 else "s" }}.</p>
+    {% endif %}
+    <p>
+      {% if sighting_gps.on %}
+        <span class="badge-privacy-warning">recording positions</span>
+      {% else %}
+        <span class="badge-privacy-on">off</span>
+      {% endif %}
+    </p>
+    <p>
+      Stores where the scanner was each time it heard a device, so a case file can
+      show "this device was near me here, and here". The position is the scanner's,
+      not the device's. It needs a GPS receiver on the scanner and Kismet set up to
+      use it. BLE devices heard by the BLE bridge get no position.
+    </p>
+    {% if sighting_gps.on %}
+      <p>
+        This is a record of your own movements. It is kept as long as the sightings
+        {%- if sighting_gps.retention_days %} ({{ sighting_gps.retention_days }} days){% else %} (forever, unless <code>sightings_retention_days</code> is set){% endif %}.
+      </p>
+    {% endif %}
+    <p>
+      {{ sighting_gps.count }} sighting{{ " has" if sighting_gps.count == 1 else "s have" }} a stored position
+      {%- if sighting_gps.last_ts %}; newest {{ sighting_gps.last_ts | unix_to_utc_human }}{% endif %}.
+      {% if sighting_gps.on and not sighting_gps.count %}
+        If this stays at 0, Kismet is not reporting a GPS fix.
+      {% endif %}
+    </p>
+    <form method="post" action="/settings/sighting-gps">
+      <input type="hidden" name="_csrf" value="{{ csrf_token(request) }}">
+      {% if sighting_gps.on %}
+        <input type="hidden" name="on" value="0">
+        <button type="submit">Turn off GPS recording</button>
+      {% else %}
+        <input type="hidden" name="on" value="1">
+        <button type="submit">Turn on GPS recording</button>
+      {% endif %}
+    </form>
+    {% if sighting_gps.count %}
+      <form method="post" action="/settings/sighting-gps/clear">
+        <input type="hidden" name="_csrf" value="{{ csrf_token(request) }}">
+        <label>
+          <input type="checkbox" name="confirm" value="yes" required>
+          Delete all {{ sighting_gps.count }} stored position{{ "" if sighting_gps.count == 1 else "s" }}. This cannot be undone.
+        </label>
+        <button type="submit">Delete stored positions</button>
+      </form>
+    {% endif %}
   </article>
 
   <article class="settings-card">

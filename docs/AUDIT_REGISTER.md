@@ -4571,11 +4571,12 @@ The superseded recommendation, kept because the register's rule is to argue a th
 
    ✅ **DECIDED AND IMPLEMENTED 2026-08-25. Kev chose (b).** See BACKLOG.md, "RESOLVED
    2026-08-25". The measurement above is **still exactly true for the default install**, which is
-   why it is preserved rather than rewritten: with no credentials file, 22 of 23 POST routes still
+   why it is preserved rather than rewritten: with no credentials file, 24 of 25 POST routes still
    change persistent state for a caller with no credential, and that is the shipped default on a
    loopback bind. What changed is that a password now exists, and that a **non-loopback bind
    refuses to start without one** — so the configuration this measurement was frightening about is
-   no longer reachable.
+   no longer reachable. (Counts updated 2026-12-21 when GPS with every sighting added two POST
+   routes under `/settings/sighting-gps`; both change state. Was 22 of 23.)
 
    ⭐ **The register's own claim is now pinned in BOTH directions**, which it was not before:
    `test_the_register_claim_is_still_true` measures the no-credential install, and

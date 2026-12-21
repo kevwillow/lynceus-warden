@@ -1617,6 +1617,14 @@ class Database:
             )
             return cur.lastrowid
 
+    def sighting_gps_summary(self) -> dict:
+        """How many sightings carry a stored position, and the newest one's ts."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS n, MAX(ts) AS last_ts FROM sightings WHERE gps_lat IS NOT NULL"
+            ).fetchone()
+        return {"count": int(row["n"]), "last_ts": row["last_ts"]}
+
     def clear_sighting_gps(self) -> int:
         """Set every sighting's GPS columns to NULL; return rows that had a fix."""
         with self._lock, self._conn:
