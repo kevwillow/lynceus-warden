@@ -73,6 +73,38 @@ are no places to report. Read the limits below before drawing any conclusion
 from that: this says what the database holds, not where the device was.</p>
 {% endif %}
 
+<h2>GPS positions</h2>
+{% if case.gps_places %}
+<p class="note">
+  Where the scanner was when it heard this device, grouped to about 11 metres.
+  This is the scanner's position, not the device's. Each link opens the point in
+  this computer's map app; nothing in this file contacts a map service.
+  {% if excluded.sightings_without_position %}
+  {{ excluded.sightings_without_position }} sightings in this window have no position
+  (GPS recording off, no GPS fix, or heard by the BLE bridge).
+  {% endif %}
+  {% if excluded.gps_places_over_cap %}
+  {{ excluded.gps_places_over_cap }} further places are in the database and are not
+  listed here; every position is in data/sightings.csv for the rows exported there.
+  {% endif %}
+</p>
+<table>
+  <tr><th>Position</th><th>First seen</th><th>Last seen</th><th>Sightings</th></tr>
+  {% for p in case.gps_places %}
+  <tr>
+    <td><a href="geo:{{ '%.4f' | format(p.lat) }},{{ '%.4f' | format(p.lon) }}">{{ '%.4f' | format(p.lat) }}, {{ '%.4f' | format(p.lon) }}</a></td>
+    <td>{{ p.first_seen | ts }}</td>
+    <td>{{ p.last_seen | ts }}</td>
+    <td>{{ p.sightings }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p class="empty">No GPS positions were recorded for this device in this window.
+Positions are stored only while "GPS with every sighting" is on in the settings
+page and the scanner has a GPS fix.</p>
+{% endif %}
+
 <h2>Sightings</h2>
 {% if case.sightings %}
 <p class="note">
@@ -83,13 +115,14 @@ from that: this says what the database holds, not where the device was.</p>
   {% endif %}
 </p>
 <table>
-  <tr><th>Time</th><th>Location</th><th>Signal</th><th>Network name</th></tr>
+  <tr><th>Time</th><th>Location</th><th>Signal</th><th>Network name</th><th>Position</th></tr>
   {% for s in case.sightings %}
   <tr>
     <td>{{ s.ts | ts }}</td>
     <td>{{ s.location_id }}</td>
     <td>{{ s.rssi if s.rssi is not none else "" }}</td>
     <td>{{ s.ssid or "" }}</td>
+    <td>{% if s.gps_lat is not none and s.gps_lon is not none %}{{ '%.6f' | format(s.gps_lat) }}, {{ '%.6f' | format(s.gps_lon) }}{% endif %}</td>
   </tr>
   {% endfor %}
 </table>

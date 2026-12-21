@@ -94,7 +94,7 @@ def _csv_bytes(header: list[str], rows) -> bytes:
 
 def _sightings_csv(case) -> bytes:
     return _csv_bytes(
-        ["mac", "ts", "location_id", "rssi", "ssid"],
+        ["mac", "ts", "location_id", "rssi", "ssid", "gps_lat", "gps_lon", "gps_alt"],
         (
             [
                 case.device.get("mac"),
@@ -102,6 +102,9 @@ def _sightings_csv(case) -> bytes:
                 s.get("location_id"),
                 s.get("rssi"),
                 s.get("ssid"),
+                s.get("gps_lat"),
+                s.get("gps_lon"),
+                s.get("gps_alt"),
             ]
             for s in case.sightings
         ),

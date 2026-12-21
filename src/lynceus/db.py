@@ -3783,11 +3783,57 @@ class Database:
             params.append(int(until_ts))
         params.append(limit)
         rows = self._conn.execute(
-            "SELECT id, ts, rssi, ssid, location_id FROM sightings "
+            "SELECT id, ts, rssi, ssid, location_id, gps_lat, gps_lon, gps_alt FROM sightings "
             f"WHERE {' AND '.join(clauses)} ORDER BY ts DESC, id DESC LIMIT ?",
             params,
         ).fetchall()
         return [dict(r) for r in rows]
+
+    def gps_places_for_mac(
+        self,
+        mac: str,
+        *,
+        since_ts: int | None = None,
+        until_ts: int | None = None,
+        limit: int = 500,
+    ) -> dict:
+        """Every stored position for one device in a window, grouped by place.
+
+        A place is the position rounded to 4 decimal places (about 11 m).
+        Grouped in SQL over the whole window, so the case file's 1000-row
+        sighting cap does not hide where the device was seen. Returns
+        ``places`` (oldest first, at most ``limit``), ``total_places`` and
+        ``without_position`` (sightings in the window with no fix).
+        """
+        clauses = ["mac = ?"]
+        params: list = [mac]
+        if since_ts is not None:
+            clauses.append("ts >= ?")
+            params.append(int(since_ts))
+        if until_ts is not None:
+            clauses.append("ts <= ?")
+            params.append(int(until_ts))
+        where = " AND ".join(clauses)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT ROUND(gps_lat, 4) AS lat, ROUND(gps_lon, 4) AS lon,"
+                " COUNT(*) AS sightings, MIN(ts) AS first_seen, MAX(ts) AS last_seen"
+                f" FROM sightings WHERE {where} AND gps_lat IS NOT NULL AND gps_lon IS NOT NULL"
+                " GROUP BY ROUND(gps_lat, 4), ROUND(gps_lon, 4)"
+                " ORDER BY first_seen, lat, lon",
+                params,
+            ).fetchall()
+            missing = self._conn.execute(
+                f"SELECT COUNT(*) FROM sightings WHERE {where}"
+                " AND (gps_lat IS NULL OR gps_lon IS NULL)",
+                params,
+            ).fetchone()[0]
+        places = [dict(r) for r in rows]
+        return {
+            "places": places[:limit],
+            "total_places": len(places),
+            "without_position": int(missing),
+        }
 
     def summarize_sightings_for_mac(
         self, mac: str, *, since_ts: int | None = None, until_ts: int | None = None

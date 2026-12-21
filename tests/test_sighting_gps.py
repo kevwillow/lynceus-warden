@@ -196,3 +196,65 @@ def test_poll_stores_the_observation_fix_on_its_sighting(db, tmp_path):
         "SELECT gps_lat, gps_lon, gps_alt FROM sightings WHERE mac = ?", ("0a:00:00:00:00:02",)
     ).fetchone()
     assert tuple(row) == (42.36, -71.06, None)
+
+
+# --- case file --------------------------------------------------------------
+
+import csv  # noqa: E402
+import io  # noqa: E402
+
+from lynceus.casefile.bundle import build_artifacts  # noqa: E402
+from lynceus.casefile.query import build_case_file  # noqa: E402
+
+M = "0a:00:00:00:00:01"
+
+
+def _seed_track(db):
+    # Two sightings 3 m apart (same 4-decimal place), one across town, one with no fix.
+    db.insert_sighting(M, T, -50, None, "default", gps=(42.360011, -71.060012, 10.0))
+    db.insert_sighting(M, T + 60, -52, None, "default", gps=(42.360029, -71.060031, 11.0))
+    db.insert_sighting(M, T + 3600, -48, None, "default", gps=(42.350000, -71.100000, None))
+    db.insert_sighting(M, T + 7200, -60, None, "default")
+
+
+def test_case_file_sightings_csv_carries_the_position(db):
+    _seed_track(db)
+    art = build_artifacts(build_case_file(db, M, now_ts=T + 9000))
+    rows = list(csv.DictReader(io.StringIO(art["data/sightings.csv"].decode())))
+    assert {"gps_lat", "gps_lon", "gps_alt"} <= set(rows[0])
+    by_ts = {int(r["ts"]): r for r in rows}
+    assert (by_ts[T]["gps_lat"], by_ts[T]["gps_lon"]) == ("42.360011", "-71.060012")
+    assert by_ts[T + 7200]["gps_lat"] == ""
+
+
+def test_case_file_groups_positions_into_places(db):
+    _seed_track(db)
+    case = build_case_file(db, M, now_ts=T + 9000)
+    keys = ("lat", "lon", "sightings", "first_seen", "last_seen")
+    places = [tuple(p[k] for k in keys) for p in case.gps_places]
+    assert places == [
+        (42.36, -71.06, 2, T, T + 60),
+        (42.35, -71.1, 1, T + 3600, T + 3600),
+    ]
+    assert case.excluded_counts["sightings_without_position"] == 1
+
+
+def test_case_file_places_cover_sightings_past_the_row_cap(db):
+    _seed_track(db)
+    case = build_case_file(db, M, now_ts=T + 9000, sighting_limit=1)
+    assert len(case.sightings) == 1
+    assert sum(p["sightings"] for p in case.gps_places) == 3
+
+
+def test_case_file_html_lists_positions_with_a_geo_link_and_no_web_map(db):
+    _seed_track(db)
+    html = build_artifacts(build_case_file(db, M, now_ts=T + 9000))["case-file.html"].decode()
+    assert "GPS positions" in html
+    assert 'href="geo:42.3600,-71.0600"' in html
+    assert "openstreetmap" not in html.lower() and "google" not in html.lower()
+
+
+def test_case_file_without_positions_says_so(db):
+    db.insert_sighting(M, T, -50, None, "default")
+    html = build_artifacts(build_case_file(db, M, now_ts=T + 9000))["case-file.html"].decode()
+    assert "No GPS positions were recorded" in html
