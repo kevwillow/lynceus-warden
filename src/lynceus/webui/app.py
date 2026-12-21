@@ -318,7 +318,10 @@ _RULE_TYPE_SNOOZE_ALLOWED: frozenset[str] = frozenset(
 
 _PRESENCE_WALK_WINDOW_SECONDS = 120
 _PRESENCE_SUCCESS = frozenset(
-    {"saved", "saved_resumed", "armed", "disarmed", "resumed", "household", "test_reset"}
+    {
+        "saved", "saved_off", "saved_resumed", "armed", "disarmed",
+        "resumed", "household", "test_reset",
+    }
 )
 
 
@@ -5838,15 +5841,17 @@ def create_app(
         for r in rows:
             threshold = presence.threshold_for(cfg, r["device_type"]) if cfg else None
             household = _match_mac_in_entries(entries, r["mac"], now_ts) is not None
+            enabled = cfg is not None and cfg.enabled
             out.append(
                 {
                     **r,
+                    "enabled": enabled,
                     "radio": {"wifi": "Wi-Fi", "ble": "BLE"}.get(
                         r["device_type"], r["device_type"]
                     ),
                     "threshold": threshold,
                     "household": household,
-                    "would_alert": (
+                    "over_threshold": (
                         threshold is not None and r["rssi"] >= threshold and not household
                     ),
                     "age": now_ts - int(r["last_ts"]),
@@ -5887,8 +5892,9 @@ def create_app(
                 radio: sorted(b.items(), reverse=True) for radio, b in counts.items() if b
             },
             "test_since_text": (
-                unix_to_utc_human(int(test_since)) if test_since and test_since.isdigit() else None
+                _local_hhmm(int(test_since)) if test_since and test_since.isdigit() else None
             ),
+            "scanner_clock": time.strftime("%a %H:%M %Z", time.localtime(now_ts)),
             "bssid_seen_text": (
                 relative_time(int(bssid_seen)) if bssid_seen and bssid_seen.isdigit() else None
             ),
@@ -5915,6 +5921,7 @@ def create_app(
             context={
                 "active": "presence",
                 "cfg": cfg,
+                "allowlist_configured": bool(app.state.config.allowlist_path),
                 "nearby": _presence_nearby(cfg, now_ts),
                 "walk_window_minutes": _PRESENCE_WALK_WINDOW_SECONDS // 60,
                 "refresh_seconds": 5,
@@ -5953,6 +5960,13 @@ def create_app(
             return _render_presence(request, form=form, error=str(exc), http_status=400)
         old = presence.load_config(db)
         presence.save_config(db, cfg)
+        if old is not None and (old.min_rssi_wifi, old.min_rssi_ble) != (
+            cfg.min_rssi_wifi,
+            cfg.min_rssi_ble,
+        ):
+            # The counts were taken at the old thresholds; mixing them with new
+            # ones would describe neither.
+            presence.reset_test_counts(db)
         if old is not None and old.schedule != cfg.schedule and presence.current_state(
             db, int(time.time())
         ).override is not None:
@@ -5961,7 +5975,9 @@ def create_app(
             # schedule the operator just set.
             presence.clear_override(db)
             return RedirectResponse("/presence?success=saved_resumed", status_code=303)
-        return RedirectResponse("/presence?success=saved", status_code=303)
+        return RedirectResponse(
+            f"/presence?success={'saved' if cfg.enabled else 'saved_off'}", status_code=303
+        )
 
     def _presence_override(request: Request, armed: bool) -> RedirectResponse:
         cfg = presence.load_config(db)

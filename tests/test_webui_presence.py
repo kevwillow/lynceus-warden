@@ -219,8 +219,8 @@ def test_walk_test_lists_strongest_first_and_flags_what_would_alert(env):
     _post(client, "/presence/config", FULL_FORM)
     now = int(time.time())
     _sighting(db, WEAK_MAC, -80, now - 10)
-    _sighting(db, MAC, -50, now - 5)
-    _sighting(db, MAC, -70, now - 1)
+    _sighting(db, MAC, -70, now - 5)
+    _sighting(db, MAC, -50, now - 1)
     r = client.get("/presence/walk")
     assert r.status_code == 200
     body = r.text
@@ -228,6 +228,30 @@ def test_walk_test_lists_strongest_first_and_flags_what_would_alert(env):
     assert "-50" in body
     assert "would alert" in body
     assert 'http-equiv="refresh"' in body
+
+
+def test_walk_test_shows_the_latest_reading_not_the_peak(env):
+    """Walking away from the scanner must show the signal dropping."""
+    client, db, _ = env
+    _post(client, "/presence/config", FULL_FORM)
+    now = int(time.time())
+    _sighting(db, MAC, -40, now - 20)
+    _sighting(db, MAC, -72, now - 1)
+    body = client.get("/presence/walk").text
+    assert ">-72<" in body
+    assert ">-40<" not in body
+    assert "would alert" not in body
+
+
+def test_walk_test_says_over_threshold_not_would_alert_while_off(env):
+    client, db, _ = env
+    form = dict(FULL_FORM)
+    del form["enabled"]
+    _post(client, "/presence/config", form)
+    _sighting(db, MAC, -40, int(time.time()))
+    body = client.get("/presence/walk").text
+    assert "over threshold" in body
+    assert "would alert" not in body
 
 
 def test_walk_test_ignores_old_and_no_reading_sightings(env):
@@ -344,5 +368,45 @@ def test_a_wifi_threshold_below_the_global_floor_is_refused(tmp_path):
         assert presence.load_config(db) is None
         assert _post(client, "/presence/config",
                      dict(FULL_FORM, min_rssi_wifi="-50")).status_code == 303
+    finally:
+        db.close()
+
+
+def test_saving_while_off_says_it_is_still_off(env):
+    client, db, _ = env
+    form = dict(FULL_FORM)
+    del form["enabled"]
+    r = _post(client, "/presence/config", form)
+    assert r.headers["location"] == "/presence?success=saved_off"
+    assert "still off" in client.get(r.headers["location"]).text
+
+
+def test_changing_a_threshold_clears_the_test_counts(env):
+    client, db, _ = env
+    _post(client, "/presence/config", dict(FULL_FORM, mode="test"))
+    db.set_state("presence_test:wifi:-55", "3")
+    _post(client, "/presence/config", dict(FULL_FORM, mode="test", cooldown_minutes="7"))
+    assert db.get_state("presence_test:wifi:-55") == "3"
+    _post(client, "/presence/config", dict(FULL_FORM, mode="test", min_rssi_wifi="-50"))
+    assert db.get_state("presence_test:wifi:-55") is None
+
+
+def test_armed_in_test_mode_does_not_look_like_live_protection(env):
+    client, db, _ = env
+    _post(client, "/presence/config", dict(FULL_FORM, mode="test"))
+    _post(client, "/presence/arm")
+    page = client.get("/presence?success=armed").text
+    assert "Armed, test only" in page
+    assert "nothing will alert" in page
+
+
+def test_no_allowlist_hides_the_mark_button_and_says_why(tmp_path):
+    cfg, db = _make(str(tmp_path), allowlist=False)
+    try:
+        client = TestClient(create_app(cfg, db), follow_redirects=False)
+        _sighting(db, MAC, -50, int(time.time()))
+        body = client.get("/presence/walk").text
+        assert "This is ours" not in body
+        assert "allowlist_path" in body
     finally:
         db.close()

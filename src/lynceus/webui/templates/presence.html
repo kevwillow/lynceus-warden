@@ -5,11 +5,12 @@
   <h2>home presence</h2>
 
   {% if success == "saved" %}<article role="status"><p>Settings saved. They apply to the next device the scanner hears.</p></article>
+  {% elif success == "saved_off" %}<article role="status"><p>Settings saved. <strong>Home presence is still off:</strong> turn on &ldquo;Home presence on&rdquo; and save again to use it.</p></article>
   {% elif success == "saved_resumed" %}<article role="status"><p>Settings saved. The schedule changed, so the manual arm or disarm was cancelled and the new schedule is in charge.</p></article>
-  {% elif success == "armed" %}<article role="status"><p>Armed.</p></article>
-  {% elif success == "disarmed" %}<article role="status"><p>Disarmed.</p></article>
+  {% elif success == "armed" %}<article role="status"><p>Armed{% if until_text %} until {{ until_text }}{% endif %}.{% if cfg and cfg.mode == "test" %} Test mode is on, so nothing will alert.{% endif %}</p></article>
+  {% elif success == "disarmed" %}<article role="status"><p>Disarmed{% if until_text %} until {{ until_text }}{% endif %}.</p></article>
   {% elif success == "resumed" %}<article role="status"><p>Back on the schedule.</p></article>
-  {% elif success == "household" %}<article role="status"><p>Marked as a household device. It will not raise presence alerts.</p></article>
+  {% elif success == "household" %}<article role="status"><p>Added to the allowlist. Nothing alerts on that address now, home presence or any other rule. Undo it on the <a href="/allowlist">allowlist</a> page.</p></article>
   {% elif success == "test_reset" %}<article role="status"><p>Test counts cleared.</p></article>
   {% endif %}
   {% if config_unreadable %}
@@ -26,11 +27,12 @@
   <article id="status">
     <header><strong>status</strong></header>
     {% if not cfg or not cfg.enabled %}
-      <p class="presence-state"><span class="badge-snoozed">off</span> Home presence is off.
+      <p class="presence-state"><span class="badge-snoozed">Off</span> Home presence is off.
         {% if not cfg %}Fill in the setup form below to turn it on.{% endif %}</p>
     {% else %}
       <p class="presence-state">
-        {% if state.armed %}<span class="badge-high">Armed</span>
+        {% if state.armed and cfg.mode == "test" %}<span class="badge-med">Armed, test only</span>
+        {% elif state.armed %}<span class="badge-high">Armed</span>
         {% else %}<span class="badge-low">Disarmed</span>{% endif %}
         {% if state.source == "override" %}
           Set by hand{% if until_text %} until {{ until_text }}, then the schedule takes over{% else %} until you change it{% endif %}.
@@ -41,7 +43,14 @@
         {% endif %}
       </p>
       {% if cfg.mode == "test" %}
-        <p>Test mode: matches are counted below and nothing alerts.</p>
+        {% if state.armed %}
+          <p><strong>Test mode: nothing alerts.</strong> Matches are counted below. Switch the mode to live when the counts look right.</p>
+        {% else %}
+          <p><strong>Test mode counts only while armed.</strong> Set a schedule or press Arm now to collect counts.</p>
+        {% endif %}
+      {% endif %}
+      {% if cfg.home_bssids and not bssid_seen_text %}
+        <p><strong>Home networks have no effect yet:</strong> Kismet has not reported which network any device is connected to.</p>
       {% endif %}
       <div class="presence-actions">
         <form method="post" action="/presence/arm">
@@ -59,7 +68,6 @@
           </form>
         {% endif %}
       </div>
-      <p><small>Times are the scanner&rsquo;s local time.</small></p>
     {% endif %}
   </article>
 
@@ -72,7 +80,7 @@
       <input type="hidden" name="_csrf" value="{{ csrf_token(request) }}">
 
       <label>
-        <input type="checkbox" role="switch" name="enabled"{% if form.enabled %} checked{% endif %}>
+        <input type="checkbox" name="enabled"{% if form.enabled %} checked{% endif %}>
         Home presence on
       </label>
 
@@ -86,12 +94,12 @@
 
       <div class="presence-cols">
         <label>Wi-Fi threshold (dBm)
-          <input type="text" inputmode="numeric" name="min_rssi_wifi" value="{{ form.min_rssi_wifi }}"
+          <input type="text" name="min_rssi_wifi" value="{{ form.min_rssi_wifi }}"
                  placeholder="-60" autocomplete="off" spellcheck="false">
           <small>Alert at this signal or stronger. Closer is stronger: -45 is near, -80 is far. Leave empty to ignore Wi-Fi.</small>
         </label>
         <label>BLE threshold (dBm)
-          <input type="text" inputmode="numeric" name="min_rssi_ble" value="{{ form.min_rssi_ble }}"
+          <input type="text" name="min_rssi_ble" value="{{ form.min_rssi_ble }}"
                  placeholder="-65" autocomplete="off" spellcheck="false">
           <small>Empty means BLE is not watched. Your own BLE gear changes address often, so try test mode first.</small>
         </label>
@@ -99,7 +107,7 @@
 
       <fieldset>
         <legend>Armed schedule</legend>
-        <small>Armed between these times every day. A window may run past midnight, like 22:00 to 06:00. Leave all empty to arm only by hand.</small>
+        <small>Armed between these times every day, by the scanner&rsquo;s clock (now {{ scanner_clock }}). A window may run past midnight, like 22:00 to 06:00. Leave all empty to arm only by hand.</small>
         {% for start, end in form.windows %}
           <div class="presence-window">
             <label>From <input type="time" name="window_start_{{ loop.index0 }}" value="{{ start }}"></label>
@@ -113,7 +121,7 @@
         <div class="presence-cols">
           <label>Quiet time after an alert (minutes)
             <input type="number" name="cooldown_minutes" min="0" max="1440" value="{{ form.cooldown_minutes }}">
-            <small>One alert per quiet time, so a group walking past is one notification.</small>
+            <small>One alert per quiet time, so a group walking past is one notification. The same device alerts at most once an hour.</small>
           </label>
           <label>Severity
             <select name="severity">
@@ -126,11 +134,11 @@
         <label>Home networks
           <textarea name="home_bssids" rows="3" spellcheck="false" autocomplete="off"
                     placeholder="0a:1b:2c:3d:4e:5f">{{ form.home_bssids }}</textarea>
-          <small>The MAC address (BSSID) of each of your own Wi-Fi access points, one per line.
-            Phones connected to them do not alert.
+          <small>The MAC address (BSSID) of each of your own Wi-Fi access points, one per line, every band and mesh point.
+            A Wi-Fi device connected to one of them does not alert. It does not help with BLE, or with a phone that is not connected.
             {% if cfg and cfg.home_bssids %}
               {% if bssid_seen_text %}Kismet last reported a connected network {{ bssid_seen_text }}.
-              {% else %}<strong>Kismet has not reported which network any device is connected to yet,</strong> so this list has no effect until it does.{% endif %}
+              {% else %}Kismet has not reported which network any device is connected to yet, so this list has no effect until it does.{% endif %}
             {% endif %}
           </small>
         </label>
@@ -142,7 +150,10 @@
 
   <article id="walk">
     <header><strong>walk test</strong></header>
-    <p>Devices heard in the last {{ walk_window_minutes }} minutes, strongest first. Walk to a door with your phone and watch its number: set the threshold a little weaker than what you see there.</p>
+    <p>Devices heard in the last {{ walk_window_minutes }} minutes, strongest first, with each one&rsquo;s latest signal.
+      Find your phone&rsquo;s address in its Wi-Fi settings for your network (on an iPhone, &ldquo;Private Wi-Fi Address&rdquo;).
+      Walk to each door, then set the threshold 5 to 10 dBm weaker (further from 0) than your phone read there:
+      a phone in a pocket with its screen off is weaker than one in your hand.</p>
     {% include "_presence_nearby.html" %}
     <p><a href="/presence/walk" role="button" class="presence-secondary">Start live walk test</a></p>
   </article>
@@ -150,12 +161,13 @@
   <article id="test-counts">
     <header><strong>test mode counts</strong></header>
     {% if counts %}
-      <p>What would have alerted{% if test_since_text %} since {{ test_since_text }}{% endif %}, by signal strength.
-        Raise the threshold (a number nearer 0) to drop the weaker rows.</p>
+      <p>How many times a device was heard at each strength while armed{% if test_since_text %}, since {{ test_since_text }}{% endif %}.
+        These are sightings, not alerts: live mode sends at most one alert per quiet time.
+        Raise the threshold (a number nearer 0) to drop the weaker rows. Changing a threshold clears these counts.</p>
       {% for radio, rows in counts.items() %}
         <table class="presence-counts">
           <caption>{{ "Wi-Fi" if radio == "wifi" else "BLE" }}</caption>
-          <thead><tr><th scope="col">Signal (dBm)</th><th scope="col">Would-be alerts</th></tr></thead>
+          <thead><tr><th scope="col">Signal (dBm)</th><th scope="col">Sightings</th></tr></thead>
           <tbody>
             {% for b, n in rows %}<tr><td>{{ b }} to {{ b + 4 }}</td><td>{{ n }}</td></tr>{% endfor %}
           </tbody>
@@ -166,7 +178,7 @@
         <button type="submit" class="presence-secondary">Clear test counts</button>
       </form>
     {% else %}
-      <p>No counts yet. In test mode, every device that would have alerted is counted here.</p>
+      <p>No counts yet. In test mode, every sighting that would have matched while armed is counted here.</p>
     {% endif %}
   </article>
 {% endblock %}

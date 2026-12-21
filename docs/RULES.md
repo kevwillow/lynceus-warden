@@ -181,7 +181,7 @@ restart.
 | setting | meaning |
 | --- | --- |
 | on / off | off by default |
-| mode | **test** counts what would have alerted, by signal strength, and sends nothing; **live** alerts |
+| mode | **test** counts matching sightings while armed, by signal strength, and sends nothing; **live** alerts |
 | Wi-Fi threshold | alert at this dBm or stronger (default -60); empty = Wi-Fi not watched |
 | BLE threshold | the same for BLE (default empty = not watched). BLE and Wi-Fi dBm at one distance differ, so each has its own |
 | armed schedule | up to 4 daily windows in the scanner's local time; a window may cross midnight (22:00 to 06:00). None = arm by hand only |
@@ -191,7 +191,9 @@ restart.
 
 **Arming.** "Arm now" and "Disarm now" last until the schedule next changes,
 then the schedule takes over again; with no schedule they last until you
-change them. "Follow the schedule" cancels them. While the scanner's clock is
+change them. Pressed when the schedule already agrees (Arm now at 05:45 under
+22:00 to 06:00), they last until the schedule comes back round to agree, so
+they are not undone minutes later. "Follow the schedule" cancels them. While the scanner's clock is
 untrusted (right after boot, before time sync), a manual arm or disarm does not
 expire.
 
@@ -199,13 +201,16 @@ expire.
 
 1. Turn it on in test mode with the default threshold.
 2. Open the walk test (`/presence/walk`, reloads every 5 seconds) on your phone,
-   walk to each door and note your phone's signal. Set the threshold a little
-   weaker (further from 0) than the weakest door reading.
+   walk to each door and note your phone's latest signal. Set the threshold 5 to
+   10 dBm weaker (further from 0) than the weakest door reading: a phone in a
+   pocket with its screen off reads weaker than one in your hand.
 3. Press "This is ours" on each household device the list shows. That writes a
    permanent MAC allowlist entry. Any allowlist entry, hard or soft, silences
    this rule, and so does a snooze on a device you are watching (`/watchful`).
-4. Leave it in test mode for a few days. The counts table shows what would have
-   alerted per 5 dBm band; if the weaker bands are busy, raise the threshold.
+4. Leave it in test mode, armed, for a few days. The counts table shows matching
+   sightings per 5 dBm band (sightings, not alerts: live mode sends at most one
+   per quiet time). If the weaker bands are busy, raise the threshold. Changing
+   a threshold clears the counts.
 5. Switch to live.
 
 **Limits.**

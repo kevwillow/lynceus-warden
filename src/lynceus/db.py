@@ -2828,17 +2828,23 @@ class Database:
             self._conn.execute("DELETE FROM poller_state WHERE key = ?", (key,))
 
     def strongest_recent_sightings(self, since_ts: int, limit: int = 50) -> list[dict]:
-        """One row per device heard since ``since_ts``: its strongest real RSSI.
+        """One row per device heard since ``since_ts``: its LATEST real RSSI,
+        strongest first.
 
-        For the home presence walk test. An RSSI of 0 or NULL is no reading and
-        is left out.
+        For the home presence walk test, where the operator walks away from
+        the scanner: a peak over the window would stay stuck at the reading
+        from where they started. An RSSI of 0 or NULL is no reading and is
+        left out.
         """
         rows = self._conn.execute(
-            "SELECT s.mac, MAX(s.rssi) AS rssi, MAX(s.ts) AS last_ts, "
-            "d.device_type, d.is_randomized, d.oui_vendor "
+            "SELECT s.mac, s.rssi AS rssi, s.ts AS last_ts, "
+            "d.device_type, d.is_randomized, d.oui_vendor, d.ble_name "
             "FROM sightings s JOIN devices d ON d.mac = s.mac "
-            "WHERE s.ts >= ? AND s.rssi IS NOT NULL AND s.rssi < 0 "
-            "GROUP BY s.mac ORDER BY rssi DESC, s.mac LIMIT ?",
+            "WHERE s.id = ("
+            "  SELECT s2.id FROM sightings s2 WHERE s2.mac = s.mac AND s2.ts >= ? "
+            "  AND s2.rssi IS NOT NULL AND s2.rssi < 0 ORDER BY s2.ts DESC, s2.id DESC LIMIT 1"
+            ") "
+            "ORDER BY rssi DESC, s.mac LIMIT ?",
             (since_ts, limit),
         ).fetchall()
         return [dict(r) for r in rows]

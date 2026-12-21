@@ -243,9 +243,26 @@ def load_override(db: Database) -> object:
         return raw  # is_armed logs it and treats it as no override
 
 
+def override_until(cfg: PresenceConfig, *, armed: bool, now_ts: int) -> int | None:
+    """When an Arm now / Disarm now pressed at ``now_ts`` should end.
+
+    At the schedule's next change, so the schedule takes over again. But when
+    the button agrees with what the schedule says right now (Arm now at 05:45
+    under 22:00-06:00), ending at that next change would undo it 15 minutes
+    later. It then lasts until the schedule comes back round to agree with it.
+    """
+    windows = cfg.windows()
+    first = next_boundary_ts(windows, now_ts)
+    if first is None:
+        return None
+    if armed == in_schedule(windows, _local_minute(now_ts)):
+        return next_boundary_ts(windows, first)
+    return first
+
+
 def set_override(db: Database, cfg: PresenceConfig, *, armed: bool, now_ts: int) -> dict:
-    """Arm or disarm now, until the schedule next changes (or indefinitely without one)."""
-    ov = {"armed": armed, "until": next_boundary_ts(cfg.windows(), now_ts)}
+    """Arm or disarm now; see ``override_until`` for how long it lasts."""
+    ov = {"armed": armed, "until": override_until(cfg, armed=armed, now_ts=now_ts)}
     db.set_state(OVERRIDE_KEY, json.dumps(ov))
     return ov
 

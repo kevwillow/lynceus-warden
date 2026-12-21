@@ -7,25 +7,34 @@
           <td>
             <span class="num presence-rssi">{{ d.rssi }}</span><br>
             {% if d.household %}<span class="badge-privacy-on">household</span>
-            {% elif d.would_alert %}<span class="badge-high">would alert</span>
+            {% elif d.over_threshold and d.enabled %}<span class="badge-high">would alert</span>
+            {% elif d.over_threshold %}<small>over threshold</small>
             {% elif d.threshold is none %}<small>not watched</small>
             {% else %}<small>too weak</small>{% endif %}
           </td>
           <td>
-            <a href="/devices/{{ d.mac }}" translate="no"><code>{{ d.mac }}</code></a><br>
+            <a href="/devices/{{ d.mac }}" translate="no"><code>{{ d.mac }}</code></a>{% if d.ble_name %} {{ d.ble_name }}{% endif %}<br>
             <small>{{ d.radio }}{% if d.is_randomized %}, randomized address{% endif %}{% if d.oui_vendor %}, {{ d.oui_vendor }}{% endif %}, heard {{ d.age }}s ago</small>
             {% if not d.household %}
-              <form method="post" action="/presence/household" class="presence-inline">
-                <input type="hidden" name="_csrf" value="{{ csrf_token(request) }}">
-                <input type="hidden" name="mac" value="{{ d.mac }}">
-                <button type="submit" class="presence-secondary">This is ours</button>
-              </form>
+              {% if allowlist_configured %}
+                <form method="post" action="/presence/household" class="presence-inline">
+                  <input type="hidden" name="_csrf" value="{{ csrf_token(request) }}">
+                  <input type="hidden" name="mac" value="{{ d.mac }}">
+                  <button type="submit" class="presence-secondary">This is ours</button>
+                </form>
+                {% if d.radio == "BLE" %}<small>BLE addresses change often; this may not last.</small>{% endif %}
+              {% endif %}
             {% endif %}
           </td>
         </tr>
       {% endfor %}
     </tbody>
   </table>
+  {% if allowlist_configured %}
+    <p><small>&ldquo;This is ours&rdquo; adds the address to the allowlist, which silences every rule for it, not only home presence. Undo it on the <a href="/allowlist">allowlist</a> page.</small></p>
+  {% else %}
+    <p><small>To mark devices as yours, set <code>allowlist_path</code> in <code>lynceus.yaml</code> first.</small></p>
+  {% endif %}
 {% else %}
   <p>Nothing heard in the last {{ walk_window_minutes }} minutes.</p>
 {% endif %}

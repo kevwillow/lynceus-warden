@@ -260,3 +260,18 @@ def test_next_boundary_is_where_the_armed_state_really_flips_across_dst():
         else:
             os.environ["TZ"] = orig
         time.tzset()
+
+
+def test_arm_now_while_the_schedule_is_already_armed_holds_past_its_end():
+    """Arm now at 05:45 under 22:00-06:00 must not lapse 15 minutes later."""
+    cfg = presence.PresenceConfig(schedule=["22:00-06:00"])
+    now = _local_ts(5, 45)
+    assert presence.override_until(cfg, armed=True, now_ts=now) == _local_ts(22, 0)
+    assert presence.override_until(cfg, armed=False, now_ts=now) == _local_ts(6, 0)
+
+
+def test_disarm_now_while_already_disarmed_holds_through_the_next_window():
+    cfg = presence.PresenceConfig(schedule=["22:00-06:00"])
+    now = _local_ts(21, 45)
+    assert presence.override_until(cfg, armed=False, now_ts=now) == _local_ts(6, 0, day=16)
+    assert presence.override_until(cfg, armed=True, now_ts=now) == _local_ts(22, 0)
