@@ -157,17 +157,29 @@ def test_arm_and_disarm_need_a_saved_config(env):
     assert _post(client, "/presence/disarm").status_code == 404
 
 
-def test_arm_stores_an_override_until_the_next_schedule_change(env):
+@pytest.mark.parametrize(
+    ("hour", "schedule_armed"),
+    [(12, False), (3, True)],  # schedule is 22:00-06:00 local
+)
+def test_arm_stores_an_override_until_the_right_schedule_change(
+    env, monkeypatch, hour, schedule_armed
+):
+    """Arm against the schedule lasts to the next flip; Arm that agrees with
+    it lasts through the next flip (to the one after). Pinned clock: an
+    earlier version read the wall clock and failed when CI ran at 03:30."""
     client, db, _ = env
     _post(client, "/presence/config", FULL_FORM)
-    before = int(time.time())
+    now = int(time.mktime((2026, 12, 15, hour, 0, 0, 0, 0, -1)))
+    monkeypatch.setattr(time, "time", lambda: float(now))
+    cfg = presence.load_config(db)
+    assert presence.in_schedule(cfg.windows(), hour * 60) is schedule_armed
     r = _post(client, "/presence/arm")
     assert r.status_code == 303
     ov = presence.load_override(db)
     assert ov["armed"] is True
-    cfg = presence.load_config(db)
-    expected = presence.next_boundary_ts(cfg.windows(), before)
-    assert ov["until"] in (expected, presence.next_boundary_ts(cfg.windows(), int(time.time())))
+    first = presence.next_boundary_ts(cfg.windows(), now)
+    expected = presence.next_boundary_ts(cfg.windows(), first) if schedule_armed else first
+    assert ov["until"] == expected
     assert "Armed" in client.get("/presence").text
 
 
