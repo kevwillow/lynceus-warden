@@ -86,10 +86,10 @@ from that: this says what the database holds, not where the device was.</p>
   this computer's map app; nothing in this file contacts a map service.
   {% if excluded.sightings_without_position %}
   Sightings in this window with no position: {{ excluded.sightings_without_position }}
-  (GPS recording off, no GPS fix, or heard by the BLE bridge).
+  (GPS recording off, no GPS fix, position deleted, or heard by the BLE bridge).
   {% endif %}
   {% if excluded.gps_places_over_cap %}
-  Further places in the database, not listed here: {{ excluded.gps_places_over_cap }}. The full export has every one.
+  Further places in the database, not listed here: {{ excluded.gps_places_over_cap }}. data/sightings.csv or a full export without dates has more.
   {% endif %}
 </p>
 <table>
@@ -104,7 +104,8 @@ from that: this says what the database holds, not where the device was.</p>
   {% endfor %}
 </table>
 {% else %}
-<p class="empty">No GPS positions were recorded for this device in this window.
+<p class="empty">No GPS positions are stored for this device in this window: none was
+recorded, or the stored positions were deleted.
 Positions are stored only while "GPS with every sighting" is on in the settings
 page and the scanner has a GPS fix.</p>
 {% endif %}
@@ -289,7 +290,7 @@ the adapter had dropped, or the operator was not there. Reading a gap as
 "it stopped following me" is reading an artifact of the recording.</p>
 
 <h3>4. GPS is the receiver's position, not the device's</h3>
-<p>Coordinates recorded with an evidence snapshot are where the recording sensor
+<p>Every coordinate here is where the recording sensor
 was at that moment. They are not a fix on the observed device, which broadcasts
 no position. The two are close enough to be worth recording and they are not the
 same thing.</p>

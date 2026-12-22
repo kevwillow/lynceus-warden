@@ -8,13 +8,14 @@ zip in memory; this has no cap because it streams rows straight to disk. See
 from __future__ import annotations
 
 import argparse
+import signal
 import sqlite3
 import sys
 import time
 from pathlib import Path
 
 from .. import paths
-from ..db import Database
+from ..db import Database, is_lynceus_database
 from ..export_all import BundleExists, write_directory
 from .export_case import _parse_date, _parse_until
 
@@ -64,7 +65,27 @@ def _fail(message: str) -> int:
     return 1
 
 
+def _exit_on_signal(signum, _frame) -> None:
+    raise SystemExit(128 + signum)
+
+
 def main(argv: list[str] | None = None) -> int:
+    # A plain SIGTERM, or SIGHUP from a dropped SSH session, skips every cleanup
+    # and would leave a half-written copy of the data behind in a hidden folder.
+    # One that is being ignored (nohup) stays ignored.
+    ours = [
+        s for s in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(s) == signal.SIG_DFL
+    ]
+    for s in ours:
+        signal.signal(s, _exit_on_signal)
+    try:
+        return _run(argv)
+    finally:
+        for s in ours:
+            signal.signal(s, signal.SIG_DFL)
+
+
+def _run(argv: list[str] | None) -> int:
     args = _build_parser().parse_args(argv)
     if args.db is not None:
         db_path = args.db
@@ -83,6 +104,8 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = (args.out or Path.cwd()).expanduser()
     db = None
     try:
+        if not is_lynceus_database(db_path):
+            return _fail(f"{db_path} is not a Lynceus database. Nothing was changed.")
         db = Database(db_path)
         root, digest = write_directory(
             db,

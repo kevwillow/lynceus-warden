@@ -6714,6 +6714,7 @@ def create_app(
         counts = export_all.count_rows(db, since_ts=since_ts, until_ts=until_ts)
         now_ts = int(time.time())
         payload = None
+        why = f"That is {sum(counts.values()):,} rows, more than"
         if sum(counts.values()) <= export_all.MAX_WEB_ROWS:
             try:
                 payload = export_all.build_zip_bytes(
@@ -6721,6 +6722,7 @@ def create_app(
                 )
             except export_all.ExportTooLarge:
                 logger.info("full export refused: over the web size limit")
+                why = "That is over 64 MB, more than"
         if payload is None:
             return app.state.templates.TemplateResponse(
                 request=request,
@@ -6729,7 +6731,7 @@ def create_app(
                     "version": __version__,
                     "active": "export",
                     "message": (
-                        f"That is {sum(counts.values()):,} rows, more than this page can "
+                        f"{why} this page can "
                         "build in memory. Pick a shorter date range, or export from the "
                         "command line, which writes straight to disk: "
                         "lynceus-export-all --out <directory>"
@@ -6749,7 +6751,7 @@ def create_app(
         )
 
     @app.get("/settings", response_class=HTMLResponse)
-    def settings_view(request: Request, gps: str | None = None, n: int | None = None):
+    def settings_view(request: Request, gps: str | None = None):
         now = time.time()
         kismet_status = _get_kismet_status(app, now)
         ctx = _build_settings_context(
@@ -6762,22 +6764,28 @@ def create_app(
                 "version": __version__,
                 "active": "settings",
                 "gps_notice": (
-                    gps if gps in ("on", "off", "cleared", "cleared-busy") else None
+                    gps
+                    if gps in ("on", "off", "cleared", "cleared-busy", "locked")
+                    else None
                 ),
-                "gps_cleared": n if gps in ("cleared", "cleared-busy") else None,
                 **ctx,
             },
         )
+
+    def _gps_notice(notice: str) -> RedirectResponse:
+        return RedirectResponse(f"/settings?gps={notice}#sighting-gps", status_code=303)
 
     @app.post("/settings/sighting-gps")
     async def settings_sighting_gps_post(request: Request):
         form = await request.form()
         on = form.get("on") == "1"
-        gps_setting.set_enabled(db, on)
+        try:
+            gps_setting.set_enabled(db, on)
+        except sqlite3.OperationalError:
+            logger.warning("GPS per sighting not changed: the database was locked")
+            return _gps_notice("locked")
         logger.info("GPS per sighting turned %s from the web UI", "on" if on else "off")
-        return RedirectResponse(
-            f"/settings?gps={'on' if on else 'off'}#sighting-gps", status_code=303
-        )
+        return _gps_notice("on" if on else "off")
 
     @app.post("/settings/sighting-gps/clear")
     async def settings_sighting_gps_clear_post(request: Request):
@@ -6787,12 +6795,13 @@ def create_app(
                 status_code=400,
                 detail="tick the box to confirm: this deletes every stored position",
             )
-        n, scrubbed = gps_setting.clear_coordinates(db)
+        try:
+            n, scrubbed = gps_setting.clear_coordinates(db)
+        except sqlite3.OperationalError:
+            logger.warning("stored positions not deleted: the database was locked")
+            return _gps_notice("locked")
         logger.info("deleted %d stored sighting positions from the web UI", n)
-        notice = "cleared" if scrubbed else "cleared-busy"
-        return RedirectResponse(
-            f"/settings?gps={notice}&n={n}#sighting-gps", status_code=303
-        )
+        return _gps_notice("cleared" if scrubbed else "cleared-busy")
 
     def _render_allowlist(
         request: Request,

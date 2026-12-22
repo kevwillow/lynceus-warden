@@ -42,3 +42,7 @@ def test_real_numbers_are_written_as_numbers(value, text):
 @pytest.mark.parametrize("value", [True, float("-inf"), float("nan")])
 def test_bools_and_non_finite_floats_are_not_treated_as_numbers(value):
     assert csv_safe_cell(value) == csv_safe_cell(str(value))
+
+
+def test_a_leading_line_feed_does_not_hide_a_formula():
+    assert csv_safe_cell("\n=1+1") == "'\n=1+1"

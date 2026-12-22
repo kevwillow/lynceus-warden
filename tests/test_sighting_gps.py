@@ -257,7 +257,7 @@ def test_case_file_html_lists_positions_with_a_geo_link_and_no_web_map(db):
 def test_case_file_without_positions_says_so(db):
     db.insert_sighting(M, T, -50, None, "default")
     html = build_artifacts(build_case_file(db, M, now_ts=T + 9000))["case-file.html"].decode()
-    assert "No GPS positions were recorded" in html
+    assert "none was recorded, or the stored positions were deleted" in " ".join(html.split())
 
 
 # --- deletion is real --------------------------------------------------------
@@ -320,3 +320,14 @@ def test_case_file_says_when_a_record_is_dated_after_it_was_made(db):
     for name in ("README.txt", "case-file.html"):
         text = " ".join(art[name].decode().replace("</strong>", "").split())
         assert "1 record(s) here are dated after this file was made" in text, name
+
+
+def test_case_file_keeps_a_coordinate_that_looks_like_a_bare_address(db):
+    """Twelve decimals is twelve hex digits; the address sweep blanked them."""
+    db.insert_sighting(M, T, -50, None, "default", gps=(42.360123456789, -71.060123456789, None))
+    other = "020000000009"
+    db.add_alert(T, "r", M, f"seen with 1.{other[:-1]}a and {other}.", "low")
+    art = build_artifacts(build_case_file(db, M, now_ts=T + 9000))
+    assert "42.360123456789,-71.060123456789" in art["data/sightings.csv"].decode()
+    everything = b"".join(art.values()).decode()
+    assert other not in everything and f"{other[:-1]}a" not in everything

@@ -94,7 +94,7 @@ def test_clear_with_confirm_deletes_every_coordinate(env):
     r = _post(client, "/settings/sighting-gps/clear", {"confirm": "yes"})
     assert r.status_code == 303
     assert db._conn.execute("SELECT gps_lat FROM sightings").fetchone()[0] is None
-    assert "Deleted 1 stored position" in client.get(r.headers["location"]).text
+    assert "stored positions were deleted" in client.get(r.headers["location"]).text
 
 
 def test_page_says_when_deleted_values_are_still_in_the_log_file(env, monkeypatch):
@@ -109,5 +109,22 @@ def test_page_says_when_deleted_values_are_still_in_the_log_file(env, monkeypatc
     finally:
         reader.close()
     page = client.get(r.headers["location"]).text
-    assert "Deleted 1 stored position" in page
+    assert "stored positions were deleted" in page
     assert "Restart every Lynceus service" in page
+
+
+@pytest.mark.parametrize("path", ["/settings/sighting-gps", "/settings/sighting-gps/clear"])
+def test_a_locked_database_changes_nothing_and_says_so(env, path):
+    client, db = env
+    db.insert_sighting(MAC, T, -50, None, "default", gps=(42.36, -71.06, None))
+    writer = sqlite3.connect(db._conn.execute("PRAGMA database_list").fetchone()["file"])
+    writer.execute("BEGIN IMMEDIATE")
+    db._conn.execute("PRAGMA busy_timeout = 50")
+    try:
+        r = _post(client, path, {"on": "1", "confirm": "yes"})
+    finally:
+        writer.close()
+    assert r.status_code == 303
+    assert "nothing was changed" in client.get(r.headers["location"]).text
+    assert gps_setting.is_enabled(db) is False
+    assert db.sighting_gps_summary()["count"] == 1

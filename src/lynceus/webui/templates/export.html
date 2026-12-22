@@ -11,7 +11,7 @@
       {{ "{:,}".format(counts.devices) }} device{{ "" if counts.devices == 1 else "s" }}, {{ "{:,}".format(counts.sightings) }} sighting{{ "" if counts.sightings == 1 else "s" }} and {{ "{:,}".format(counts.alerts) }} alert{{ "" if counts.alerts == 1 else "s" }}.
       The download is one zip: those rows as CSV, a
       README, and a SHA-256 manifest that shows later whether any file was changed. It leaves out the evidence
-      behind alerts, which is in each device's case file, and it is not a backup.
+      behind alerts, which is in each device's case file unless you marked it do not publish, and it is not a backup.
     </p>
     <p>
       It holds every device the scanner heard, including neighbours and passers-by.
@@ -36,7 +36,7 @@
       <button type="submit">Download export</button>
     </form>
     <p><small>
-      This page builds the zip in memory and stops at {{ "{:,}".format(max_rows) }} rows. For more, run
+      This page builds the zip in memory and stops at {{ "{:,}".format(max_rows) }} rows or 64 MB. For more, run
       <code>lynceus-export-all --out &lt;directory&gt;</code> on the scanner.
     </small></p>
   </article>

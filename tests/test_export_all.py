@@ -5,7 +5,11 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
+import signal
+import sqlite3
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -15,6 +19,7 @@ from starlette.testclient import TestClient
 from lynceus import export_all
 from lynceus.casefile.manifest import build_manifest
 from lynceus.cli import export_all as cli
+from lynceus.cli import export_case
 from lynceus.config import Config
 from lynceus.db import Database
 from lynceus.webui.app import create_app
@@ -318,3 +323,65 @@ def test_readme_counts_rows_dated_after_the_export(db):
     assert "2 row(s) are dated after this export was made" in readme
     assert "to the time of export" not in readme
     assert len(_rows(art, "data/sightings.csv")) == 5  # kept, not dropped
+
+
+@pytest.mark.parametrize("command", [cli, export_case])
+@pytest.mark.parametrize("kind", ["empty", "another program's"])
+def test_a_file_that_is_not_ours_is_refused_and_left_alone(tmp_path, capsys, command, kind):
+    path = tmp_path / "other.db"
+    path.touch()
+    if kind != "empty":
+        conn = sqlite3.connect(path)
+        conn.execute("CREATE TABLE customers (id)")
+        conn.commit()
+        conn.close()
+    before = path.read_bytes()
+    args = ["--db", str(path), "--out", str(tmp_path / "out")]
+    assert command.main([A, *args] if command is export_case else args) == 1
+    assert "not a Lynceus database" in capsys.readouterr().err
+    assert path.read_bytes() == before
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP])
+def test_being_killed_leaves_no_partial_export(db, tmp_path, monkeypatch, signum):
+    def killed(**kw):
+        os.kill(os.getpid(), signum)
+        time.sleep(5)
+
+    previous = signal.getsignal(signum)
+    monkeypatch.setattr(export_all, "_readme", killed)
+    out = tmp_path / "out"
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--db", str(tmp_path / "x.db"), "--out", str(out)])
+    assert exc.value.code == 128 + signum
+    assert list(out.iterdir()) == []
+    assert signal.getsignal(signum) == previous
+
+
+def test_force_keeps_an_export_that_was_edited(db, tmp_path, capsys):
+    out, root = _out(tmp_path)
+    with (root / "data" / "alerts.csv").open("a") as fh:
+        fh.write("my notes\n")
+    args = ["--db", str(tmp_path / "x.db"), "--out", str(out), "--force"]
+    assert cli.main(args) == 1
+    assert "not an unmodified lynceus export" in capsys.readouterr().err
+    assert "my notes" in (root / "data" / "alerts.csv").read_text()
+
+
+def test_the_size_limit_page_blames_the_size(web, monkeypatch):
+    monkeypatch.setattr(export_all, "MAX_WEB_BYTES", 100)
+    page = web.get("/export.zip").text
+    assert "over 64 MB" in page and "rows, more than" not in page
+    assert "64 MB" in web.get("/export").text
+
+
+def test_zip_entries_are_readable_after_unzip(db):
+    zf = zipfile.ZipFile(io.BytesIO(export_all.build_zip_bytes(db, now_ts=NOW)))
+    assert {i.external_attr >> 16 for i in zf.infolist()} == {0o644}
+
+
+def test_readme_warns_about_spreadsheets_and_withheld_evidence(db):
+    readme = " ".join(_build(db, now_ts=NOW)["README.txt"].decode().split())
+    assert "set every column to text" in readme
+    assert "marked do not publish" in readme

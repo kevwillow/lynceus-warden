@@ -27,10 +27,12 @@ from .render import render_html
 #: loose: this is a net, not a parser. ⛔ The hyphen and bare forms must not
 #: touch a hyphen or another hex digit on either side, or the last segment of
 #: every 128-bit UUID (8-4-4-4-12) is caught as a bare MAC.
+#: Twelve decimals of a number (a GPS position) are not an address either.
 _MAC_SHAPED = re.compile(
+    r"(?!(?<=[0-9]\.)[0-9]{12}(?![0-9a-fA-F-]))(?:"
     r"\b[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}\b"
     r"|(?<![0-9a-fA-F-])[0-9a-fA-F]{2}(?:-[0-9a-fA-F]{2}){5}(?![0-9a-fA-F-])"
-    r"|(?<![0-9a-fA-F-])[0-9a-fA-F]{12}(?![0-9a-fA-F-])"
+    r"|(?<![0-9a-fA-F-])[0-9a-fA-F]{12}(?![0-9a-fA-F-]))"
 )
 
 #: What replaces an address the document is not allowed to disclose.
@@ -218,9 +220,12 @@ def _readme(case) -> bytes:
         f"  {MANIFEST_NAME}            a SHA-256 for every other file in this bundle.",
         "  data/                    the underlying rows as CSV, so the document can be",
         "                           checked rather than taken on trust. Text that starts",
-        "                           with = + - @ or a tab has a ' put in front of it, so a",
+        "                           with = + - @, a tab or a line break has a ' put in",
+        "                           front of it, so a",
         "                           spreadsheet does not run it as a formula. The ' is not",
-        "                           part of what was recorded.",
+        "                           part of what was recorded. When opening these in a",
+        "                           spreadsheet, set every column to text, or it may",
+        "                           change names that look like numbers or dates.",
         "  evidence/                the captured record for each alert, as JSON.",
         "",
         "THIS BUNDLE IS SENSITIVE",

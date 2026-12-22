@@ -137,7 +137,8 @@ Window: {window}.
 Rows: devices {counts["devices"]}, sightings {counts["sightings"]}, alerts {counts["alerts"]}.
 
 Files
-  data/devices.csv     every device sighted or alerted on in the window. first_seen,
+  data/devices.csv     every device, or with dates, each one sighted or
+                       alerted on between them. first_seen,
                        last_seen and sighting_count cover the device's whole history;
                        the exported_ columns cover only the sightings in this export
   data/sightings.csv   every time the scanner heard a device: signal strength, network
@@ -149,15 +150,18 @@ Files
 
 Times are unix seconds, with a UTC copy in the column after each one.
 
-Text that starts with = + - @ or a tab has a ' put in front of it, so that a
-spreadsheet shows it instead of running it as a formula. The ' is not part of what
-was recorded: a network named -home is written as '-home.
+Text that starts with = + - @, a tab or a line break has a ' put in front of it, so
+that a spreadsheet shows it instead of running it as a formula. The ' is not part of
+what was recorded: a network named -home is written as '-home. When opening these in
+a spreadsheet, set every column to text, or it may change names that look like
+numbers or dates.
 
 Not included
   Evidence records (the captured radio data behind an alert), the history of who
   acknowledged what, the watchlist, the allowlist, the rules, and the home presence
   settings (your schedule and home networks). Evidence is in each device's case
-  file. This is not a backup: to back up, copy the database.
+  file, except what you marked do not publish. This is not a backup: to back up, copy
+  the database.
 
   Sightings older than sightings_retention_days, if that is set, were deleted before
   this export and cannot be in it.
@@ -238,6 +242,7 @@ def build_zip_bytes(
         def open_file(name: str):
             info = zipfile.ZipInfo(filename=f"{root}/{name}", date_time=_ZIP_EPOCH)
             info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
             return zf.open(info, "w")
 
         _write_bundle(
@@ -252,7 +257,7 @@ def build_zip_bytes(
 
 
 def _is_our_bundle(root: Path) -> bool:
-    """True only when the directory holds exactly one of these exports."""
+    """True only when the directory holds one of these exports, unedited."""
     if root.is_symlink() or not root.is_dir():
         return False
     found = {str(p.relative_to(root)) for p in root.rglob("*") if not p.is_dir() or p.is_symlink()}
@@ -260,7 +265,13 @@ def _is_our_bundle(root: Path) -> bool:
         return False
     try:
         manifest = json.loads((root / MANIFEST_NAME).read_text(encoding="utf-8"))
-        return set(manifest["files"]) == _FILES and "manifest_sha256" in manifest
+        if set(manifest["files"]) != _FILES or "manifest_sha256" not in manifest:
+            return False
+        for name, entry in manifest["files"].items():
+            with (root / name).open("rb") as fh:
+                if hashlib.file_digest(fh, "sha256").hexdigest() != entry["sha256"]:
+                    return False
+        return True
     except (OSError, ValueError, KeyError, TypeError):
         return False
 

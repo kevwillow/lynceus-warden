@@ -548,6 +548,23 @@ _EXPORT_SQL = {
 }
 
 
+def is_lynceus_database(path: str | Path) -> bool:
+    """True when ``path`` holds a Lynceus database. Never writes to it.
+
+    ``Database()`` runs migrations, so opening an empty file or another
+    program's database would turn it into one of ours.
+    """
+    conn = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        return conn.execute("SELECT 1 FROM schema_migrations LIMIT 1").fetchone() is not None
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc):
+            return False
+        raise
+    finally:
+        conn.close()
+
+
 def export_query(table: str, since_ts: int | None, until_ts: int | None) -> tuple[str, dict]:
     """SQL and parameters for one exported table, to run on a unit's connection."""
     sql = _EXPORT_SQL[table].replace(
