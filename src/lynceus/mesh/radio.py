@@ -12,7 +12,7 @@ import queue
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -21,8 +21,9 @@ logger = logging.getLogger(__name__)
 REOPEN_SECONDS = 30
 _OPEN_TIMEOUT_S = 60
 #: The library waits without a limit for space in the radio's queue, both to
-#: send and to close. A working radio takes a packet well within this. Together
-#: they stay under systemd's 90 second stop limit.
+#: send and to close, and for the serial port to empty when it opens one. A
+#: working radio needs far less than these.
+OPEN_LIMIT_S = 120
 SEND_TIMEOUT_S = 60
 CLOSE_TIMEOUT_S = 15
 #: Packets waiting to be handled. Beyond this new ones are dropped: an outpost
@@ -33,7 +34,7 @@ _INBOX_MAX = 200
 _PUBLIC_KEY_START = bytes.fromhex("d4f1bb3a20290759f0bcffabcf4e69")
 
 
-class RadioStuck(Exception):
+class RadioStuck(OSError):
     """The radio stopped answering and the library is still waiting for it.
 
     That thread cannot be stopped and it keeps the serial port, so opening the
@@ -52,12 +53,12 @@ def exit_stuck(exc: RadioStuck) -> None:
 
 def _within(seconds: float, call: Callable[[], object], doing: str) -> None:
     """Run ``call`` on its own thread. ``RadioStuck`` when it takes too long."""
-    failure: list[Exception] = []
+    failure: list[BaseException] = []
 
     def run() -> None:
         try:
             call()
-        except Exception as exc:  # noqa: BLE001 - raised again below
+        except BaseException as exc:  # noqa: BLE001 - raised again below, SystemExit too
             failure.append(exc)
 
     thread = threading.Thread(target=run, name="mesh-radio", daemon=True)
@@ -67,6 +68,22 @@ def _within(seconds: float, call: Callable[[], object], doing: str) -> None:
         raise RadioStuck(f"the radio did not answer within {seconds:g}s while {doing}")
     if failure:
         raise failure[0]
+
+
+def _open_serial(port: str):
+    """The library's interface to the radio on ``port``."""
+    from meshtastic.serial_interface import SerialInterface
+
+    opened = []
+    try:
+        _within(
+            OPEN_LIMIT_S,
+            lambda: opened.append(SerialInterface(devPath=port, timeout=_OPEN_TIMEOUT_S)),
+            "opening",
+        )
+    except SystemExit as exc:  # the library exits the process on some errors
+        raise OSError(f"the radio library gave up on {port}") from exc
+    return opened[0]
 
 
 @dataclass(frozen=True)
@@ -93,7 +110,6 @@ class MeshtasticRadio:
     """A radio on a serial port. Direct, PKC-encrypted messages on channel 0 only."""
 
     def __init__(self, port: str) -> None:
-        from meshtastic.serial_interface import SerialInterface
         from pubsub import pub
 
         self.inbox: queue.Queue[Packet] = queue.Queue(maxsize=_INBOX_MAX)
@@ -103,10 +119,7 @@ class MeshtasticRadio:
         pub.subscribe(self._on_receive, "meshtastic.receive")
         pub.subscribe(self._on_lost, "meshtastic.connection.lost")
         try:
-            self._iface = SerialInterface(devPath=port, timeout=_OPEN_TIMEOUT_S)
-        except SystemExit as exc:  # the library exits the process on some errors
-            self.close()
-            raise OSError(f"the radio library gave up on {port}") from exc
+            self._iface = _open_serial(port)
         except BaseException:
             self.close()
             raise
@@ -184,16 +197,12 @@ class RadioFacts:
 @contextmanager
 def open_radio(port: str) -> Iterator:
     """The library's own interface to the radio on ``port``, closed afterwards."""
-    from meshtastic.serial_interface import SerialInterface
-
-    try:
-        iface = SerialInterface(devPath=port, timeout=_OPEN_TIMEOUT_S)
-    except SystemExit as exc:  # the library exits the process on some errors
-        raise OSError(f"the radio library gave up on {port}") from exc
+    iface = _open_serial(port)
     try:
         yield iface
     finally:
-        iface.close()
+        with suppress(RadioStuck):  # the caller has what it came for
+            _within(CLOSE_TIMEOUT_S, iface.close, "closing")
 
 
 def inspect_radio(port: str) -> RadioFacts:
@@ -247,6 +256,8 @@ class RadioLink:
             self._radio = self._open_radio()
         except ImportError:
             raise  # no library: retrying cannot help
+        except RadioStuck:
+            raise
         except Exception as exc:  # noqa: BLE001 - serial, library and OS errors alike
             self._mark_down(str(exc) or type(exc).__name__)
             return None

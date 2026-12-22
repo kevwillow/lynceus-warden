@@ -742,6 +742,51 @@ def test_a_lost_radio_that_will_not_close_is_not_ignored(clock, monkeypatch):
         never.set()
 
 
+def test_a_stuck_send_ends_the_service_even_if_the_radio_would_close(db, store, clock):
+    from lynceus.mesh.radio import RadioStuck
+
+    def stuck(data):
+        raise RadioStuck("the radio did not answer")
+
+    _alert(db)
+    with pytest.raises(RadioStuck):
+        _bridge(db, clock, FakeRadio(on_send=stuck)).step()
+    radio = FakeRadio(on_send=stuck)
+    radio.inbox.put(_al())
+    with pytest.raises(RadioStuck):
+        _collector(store, clock, radio).step()
+    assert len(store.events()) == 1
+
+
+@pytest.mark.parametrize("how", ["hangs", "exits"])
+def test_opening_a_hung_radio_has_a_limit(clock, monkeypatch, caplog, how):
+    """After a restart the radio can still be hung, and then opening it hangs too."""
+    serial_interface = pytest.importorskip("meshtastic.serial_interface")
+    from lynceus.mesh import radio as radio_mod
+
+    never = threading.Event()
+
+    def open_it(devPath, timeout):
+        if how == "exits":
+            sys.exit("no radio here")
+        never.wait()
+
+    monkeypatch.setattr(serial_interface, "SerialInterface", open_it)
+    monkeypatch.setattr(radio_mod, "OPEN_LIMIT_S", 0.2)
+    link = RadioLink(lambda: radio_mod.MeshtasticRadio("/dev/x"), monotonic=clock)
+    try:
+        if how == "exits":
+            assert link.get() is None  # an ordinary failure: tried again later
+            assert "gave up on /dev/x" in caplog.text
+        else:
+            with pytest.raises(radio_mod.RadioStuck):
+                link.get()
+            with pytest.raises(OSError, match="did not answer"):
+                radio_mod.inspect_radio("/dev/x")  # what setup and the doctor use
+    finally:
+        never.set()
+
+
 # --- alert numbers used twice, and pushes that fail -------------------------------
 
 
@@ -860,8 +905,8 @@ def test_a_push_that_cannot_be_recorded_is_not_sent_again(store, clock, caplog):
 
 
 @pytest.mark.parametrize("service", [bridge_mod, collector_mod])
-def test_debug_logging_never_includes_what_the_radio_library_logs(tmp_path, monkeypatch, service):
-    """At DEBUG the library logs every message from the radio, its private key included."""
+def test_the_log_never_includes_what_the_radio_library_logs(tmp_path, monkeypatch, service):
+    """The library logs messages from the radio, its private key included."""
     pytest.importorskip("meshtastic")
     library = logging.getLogger("meshtastic")
     monkeypatch.setattr(library, "level", library.level)
@@ -872,8 +917,7 @@ def test_debug_logging_never_includes_what_the_radio_library_logs(tmp_path, monk
         library.setLevel(logging.NOTSET)
         service.main(["--config", _yaml(tmp_path, "log_level: DEBUG\n")])
         child = logging.getLogger("meshtastic.mesh_interface")
-        assert not child.isEnabledFor(logging.DEBUG)
-        assert child.isEnabledFor(logging.INFO)
+        assert not child.isEnabledFor(logging.ERROR)  # used for messages it cannot read
     finally:
         logging.getLogger().setLevel(root_level)
         library.setLevel(logging.NOTSET)

@@ -17,7 +17,8 @@ lose or repeat it. Not tested: range, several outposts, and the systemd services
   encryption flaw, CVE-2025-53627). Below 2.5 it cannot work.
 - Two boxes with Lynceus installed. The **outpost** detects and sends. The **collector** receives,
   stores each alert once, and pushes it to ntfy if ntfy is configured there. A push that fails is
-  tried again every minute for a day. After a crash the same push can arrive twice.
+  tried again every minute until the alert is a day old. After a crash the same push can arrive twice.
+  If an outpost comes back before the notice that it was unreachable got through, neither is sent.
 
 ## Set it up
 
@@ -183,7 +184,7 @@ sudo journalctl -u lynceus-mesh-bridge -n 50
 |---|---|
 | `the mesh extra is not installed` | Run step 1 again with `--with-mesh`. |
 | `radio unavailable` | Check the port path, the cable (some only charge) and that no phone app or `meshtastic` command holds the port. It keeps trying every 30 seconds, and alerts wait. |
-| `the radio did not answer within 60s` | The radio hung. The service exits and systemd starts it again after 30 seconds; no alert is lost. If it keeps happening, unplug the radio and plug it back in. |
+| `the radio did not answer within …` | The radio hung. The service exits and systemd starts it again after 30 seconds; no alert is lost. If it keeps happening, unplug the radio and plug it back in. |
 | `used alert number … again` | The outpost's database was restored from a backup, so its numbering started again from there. The collector keeps both alerts. |
 | The unit fails with status `216/GROUP` | Your system has no `dialout` group. Run `sudo systemctl edit lynceus-mesh-bridge` and set `SupplementaryGroups=` to the group that owns the port. |
 | `cannot use the key` | The message says which file and why. The service reads it as the `lynceus` user. |

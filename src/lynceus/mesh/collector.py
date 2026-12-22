@@ -408,6 +408,8 @@ class Collector:
             return
         try:
             radio.send(ack, packet.from_num)
+        except RadioStuck:
+            raise
         except Exception as exc:  # noqa: BLE001 - serial and library errors alike
             self.link.drop(f"sending failed: {exc}")
 

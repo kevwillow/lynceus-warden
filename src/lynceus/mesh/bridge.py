@@ -99,6 +99,8 @@ class Bridge:
     def _send(self, radio: Radio, data: bytes) -> bool:
         try:
             radio.send(data, self.cfg.dest_node)
+        except RadioStuck:
+            raise
         except Exception as exc:  # noqa: BLE001 - serial and library errors alike
             self.link.drop(f"sending failed: {exc}")
             return False
@@ -224,9 +226,10 @@ def set_up_logging(config: Config) -> None:
         level=getattr(logging, config.log_level, logging.INFO),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
-    # At DEBUG the library logs everything the radio says when it connects,
-    # and that includes the channel key and the radio's private key.
-    logging.getLogger("meshtastic").setLevel(logging.INFO)
+    # The library logs what the radio says when it connects, which includes the
+    # channel key and the radio's private key: all of it at DEBUG, and at ERROR
+    # any message it cannot read. This package logs its own radio failures.
+    logging.getLogger("meshtastic").setLevel(logging.CRITICAL)
 
 
 def mesh_libraries_missing() -> bool:
