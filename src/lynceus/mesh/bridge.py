@@ -28,7 +28,7 @@ from .payload import (
     encode_alert,
     encode_heartbeat,
 )
-from .radio import MeshtasticRadio, Radio, RadioLink
+from .radio import MeshtasticRadio, Radio, RadioLink, RadioStuck, exit_stuck
 
 logger = logging.getLogger(__name__)
 
@@ -219,6 +219,16 @@ def load_mesh_config(prog: str, path: str) -> Config | None:
         return None
 
 
+def set_up_logging(config: Config) -> None:
+    logging.basicConfig(
+        level=getattr(logging, config.log_level, logging.INFO),
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    # At DEBUG the library logs everything the radio says when it connects,
+    # and that includes the channel key and the radio's private key.
+    logging.getLogger("meshtastic").setLevel(logging.INFO)
+
+
 def mesh_libraries_missing() -> bool:
     try:
         import cbor2  # noqa: F401
@@ -245,10 +255,7 @@ def main(argv: list[str] | None = None) -> int:
     config = load_mesh_config(PROG, args.config)
     if config is None:
         return 2
-    logging.basicConfig(
-        level=getattr(logging, config.log_level, logging.INFO),
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
+    set_up_logging(config)
     if not config.mesh.enabled:
         print(f"{PROG}: mesh.enabled is false in {args.config}; nothing to do", file=sys.stderr)
         return 2
@@ -271,6 +278,9 @@ def main(argv: list[str] | None = None) -> int:
     db = Database(config.db_path)
     try:
         Bridge(db, config.mesh, key, link, stop=stop).run()
+    except RadioStuck as exc:
+        db.close()
+        exit_stuck(exc)
     finally:
         link.close()
         db.close()

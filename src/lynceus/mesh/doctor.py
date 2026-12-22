@@ -7,6 +7,7 @@ option that transmits.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import grp
 import json
 import os
@@ -314,7 +315,7 @@ def send_test(mesh, key: bytes, radio, *, wait_s: float = _TEST_WAIT_S) -> Check
 
 def _run_send_test(config: Config) -> Check:
     from ..cli.mesh_keygen import load_key
-    from .radio import MeshtasticRadio
+    from .radio import MeshtasticRadio, RadioStuck
 
     try:
         key = load_key(config.mesh.key_path)
@@ -326,7 +327,8 @@ def _run_send_test(config: Config) -> Check:
     except Exception as exc:  # noqa: BLE001
         return Check("test alert", BROKEN, f"sending failed: {exc}", "Replug the radio")
     finally:
-        radio.close()
+        with contextlib.suppress(RadioStuck):  # the result above already says it
+            radio.close()
 
 
 def main(argv: list[str] | None = None) -> int:

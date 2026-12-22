@@ -257,3 +257,26 @@ def test_settings_page_shows_the_link_only_when_it_is_on(box):
         assert "LoRa alert link" not in TestClient(create_app(off, db)).get("/settings").text
     finally:
         db.close()
+
+
+def test_send_test_reports_a_hung_radio_instead_of_crashing(tmp_path, monkeypatch):
+    from lynceus.mesh import radio as radio_mod
+
+    class Hung:
+        def __init__(self, port):
+            self.inbox = None
+
+        def send(self, data, dest):
+            raise radio_mod.RadioStuck("the radio did not answer within 60s while sending")
+
+        def close(self):
+            raise radio_mod.RadioStuck("the radio did not answer within 15s while closing")
+
+    monkeypatch.setattr(radio_mod, "MeshtasticRadio", Hung)
+    key = tmp_path / "o1.key"
+    key.write_bytes(b"k" * 32)
+    key.chmod(0o600)
+    mesh = {"enabled": True, "node_id": "o1", "port": "/dev/x", "dest_node": 202}
+    check = doctor._run_send_test(Config(mesh=MeshConfig(**mesh, key_path=str(key))))
+    assert check.status == BROKEN
+    assert "did not answer" in check.detail

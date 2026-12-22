@@ -20,14 +20,21 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from ..config import MeshConfig
 from ..notify import Notifier, NullNotifier, build_notifier
-from .bridge import INSTALL_HINT, load_mesh_config, mesh_libraries_missing, stop_on_signals
+from .bridge import (
+    INSTALL_HINT,
+    load_mesh_config,
+    mesh_libraries_missing,
+    set_up_logging,
+    stop_on_signals,
+)
 from .payload import NODE_ID_RE, BadSignature, PayloadError, decode, encode_ack
-from .radio import MeshtasticRadio, Packet, RadioLink
+from .radio import MeshtasticRadio, Packet, RadioLink, RadioStuck, exit_stuck
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +44,16 @@ QUIET_AFTER_INTERVALS = 3
 #: packets cannot keep this radio transmitting. Outposts wait longer than this.
 REACK_SECONDS = 20
 _STALE_GRACE_S = 3600
+#: A push that failed is tried again this often, and an alert's push is given up
+#: after a day. The alert itself stays stored.
+PUSH_RETRY_SECONDS = 60
+PUSH_GIVE_UP_SECONDS = 86400
+#: A push later than this says when the alert arrived.
+_PUSH_LATE_S = 300
+_QUIET_TEXT = (
+    "unknown / unreachable, its heartbeats stopped. "
+    "This does not mean nothing was detected there."
+)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS mesh_events (
@@ -56,8 +73,13 @@ CREATE TABLE IF NOT EXISTS mesh_events (
     from_num INTEGER NOT NULL,
     ooo INTEGER NOT NULL,
     stale INTEGER NOT NULL,
-    UNIQUE (node, b, e)
+    -- 0 until its push was sent, given up on, or never needed.
+    notified INTEGER NOT NULL,
+    -- Not (node, b, e) alone: an outpost whose database was restored from a
+    -- backup uses its alert numbers again, for different alerts.
+    UNIQUE (node, b, e, t, rt, s)
 );
+CREATE INDEX IF NOT EXISTS idx_mesh_events_unpushed ON mesh_events(id) WHERE notified = 0;
 CREATE INDEX IF NOT EXISTS idx_mesh_events_received ON mesh_events(received_ts);
 -- One row per install of a node, kept for good: forgetting an old install id
 -- would let its recorded heartbeats be replayed as if they were new.
@@ -72,9 +94,23 @@ CREATE TABLE IF NOT EXISTS mesh_nodes (
     last_hb_ts INTEGER NOT NULL,
     state TEXT NOT NULL CHECK (state IN ('ok', 'quiet')),
     queued INTEGER NOT NULL,
-    expired INTEGER NOT NULL
+    expired INTEGER NOT NULL,
+    -- The last state that was pushed. Differs from state while a push is owed.
+    told TEXT NOT NULL DEFAULT 'ok'
 );
 """
+
+
+@dataclass(frozen=True)
+class Push:
+    """A notification that is owed: for one stored alert, or for a node's new state."""
+
+    severity: str
+    text: str
+    event_id: int | None = None
+    received_ts: int = 0
+    node: str = ""
+    state: str = ""
 
 
 class Store:
@@ -95,7 +131,11 @@ class Store:
         self._events_db.executescript(_SCHEMA)
 
     def add_event(self, msg: dict, packet: Packet, *, now: int, stale_after_s: int) -> bool:
-        """Store an alert. False when it was already here."""
+        """Store an alert. False when it was already here.
+
+        ``a``, ``tq`` and ``ir`` can differ between two tries of one alert, so
+        they do not make it a new one.
+        """
         key = (msg["n"], msg["b"])
         with self._events_db:
             newest = self._events_db.execute(
@@ -103,14 +143,25 @@ class Store:
             ).fetchone()[0]
             cur = self._events_db.execute(
                 "INSERT OR IGNORE INTO mesh_events (node, b, e, t, tq, rt, s, a, ir,"
-                " received_ts, snr, rssi, from_num, ooo, stale)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " received_ts, snr, rssi, from_num, ooo, stale, notified)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     *key, msg["e"], msg["t"], msg["tq"], msg["rt"], msg["s"],
                     msg.get("a"), msg.get("ir"), now, packet.snr, packet.rssi, packet.from_num,
                     int(newest is not None and msg["e"] < newest),
                     int(now - msg["t"] > stale_after_s),
+                    int(msg["rt"] == "test"),
                 ),
+            )
+            same_number = self._events_db.execute(
+                "SELECT COUNT(*) FROM mesh_events WHERE node = ? AND b = ? AND e = ?",
+                (*key, msg["e"]),
+            ).fetchone()[0]
+        if cur.rowcount == 1 and same_number > 1:
+            logger.warning(
+                "mesh: %s used alert number %d again for a different alert; both are kept."
+                " Its database may have been restored from a backup",
+                msg["n"], msg["e"],
             )
         return cur.rowcount == 1
 
@@ -148,6 +199,35 @@ class Store:
             ).fetchall()
         return sorted(r["node"] for r in rows)
 
+    def next_push(self) -> Push | None:
+        """The oldest alert whose push is owed, else a node whose state changed."""
+        row = self._events_db.execute(
+            "SELECT id, node, rt, s, received_ts FROM mesh_events WHERE notified = 0"
+            " ORDER BY id LIMIT 1"
+        ).fetchone()
+        if row is not None:
+            text = f"{row['node']}: {row['rt']} {row['s']}"
+            return Push(row["s"], text, event_id=row["id"], received_ts=row["received_ts"])
+        row = self._events_db.execute(
+            "SELECT node, state FROM mesh_nodes WHERE state != told ORDER BY node LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return None
+        if row["state"] == "ok":
+            return Push("low", f"{row['node']}: reachable again", node=row["node"], state="ok")
+        return Push("med", f"{row['node']}: {_QUIET_TEXT}", node=row["node"], state="quiet")
+
+    def mark_pushed(self, push: Push) -> None:
+        with self._events_db:
+            if push.event_id is not None:
+                self._events_db.execute(
+                    "UPDATE mesh_events SET notified = 1 WHERE id = ?", (push.event_id,)
+                )
+            else:
+                self._events_db.execute(
+                    "UPDATE mesh_nodes SET told = ? WHERE node = ?", (push.state, push.node)
+                )
+
     def nodes(self) -> list[sqlite3.Row]:
         return self._events_db.execute("SELECT * FROM mesh_nodes ORDER BY node").fetchall()
 
@@ -183,6 +263,10 @@ class Collector:
         self._acked_at: dict[tuple, float] = {}
         self.dropped: Counter[str] = Counter()
         self._listening_since: float | None = None
+        self._push: Push | None = None  # being sent, or sent and not yet recorded
+        self._push_ok = False
+        self._push_thread: threading.Thread | None = None
+        self._next_push = monotonic()
 
     def _drop(self, why: str) -> None:
         self.dropped[why] += 1
@@ -215,7 +299,7 @@ class Collector:
         if before is None:
             self._drop("repeated or old heartbeat")
         elif before == "quiet":
-            self._tell("low", f"{msg['n']}: reachable again")
+            logger.info("mesh: %s: reachable again", msg["n"])
         elif before == "new":
             logger.info("mesh: first heartbeat from %s", msg["n"])
 
@@ -225,10 +309,11 @@ class Collector:
         )
         # Stored and committed from here on; only now may it be confirmed.
         if new:
-            logger.info("mesh: stored alert %d from %s", msg["e"], msg["n"])
-            if msg["rt"] != "test":
-                self._tell(msg["s"], f"{msg['n']}: {msg['rt']} {msg['s']}")
-        key, at = (msg["n"], msg["b"], msg["e"]), self._monotonic()
+            logger.info(
+                "mesh: stored alert %d from %s: %s %s", msg["e"], msg["n"], msg["rt"], msg["s"]
+            )
+        key = tuple(msg[k] for k in ("n", "b", "e", "t", "rt", "s"))
+        at = self._monotonic()
         self._acked_at = {k: v for k, v in self._acked_at.items() if at - v < REACK_SECONDS}
         if key in self._acked_at:
             self._drop("repeat, confirmed moments ago")
@@ -238,19 +323,53 @@ class Collector:
             node=msg["n"], install_id=msg["b"], e=msg["e"], key=self.keys[msg["n"]]
         )
 
-    def _tell(self, severity: str, text: str) -> None:
-        """Log and push. On its own thread: a slow push must not delay a confirmation."""
-        logger.info("mesh: %s", text)
-        if isinstance(self.notifier, NullNotifier):
+    def push_pending(self) -> None:
+        """Record the last push if it has finished, then start the next one owed.
+
+        One at a time, each on its own thread: a slow push must not delay a
+        confirmation. A crash between sending and recording repeats that push,
+        because a second notice is better than none.
+        """
+        if self._push_thread is not None and self._push_thread.is_alive():
             return
+        if self._monotonic() < self._next_push:
+            return
+        push = self._push
+        if push is not None:
+            if self._push_ok:
+                self.store.mark_pushed(push)
+                self._push = None
+            else:
+                self._push_failed(push)
+                return
+        push = self.store.next_push()
+        if push is None:
+            return
+        self._push, self._push_ok = push, False
+        self._push_thread = threading.Thread(
+            target=self._send_push, args=(push,), name="mesh-notify", daemon=True
+        )
+        self._push_thread.start()
 
-        def push() -> None:
-            try:
-                self.notifier.send(severity, "Lynceus mesh", text)
-            except Exception:  # noqa: BLE001 - the event is stored; a push is extra
-                logger.exception("mesh: notification failed")
+    def _push_failed(self, push: Push) -> None:
+        self._next_push = self._monotonic() + PUSH_RETRY_SECONDS
+        # A node's notice is never given up: its next state replaces it.
+        too_old = self._clock() - push.received_ts > PUSH_GIVE_UP_SECONDS
+        if push.event_id is not None and too_old:
+            logger.error("mesh: gave up on a notification: %s", push.text)
+            self.store.mark_pushed(push)
+        else:
+            logger.warning("mesh: notification not sent, will try again: %s", push.text)
+        self._push = None
 
-        threading.Thread(target=push, name="mesh-notify", daemon=True).start()
+    def _send_push(self, push: Push) -> None:
+        text = push.text
+        if push.event_id is not None and self._clock() - push.received_ts > _PUSH_LATE_S:
+            text += f" (received {_utc(push.received_ts)})"
+        try:
+            self._push_ok = self.notifier.send(push.severity, "Lynceus mesh", text)
+        except Exception:  # noqa: BLE001 - counted as not sent, and tried again
+            logger.exception("mesh: notification failed")
 
     def check_quiet(self) -> None:
         silence = QUIET_AFTER_INTERVALS * self.cfg.hb_interval_s
@@ -259,13 +378,14 @@ class Collector:
         if self._listening_since is None or self._monotonic() - self._listening_since < silence:
             return
         for node in self.store.mark_quiet(before_ts=int(self._clock()) - silence):
-            self._tell(
-                "med",
-                f"{node}: unknown / unreachable, no heartbeat for {silence // 60} minutes. "
-                "This does not mean nothing was detected there.",
-            )
+            logger.warning("mesh: %s: no heartbeat for %d minutes", node, silence // 60)
 
     def step(self) -> None:
+        try:
+            self.push_pending()
+        except sqlite3.Error as exc:
+            logger.error("mesh: could not record a notification: %s", exc)
+            self._next_push = self._monotonic() + PUSH_RETRY_SECONDS
         radio = self.link.get()
         if radio is None:
             self._listening_since = None
@@ -377,10 +497,7 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             store.close()
         return 0
-    logging.basicConfig(
-        level=getattr(logging, config.log_level, logging.INFO),
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
+    set_up_logging(config)
     if not mesh.port or not mesh.collector.allowed_nodes:
         print(
             f"{PROG}: set mesh.port and mesh.collector.allowed_nodes in {args.config}",
@@ -400,6 +517,9 @@ def main(argv: list[str] | None = None) -> int:
     store = Store(mesh.collector.db_path)
     try:
         Collector(store, mesh, keys, link, notifier=build_notifier(config), stop=stop).run()
+    except RadioStuck as exc:
+        store.close()
+        exit_stuck(exc)
     finally:
         link.close()
         store.close()

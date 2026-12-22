@@ -7,7 +7,9 @@ so the daemon and the web UI never load it.
 from __future__ import annotations
 
 import logging
+import os
 import queue
+import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -18,12 +20,53 @@ logger = logging.getLogger(__name__)
 
 REOPEN_SECONDS = 30
 _OPEN_TIMEOUT_S = 60
+#: The library waits without a limit for space in the radio's queue, both to
+#: send and to close. A working radio takes a packet well within this. Together
+#: they stay under systemd's 90 second stop limit.
+SEND_TIMEOUT_S = 60
+CLOSE_TIMEOUT_S = 15
 #: Packets waiting to be handled. Beyond this new ones are dropped: an outpost
 #: retries, and a flood must not fill the memory.
 _INBOX_MAX = 200
 #: The firmware's public default key, less its last byte, which the numbered
 #: public keys change.
 _PUBLIC_KEY_START = bytes.fromhex("d4f1bb3a20290759f0bcffabcf4e69")
+
+
+class RadioStuck(Exception):
+    """The radio stopped answering and the library is still waiting for it.
+
+    That thread cannot be stopped and it keeps the serial port, so opening the
+    radio again cannot work. Only a new process can: see ``exit_stuck``.
+    """
+
+
+def exit_stuck(exc: RadioStuck) -> None:
+    """End the process now, with a code that makes systemd start it again.
+
+    Not ``sys.exit``: that waits for the library's own threads.
+    """
+    logger.error("mesh: %s; exiting so that systemd starts this again", exc)
+    os._exit(1)
+
+
+def _within(seconds: float, call: Callable[[], object], doing: str) -> None:
+    """Run ``call`` on its own thread. ``RadioStuck`` when it takes too long."""
+    failure: list[Exception] = []
+
+    def run() -> None:
+        try:
+            call()
+        except Exception as exc:  # noqa: BLE001 - raised again below
+            failure.append(exc)
+
+    thread = threading.Thread(target=run, name="mesh-radio", daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if thread.is_alive():
+        raise RadioStuck(f"the radio did not answer within {seconds:g}s while {doing}")
+    if failure:
+        raise failure[0]
 
 
 @dataclass(frozen=True)
@@ -97,8 +140,13 @@ class MeshtasticRadio:
             logger.warning("mesh: too many packets waiting; one dropped")
 
     def send(self, data: bytes, dest: int) -> None:
-        self._iface.sendData(
-            data, destinationId=dest, wantAck=True, channelIndex=0, pkiEncrypted=True
+        iface = self._iface
+        _within(
+            SEND_TIMEOUT_S,
+            lambda: iface.sendData(
+                data, destinationId=dest, wantAck=True, channelIndex=0, pkiEncrypted=True
+            ),
+            "sending",
         )
 
     def close(self) -> None:
@@ -115,7 +163,9 @@ class MeshtasticRadio:
         iface, self._iface, self._lost = self._iface, None, True
         if iface is not None:
             try:
-                iface.close()
+                _within(CLOSE_TIMEOUT_S, iface.close, "closing")
+            except RadioStuck:
+                raise
             except Exception as exc:  # noqa: BLE001 - an unplugged port fails to close
                 logger.debug("mesh: closing the radio failed: %s", exc)
 
@@ -214,11 +264,15 @@ class RadioLink:
 
     def drop(self, reason: str) -> None:
         radio, self._radio = self._radio, None
+        self._mark_down(reason)
         if radio is not None:
             radio.close()
-        self._mark_down(reason)
 
     def close(self) -> None:
+        """Close for good, at shutdown."""
         radio, self._radio = self._radio, None
         if radio is not None:
-            radio.close()
+            try:
+                radio.close()
+            except RadioStuck as exc:
+                logger.warning("mesh: %s", exc)

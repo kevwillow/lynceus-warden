@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import queue
 import subprocess
@@ -18,7 +19,14 @@ from lynceus.db import Database
 from lynceus.mesh import bridge as bridge_mod
 from lynceus.mesh import collector as collector_mod
 from lynceus.mesh.bridge import Bridge
-from lynceus.mesh.collector import REACK_SECONDS, Collector, Store, load_keys
+from lynceus.mesh.collector import (
+    PUSH_GIVE_UP_SECONDS,
+    PUSH_RETRY_SECONDS,
+    REACK_SECONDS,
+    Collector,
+    Store,
+    load_keys,
+)
 from lynceus.mesh.payload import decode, encode_ack, encode_alert, encode_heartbeat
 from lynceus.mesh.radio import REOPEN_SECONDS, Packet, RadioLink
 from lynceus.notify import RecordingNotifier
@@ -412,6 +420,8 @@ def test_a_silent_node_is_reported_once_as_unreachable_then_as_back(store, clock
     assert "unknown / unreachable" in notifier.texts[0]
     assert "does not mean nothing was detected" in notifier.texts[0]
     c.handle(_hb(2))
+    c._push_thread.join(5)
+    c.push_pending()
     assert notifier.pushed.acquire(timeout=5)
     assert notifier.texts[1] == "o1: reachable again"
 
@@ -433,7 +443,7 @@ def test_test_alerts_are_stored_but_not_pushed(store, clock):
     c = _collector(store, clock, notifier=notifier)
     c.handle(_al(1, rt="test"))
     c.handle(_al(2))
-    assert notifier.pushed.acquire(timeout=5)
+    _push(c, notifier)
     assert notifier.texts == ["o1: watchlist_mac high"]
     assert len(store.events()) == 2
 
@@ -617,3 +627,253 @@ def test_a_missing_radio_is_tried_every_thirty_seconds_not_constantly(clock):
         assert link.get() is None
         clock.now += 1
     assert tries == [T, T + REOPEN_SECONDS, T + 2 * REOPEN_SECONDS]
+
+
+# --- a radio that hangs ---------------------------------------------------------
+
+HANGING_RADIO = """
+import sys, threading, types
+import lynceus.mesh.radio as radio
+from lynceus.mesh import {module} as service
+
+class Iface:
+    def __init__(self, devPath, timeout):
+        self.heartbeatTimer = threading.Timer(3600, print)  # not a daemon thread, as in the library
+        self.heartbeatTimer.start()
+    def sendData(self, data, **kw):
+        threading.Event().wait()  # the library waits for queue space without a limit
+    def close(self):
+        threading.Event().wait()
+
+import meshtastic.serial_interface
+meshtastic.serial_interface.SerialInterface = Iface
+radio.SEND_TIMEOUT_S = radio.CLOSE_TIMEOUT_S = 0.2
+{extra}
+sys.exit(service.main(["--config", sys.argv[1]]))
+"""
+
+
+def _run_hanging(module, config, extra=""):
+    return subprocess.run(
+        [sys.executable, "-c", HANGING_RADIO.format(module=module, extra=extra), config],
+        capture_output=True, text=True, timeout=30,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+    )
+
+
+def _key_file(path):
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(KEY)
+    path.chmod(0o600)
+    return path
+
+
+def test_a_bridge_whose_radio_hangs_exits_so_systemd_restarts_it(tmp_path):
+    pytest.importorskip("meshtastic")
+    db = Database(str(tmp_path / "x.db"))
+    db.set_mesh_enabled(True)
+    alert_id = _alert(db)
+    db.close()
+    config = _yaml(tmp_path, OUTPOST_YAML.format(k=_key_file(tmp_path / "o1.key")))
+    out = _run_hanging("bridge", config)
+    assert out.returncode == 1, out.stderr
+    assert "the radio did not answer" in out.stderr
+    db = Database(str(tmp_path / "x.db"))
+    try:
+        assert _state(db) == [(alert_id, "queued", 0)]  # nothing lost, no try used up
+    finally:
+        db.close()
+
+
+def test_a_collector_whose_radio_hangs_exits_so_systemd_restarts_it(tmp_path):
+    pytest.importorskip("meshtastic")
+    _key_file(tmp_path / "keys" / "o1.key")
+    config = _yaml(
+        tmp_path,
+        f"mesh: {{port: /dev/x, collector: {{db_path: {tmp_path}/hq.db,"
+        f" keys_dir: {tmp_path}/keys, allowed_nodes: [{OUTPOST}]}}}}\n",
+    )
+    packet = _al()
+    extra = (
+        "init = Iface.__init__\n"
+        "def with_a_packet(self, *a, **kw):\n"
+        "    init(self, *a, **kw)\n"
+        "    from pubsub import pub\n"
+        "    pub.sendMessage('meshtastic.receive.data.PRIVATE_APP', interface=self, packet={"
+        f"'from': {OUTPOST}, 'pkiEncrypted': True,"
+        f" 'decoded': {{'portnum': 'PRIVATE_APP', 'payload': {packet.data!r}}}}})\n"
+        "Iface.__init__ = with_a_packet\n"
+    )
+    out = _run_hanging("collector", config, extra)
+    assert out.returncode == 1, out.stderr
+    assert "the radio did not answer" in out.stderr
+    store = Store(tmp_path / "hq.db")
+    try:
+        assert len(store.events()) == 1
+    finally:
+        store.close()
+
+
+def test_a_lost_radio_that_will_not_close_is_not_ignored(clock, monkeypatch):
+    serial_interface = pytest.importorskip("meshtastic.serial_interface")
+    from lynceus.mesh import radio as radio_mod
+
+    never = threading.Event()
+
+    class Iface:
+        def __init__(self, devPath, timeout):
+            pass
+
+        def close(self):
+            never.wait()
+
+    monkeypatch.setattr(serial_interface, "SerialInterface", Iface)
+    monkeypatch.setattr(radio_mod, "CLOSE_TIMEOUT_S", 0.1)
+    link = RadioLink(lambda: radio_mod.MeshtasticRadio("/dev/x"), monotonic=clock)
+    try:
+        link.get()._lost = True
+        with pytest.raises(radio_mod.RadioStuck):
+            link.get()
+        assert link.get() is None  # waits its thirty seconds first
+        clock.now += REOPEN_SECONDS
+        assert link.get() is not None
+        link.close()  # shutting down: logged, never raised
+    finally:
+        never.set()
+
+
+# --- alert numbers used twice, and pushes that fail -------------------------------
+
+
+def test_a_number_reused_after_a_database_restore_is_kept_and_logged(store, clock, caplog):
+    c = _collector(store, clock)
+    assert c.handle(_al(5)) is not None
+    clock.now += 1
+    assert c.handle(_al(5, t=T + 900)) is not None  # confirmed, so it has to be stored
+    assert sorted(e["t"] for e in store.events()) == [T, T + 900]
+    assert "alert number 5 again" in caplog.text
+
+
+def test_a_retry_with_new_import_data_is_still_the_same_alert(store, clock):
+    c = _collector(store, clock)
+    fields = {"e": 5, "t": T, "rt": "watchlist_mac", "s": "high"}
+    for ir, a, tq in ((None, None, "unk"), (7, "0123456789abcdef", "ntp")):
+        data = encode_alert(
+            node="o1", install_id=B1, fields={**fields, "a": a}, tq=tq, ir=ir, key=KEY
+        )
+        c.handle(Packet(data, OUTPOST, True))
+    assert len(store.events()) == 1
+
+
+class _Flaky(_Now):
+    """Fails as many times as it is told to, by returning False or by raising."""
+
+    def __init__(self, *failures):
+        super().__init__()
+        self.failures = list(failures)
+
+    def send(self, severity, title, message, priority_override=None):
+        super().send(severity, title, message)
+        if self.failures:
+            failure = self.failures.pop(0)
+            if failure is not False:
+                raise failure
+            return False
+        return True
+
+
+def _push(c, notifier):
+    """Start the push that is owed and let the collector take in its result."""
+    c.push_pending()
+    assert notifier.pushed.acquire(timeout=5)
+    c._push_thread.join(5)
+    c.push_pending()
+
+
+@pytest.mark.parametrize("failure", [False, RuntimeError("no network")])
+def test_a_failed_push_is_tried_again(store, clock, failure):
+    notifier = _Flaky(failure)
+    c = _collector(store, clock, notifier=notifier)
+    c.handle(_al())
+    _push(c, notifier)
+    c.push_pending()
+    assert len(notifier.texts) == 1  # not straight away
+    clock.now += PUSH_RETRY_SECONDS
+    _push(c, notifier)
+    clock.now += PUSH_RETRY_SECONDS
+    c.push_pending()
+    assert notifier.texts == ["o1: watchlist_mac high"] * 2
+
+
+def test_an_alert_stored_just_before_a_crash_is_pushed_after_the_restart(store, clock):
+    _collector(store, clock).handle(_al())
+    clock.now += 600
+    notifier = _Now()
+    _push(_collector(store, clock, notifier=notifier), notifier)
+    assert len(notifier.texts) == 1
+    assert notifier.texts[0].startswith("o1: watchlist_mac high (received 20")
+
+
+def test_a_push_is_given_up_after_a_day_and_says_which_alert(store, clock, caplog):
+    notifier = _Flaky(False, False)
+    c = _collector(store, clock, notifier=notifier)
+    c.handle(_al())
+    _push(c, notifier)
+    clock.now += PUSH_GIVE_UP_SECONDS + 1
+    _push(c, notifier)
+    assert "gave up" in caplog.text and "o1: watchlist_mac high" in caplog.text
+    clock.now += PUSH_RETRY_SECONDS
+    c.push_pending()
+    assert len(notifier.texts) == 2
+
+
+def test_a_failed_unreachable_notice_is_tried_again(store, clock):
+    notifier = _Flaky(False)
+    c = _collector(store, clock, notifier=notifier)
+    c.handle(_hb(1))
+    store.mark_quiet(before_ts=T + 1)
+    _push(c, notifier)
+    clock.now += PUSH_RETRY_SECONDS
+    _push(c, notifier)
+    assert len(notifier.texts) == 2 and "unreachable" in notifier.texts[1]
+
+
+def test_a_push_that_cannot_be_recorded_is_not_sent_again(store, clock, caplog):
+    """A full disk must not turn one alert into a push every minute."""
+    notifier = _Now()
+    radio = FakeRadio()
+    radio.inbox = ExpiringInbox(clock)
+    c = _collector(store, clock, radio, notifier)
+    c.handle(_al())
+    c.step()
+    assert notifier.pushed.acquire(timeout=5)
+    c._push_thread.join(5)
+    store._events_db.execute("PRAGMA query_only = ON")
+    _run_until(c, clock, 3 * PUSH_RETRY_SECONDS)
+    assert "could not record" in caplog.text
+    store._events_db.execute("PRAGMA query_only = OFF")
+    _run_until(c, clock, 2 * PUSH_RETRY_SECONDS)
+    assert len(notifier.texts) == 1
+
+
+# --- keys in the log ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("service", [bridge_mod, collector_mod])
+def test_debug_logging_never_includes_what_the_radio_library_logs(tmp_path, monkeypatch, service):
+    """At DEBUG the library logs every message from the radio, its private key included."""
+    pytest.importorskip("meshtastic")
+    library = logging.getLogger("meshtastic")
+    monkeypatch.setattr(library, "level", library.level)
+    monkeypatch.setattr(logging, "basicConfig", lambda **kw: None)
+    root_level = logging.getLogger().level
+    logging.getLogger().setLevel(logging.DEBUG)
+    try:
+        library.setLevel(logging.NOTSET)
+        service.main(["--config", _yaml(tmp_path, "log_level: DEBUG\n")])
+        child = logging.getLogger("meshtastic.mesh_interface")
+        assert not child.isEnabledFor(logging.DEBUG)
+        assert child.isEnabledFor(logging.INFO)
+    finally:
+        logging.getLogger().setLevel(root_level)
+        library.setLevel(logging.NOTSET)
