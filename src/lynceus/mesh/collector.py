@@ -50,6 +50,8 @@ PUSH_RETRY_SECONDS = 60
 PUSH_GIVE_UP_SECONDS = 86400
 #: A push later than this says when the alert arrived.
 _PUSH_LATE_S = 300
+#: How long a service that is about to end waits for the pushes it still owes.
+_FINISH_PUSHES_S = 30
 _QUIET_TEXT = (
     "unknown / unreachable, its heartbeats stopped. "
     "This does not mean nothing was detected there."
@@ -351,6 +353,23 @@ class Collector:
         )
         self._push_thread.start()
 
+    def finish_pushes(self, seconds: float) -> None:
+        """Send and record what is owed, before the process ends over a stuck radio.
+
+        A radio that stays stuck ends the service again soon after each start.
+        Without this, each start would push the first alert again, end before
+        recording it, and never reach the second.
+        """
+        end = time.monotonic() + seconds
+        try:
+            while time.monotonic() < end:
+                self.push_pending()
+                if self._push is None:  # nothing owed, or the last one failed
+                    return
+                self._push_thread.join(max(0.0, end - time.monotonic()))
+        except sqlite3.Error as exc:
+            logger.error("mesh: could not record a notification: %s", exc)
+
     def _push_failed(self, push: Push) -> None:
         self._next_push = self._monotonic() + PUSH_RETRY_SECONDS
         # A node's notice is never given up: its next state replaces it.
@@ -517,9 +536,11 @@ def main(argv: list[str] | None = None) -> int:
     stop = stop_on_signals()
     link = RadioLink(lambda: MeshtasticRadio(mesh.port))
     store = Store(mesh.collector.db_path)
+    collector = Collector(store, mesh, keys, link, notifier=build_notifier(config), stop=stop)
     try:
-        Collector(store, mesh, keys, link, notifier=build_notifier(config), stop=stop).run()
+        collector.run()
     except RadioStuck as exc:
+        collector.finish_pushes(_FINISH_PUSHES_S)
         store.close()
         exit_stuck(exc)
     finally:

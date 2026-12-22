@@ -74,6 +74,10 @@ def _open_serial(port: str):
     """The library's interface to the radio on ``port``."""
     from meshtastic.serial_interface import SerialInterface
 
+    # The library logs what the radio says when it connects, which includes the
+    # channel key and the radio's private key: all of it at DEBUG, and at ERROR
+    # any message it cannot read. This package reports its own radio failures.
+    logging.getLogger("meshtastic").setLevel(logging.CRITICAL)
     opened = []
     try:
         _within(

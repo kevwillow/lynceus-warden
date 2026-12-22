@@ -184,12 +184,12 @@ sudo journalctl -u lynceus-mesh-bridge -n 50
 |---|---|
 | `the mesh extra is not installed` | Run step 1 again with `--with-mesh`. |
 | `radio unavailable` | Check the port path, the cable (some only charge) and that no phone app or `meshtastic` command holds the port. It keeps trying every 30 seconds, and alerts wait. |
-| `the radio did not answer within …` | The radio hung. The service exits and systemd starts it again after 30 seconds; no alert is lost. If it keeps happening, unplug the radio and plug it back in. |
+| `the radio did not answer within …` | The radio hung while the service was opening, using or closing it. The service exits and systemd starts it again after 30 seconds; alerts wait. If it keeps happening, unplug the radio and plug it back in. |
 | `used alert number … again` | The outpost's database was restored from a backup, so its numbering started again from there. The collector keeps both alerts. |
 | The unit fails with status `216/GROUP` | Your system has no `dialout` group. Run `sudo systemctl edit lynceus-mesh-bridge` and set `SupplementaryGroups=` to the group that owns the port. |
 | `cannot use the key` | The message says which file and why. The service reads it as the `lynceus` user. |
 | The service stopped and did not restart | It exited with status 2: something in the setup needs fixing. The last log line says what. |
-| The collector lists an outpost as unknown / unreachable | Three heartbeats were missed. It does not mean nothing was detected there. |
+| The collector lists an outpost as unknown / unreachable | Its heartbeats stopped. It does not mean nothing was detected there. If every outpost goes quiet at once, suspect the collector's own radio: a radio that hangs while idle looks the same. Unplug it and plug it back in. |
 | `time unverified` beside an alert | The outpost's clock was not synchronised when it sent the alert. |
 
 If the collector is off or out of range, the outpost keeps trying for 24 hours. The alert always

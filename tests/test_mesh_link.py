@@ -8,6 +8,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 
 import pytest
 from pydantic import ValidationError
@@ -710,6 +711,7 @@ def test_a_collector_whose_radio_hangs_exits_so_systemd_restarts_it(tmp_path):
     store = Store(tmp_path / "hq.db")
     try:
         assert len(store.events()) == 1
+        assert store.next_push() is None  # recorded before the exit
     finally:
         store.close()
 
@@ -756,6 +758,44 @@ def test_a_stuck_send_ends_the_service_even_if_the_radio_would_close(db, store, 
     with pytest.raises(RadioStuck):
         _collector(store, clock, radio).step()
     assert len(store.events()) == 1
+
+
+def test_owed_pushes_are_sent_and_recorded_before_a_stuck_radio_ends_the_service(store, clock):
+    """Otherwise every restart would push the first alert again and never the second."""
+    notifier = _Now()
+    c = _collector(store, clock, notifier=notifier)
+    c.handle(_al(1))
+    c.handle(_al(2, rt="home_presence"))
+    c.push_pending()  # the first is on its way when the radio turns out to be stuck
+    c.finish_pushes(5)
+    assert notifier.texts == ["o1: watchlist_mac high", "o1: home_presence high"]
+    assert store.next_push() is None
+
+
+@pytest.mark.parametrize("failure", ["refused", "never answers", "disk full"])
+def test_a_push_that_fails_does_not_hold_up_the_exit(store, clock, failure):
+    never = threading.Event()
+
+    class Bad(_Now):
+        def send(self, *a, **kw):
+            super().send(*a, **kw)
+            if failure == "never answers":
+                never.wait()
+            return failure == "disk full"
+
+    notifier = Bad()
+    c = Collector(store, _cfg(), {"o1": KEY}, RadioLink(lambda: None), notifier=notifier)
+    c.handle(_al())
+    if failure == "disk full":
+        store._events_db.execute("PRAGMA query_only = ON")
+    try:
+        start = time.monotonic()
+        c.finish_pushes(0.3)
+        assert time.monotonic() - start < 3
+        assert len(notifier.texts) == 1
+        assert store.next_push() is not None
+    finally:
+        never.set()
 
 
 @pytest.mark.parametrize("how", ["hangs", "exits"])
@@ -904,20 +944,36 @@ def test_a_push_that_cannot_be_recorded_is_not_sent_again(store, clock, caplog):
 # --- keys in the log ----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("service", [bridge_mod, collector_mod])
-def test_the_log_never_includes_what_the_radio_library_logs(tmp_path, monkeypatch, service):
-    """The library logs messages from the radio, its private key included."""
-    pytest.importorskip("meshtastic")
+def test_the_log_never_includes_what_the_radio_library_logs(monkeypatch):
+    """The library logs messages from the radio, its private key included.
+
+    Every command opens the radio through one of these two.
+    """
+    serial_interface = pytest.importorskip("meshtastic.serial_interface")
+    from lynceus.mesh import radio as radio_mod
+
     library = logging.getLogger("meshtastic")
-    monkeypatch.setattr(library, "level", library.level)
-    monkeypatch.setattr(logging, "basicConfig", lambda **kw: None)
-    root_level = logging.getLogger().level
-    logging.getLogger().setLevel(logging.DEBUG)
+    while_open = []
+
+    class Iface:
+        def __init__(self, devPath, timeout):  # the radio sends its keys during this
+            child = logging.getLogger("meshtastic.mesh_interface")
+            while_open.append(child.isEnabledFor(logging.ERROR))
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(serial_interface, "SerialInterface", Iface)
+    before = library.level
     try:
-        library.setLevel(logging.NOTSET)
-        service.main(["--config", _yaml(tmp_path, "log_level: DEBUG\n")])
-        child = logging.getLogger("meshtastic.mesh_interface")
-        assert not child.isEnabledFor(logging.ERROR)  # used for messages it cannot read
+        for open_it in (radio_mod.MeshtasticRadio, radio_mod.open_radio):
+            library.setLevel(logging.DEBUG)
+            opened = open_it("/dev/x")
+            if open_it is radio_mod.open_radio:
+                with opened:
+                    pass
+            else:
+                opened.close()
+        assert while_open == [False, False]
     finally:
-        logging.getLogger().setLevel(root_level)
-        library.setLevel(logging.NOTSET)
+        library.setLevel(before)
