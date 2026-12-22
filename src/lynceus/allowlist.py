@@ -19,7 +19,6 @@ first one — see its docstring for why the distinction is load-bearing.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import logging
 import os
 import tempfile
@@ -39,6 +38,13 @@ from lynceus.patterns import (
     parse_mac_range_pattern,
 )
 from lynceus.yaml_duplicates import warn_duplicate_keys
+
+try:
+    import fcntl
+except ModuleNotFoundError:
+    # Windows, which is for development only. Importing and reading still work;
+    # `_ui_write_lock` refuses, so nothing is ever saved without the lock.
+    fcntl = None
 
 logger = logging.getLogger(__name__)
 
@@ -824,10 +830,17 @@ def _ui_write_lock(ui_path: Path) -> Iterator[None]:
     operator-curated primary file, which the daemon never writes.
 
     ⚠️ POSIX-only, matching the project's declared
-    ``Operating System :: POSIX :: Linux``. There is deliberately no silent
-    no-op fallback: a lock that quietly does nothing would report success while
-    losing exactly the writes this exists to keep.
+    ``Operating System :: POSIX :: Linux``. Without ``fcntl`` (Windows) this
+    raises ``RuntimeError`` before touching the disk, so the save is refused.
+    There is deliberately no silent no-op fallback: a lock that quietly does
+    nothing would report success while losing exactly the writes this exists to
+    keep.
     """
+    if fcntl is None:
+        raise RuntimeError(
+            "allowlist change not saved: this system has no fcntl module, so the "
+            "file cannot be locked against other processes. Saving needs Linux."
+        )
     lock_path = ui_lock_path(ui_path)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
