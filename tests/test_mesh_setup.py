@@ -87,74 +87,64 @@ def test_names_heard_over_the_air_cannot_drive_the_terminal():
 # --- the whole thing ---
 
 
-class FakeNode:
-    def __init__(self):
+class FakeRadio:
+    """Keeps the settings sent to it, except for the first ``deaf`` commits."""
+
+    def __init__(self, psk=b"\x01"):
         from meshtastic.protobuf import channel_pb2, localonly_pb2
 
-        channel = channel_pb2.Channel(index=0)
-        channel.settings.psk = b"\x01"
-        channel.settings.module_settings.position_precision = 13
-        self.channels = [channel]
-        self.localConfig = localonly_pb2.LocalConfig()
-        self.localConfig.position.position_broadcast_smart_enabled = True
-        self.localConfig.position.position_broadcast_secs = 900
-        self.writes = []
+        self.channel = channel_pb2.Channel(index=0)
+        self.channel.settings.psk = psk
+        self.channel.settings.module_settings.position_precision = 13
+        self.config = localonly_pb2.LocalConfig()
+        self.config.lora.tx_power = 20
+        self.config.position.position_broadcast_smart_enabled = True
+        self.config.position.position_broadcast_secs = 900
+        self.writes, self.deaf = [], 0
 
-    def beginSettingsTransaction(self):
-        self.writes.append("begin")
+    @contextlib.contextmanager
+    def open(self, port):
+        channel, config = type(self.channel)(), type(self.config)()
+        channel.CopyFrom(self.channel)
+        config.CopyFrom(self.config)
+        sent = []
 
-    def commitSettingsTransaction(self):
-        self.writes.append("commit")
+        def commit():
+            self.writes.append(sent)
+            if self.deaf:
+                self.deaf -= 1
+                return
+            assert sent == ["lora", "position", 0]
+            self.channel.CopyFrom(channel)
+            self.config.CopyFrom(config)
+            if self.config.lora.use_preset:
+                self.config.lora.coding_rate = 5  # as firmware 2.7.26 does
 
-    def writeConfig(self, name):
-        self.writes.append(name)
-
-    def writeChannel(self, index):
-        self.writes.append(f"channel {index}")
-
-    def _set(self):
-        from meshtastic.protobuf import apponly_pb2
-
-        s = apponly_pb2.ChannelSet()
-        s.settings.append(self.channels[0].settings)
-        return s
-
-    def getURL(self, includeAll=True):
-        import base64
-
-        raw = base64.urlsafe_b64encode(self._set().SerializeToString()).decode()
-        return "https://meshtastic.org/e/#" + raw.rstrip("=")
-
-    def setURL(self, url):
-        import base64
-
-        from meshtastic.protobuf import apponly_pb2
-
-        raw = url.split("#")[1]
-        s = apponly_pb2.ChannelSet()
-        s.ParseFromString(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
-        self.channels[0].settings.CopyFrom(s.settings[0])
-        self.localConfig.lora.region = 1
-        self.writes.append("url")
+        node = NS(
+            channels=[channel], localConfig=config, writeConfig=sent.append,
+            writeChannel=sent.append, beginSettingsTransaction=lambda: None,
+            commitSettingsTransaction=commit,
+        )
+        yield NS(
+            localNode=node, myInfo=NS(my_node_num=OWN), metadata=NS(firmware_version="2.7.26"),
+            nodesByNum={OWN: {}, HQ: {"user": {"longName": "hq\x1b", "publicKey": "x"}}},
+        )
 
 
 @pytest.fixture
 def rig(tmp_path, monkeypatch):
     pytest.importorskip("meshtastic")
-    node = FakeNode()
-    iface = NS(
-        localNode=node, myInfo=NS(my_node_num=OWN), metadata=NS(firmware_version="2.7.26"),
-        nodesByNum={OWN: {}, HQ: {"user": {"longName": "hq\x1b", "publicKey": "x"}}},
-    )
-    monkeypatch.setattr(setup, "open_radio", lambda port: contextlib.nullcontext(iface))
-    monkeypatch.setattr(setup, "after_reboot", lambda port: node.writes.append("reboot"))
+    radio = FakeRadio()
+    monkeypatch.setattr(setup, "open_radio", radio.open)
+    monkeypatch.setattr(setup, "after_reboot", lambda port: None)
+    monkeypatch.setattr(setup, "_WRITE_GAP_S", 0)
     monkeypatch.setattr(setup, "find_ports", lambda: ["/dev/serial/by-id/radio"])
     state, calls = {"now": ""}, []
     monkeypatch.setattr(doctor, "_service_state", lambda unit: state["now"])
     monkeypatch.setattr(setup, "_systemctl", lambda *a: calls.append(a))
     path = tmp_path / "lynceus.yaml"
     path.write_text(CONFIG + f"mesh:\n  key_path: {tmp_path}/node.key\n")
-    return NS(node=node, iface=iface, path=path, dir=tmp_path, state=state, calls=calls)
+    return NS(radio=radio, path=path, dir=tmp_path, state=state, calls=calls)
 
 
 def _main(rig, *argv, answers=()):
@@ -179,10 +169,10 @@ def test_outpost_answering_questions(rig, capsys):
     mesh = load_config(str(rig.path)).mesh
     assert (mesh.enabled, mesh.node_id, mesh.dest_node) == (True, "o1", HQ)
     assert mesh.port == "/dev/serial/by-id/radio"
-    settings = rig.node.channels[0].settings
+    settings = rig.radio.channel.settings
     assert len(settings.psk) == 32 and settings.module_settings.position_precision == 0
-    assert rig.node.localConfig.lora.region == 1
-    assert rig.node.localConfig.position.position_broadcast_secs == 86400
+    assert rig.radio.config.lora.region == 1
+    assert rig.radio.config.position.position_broadcast_secs == 86400
     assert (rig.dir / "node.key").stat().st_size == 32
     link = rig.dir / "mesh-channel.url"
     assert stat.S_IMODE(link.stat().st_mode) == 0o600
@@ -193,34 +183,41 @@ def test_outpost_answering_questions(rig, capsys):
 
 def test_a_second_run_changes_nothing_on_the_radio(rig):
     assert _main(rig, *OUTPOST, "--channel", "new", "--yes") == 0
-    key, text, rig.node.writes = (rig.dir / "node.key").read_bytes(), rig.path.read_text(), []
+    key, text, rig.radio.writes = (rig.dir / "node.key").read_bytes(), rig.path.read_text(), []
     assert _main(rig, "--role", "outpost", "--peer", str(HQ), "--yes") == 0
-    assert rig.node.writes == []
+    assert rig.radio.writes == []
     assert (rig.dir / "node.key").read_bytes() == key and rig.path.read_text() == text
 
 
 def test_dry_run_changes_nothing(rig, capsys):
     before = rig.path.read_text()
     assert _main(rig, *OUTPOST, "--channel", "new", "--dry-run") == 0
-    assert rig.node.writes == [] and rig.path.read_text() == before
+    assert rig.radio.writes == [] and rig.path.read_text() == before
     assert [p.name for p in rig.dir.iterdir()] == ["lynceus.yaml"]
     assert "nothing was changed" in capsys.readouterr().out
 
 
-def test_the_other_radios_channel_file(rig, capsys):
-    other = FakeNode()
-    other.channels[0].settings.psk = b"s" * 32
+def test_the_other_radios_channel_file(rig):
+    other = FakeRadio(psk=b"s" * 32)
+    other.config.lora.region, other.config.lora.modem_preset = 3, 4
+    other.config.lora.use_preset = True
     link = rig.dir / "link"
-    link.write_text(other.getURL() + "\n")
-    assert _main(rig, *OUTPOST, "--channel", str(link), "--yes") == 0
-    assert rig.node.channels[0].settings.psk == b"s" * 32
-    assert rig.node.channels[0].settings.module_settings.position_precision == 0
-    rig.node.writes = []
-    link.write_text(FakeNode().getURL())  # a public key
-    assert _main(rig, *OUTPOST, "--channel", str(link), "--yes") == 2
+    link.write_text(setup.channel_link(other.channel.settings, other.config.lora) + "\n")
+    args = ("--role", "outpost", "--node-id", "o1", "--peer", str(HQ), "--yes")
+    assert _main(rig, *args, "--channel", str(link)) == 0
+    assert rig.radio.channel.settings.psk == b"s" * 32
+    assert rig.radio.channel.settings.module_settings.position_precision == 0
+    lora = rig.radio.config.lora
+    assert len(rig.radio.writes) == 1
+    assert (lora.region, lora.modem_preset, lora.tx_power) == (3, 4, 20)
+    assert not (rig.dir / "mesh-channel.url").exists()
+    rig.radio.writes = []
+    public = FakeRadio()
+    link.write_text(setup.channel_link(public.channel.settings, public.config.lora))
+    assert _main(rig, *args, "--channel", str(link)) == 2
     link.write_text("nonsense")
-    assert _main(rig, *OUTPOST, "--channel", str(link), "--yes") == 2
-    assert rig.node.writes == []
+    assert _main(rig, *args, "--channel", str(link)) == 2
+    assert rig.radio.writes == []
 
 
 def test_yes_never_invents_an_answer(rig, capsys):
@@ -228,7 +225,7 @@ def test_yes_never_invents_an_answer(rig, capsys):
     assert "--role" in capsys.readouterr().err
     assert _main(rig, *OUTPOST, "--yes") == 2
     assert "--channel" in capsys.readouterr().err
-    assert rig.node.writes == []
+    assert rig.radio.writes == []
 
 
 def test_collector_keeps_the_outposts_it_had(rig):
@@ -246,8 +243,17 @@ def test_a_box_cannot_report_to_itself(rig):
     assert load_config(str(rig.path)).mesh.enabled is False
 
 
-def test_a_radio_that_forgets_its_settings_is_reported(rig, monkeypatch, capsys):
-    monkeypatch.setattr(setup, "write_radio", lambda *a, **k: None)
+def test_a_radio_that_misses_a_write_is_sent_it_again(rig):
+    rig.radio.deaf = 2
+    assert _main(rig, *OUTPOST, "--channel", "new", "--yes") == 0
+    assert len(rig.radio.writes) == 3
+    link = (rig.dir / "mesh-channel.url").read_text().strip()
+    assert setup.read_channel_link(link)[0].psk == rig.radio.channel.settings.psk
+
+
+def test_a_lost_key_change_is_reported_even_when_the_old_key_was_private(rig, capsys):
+    rig.radio.channel.settings.psk = b"p" * 32
+    rig.radio.deaf = 99
     assert _main(rig, *OUTPOST, "--channel", "new", "--yes") == 2
     assert "did not keep" in capsys.readouterr().err
     assert load_config(str(rig.path)).mesh.enabled is False

@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
@@ -30,6 +31,10 @@ DEFAULT_CONFIG = "/etc/lynceus/lynceus.yaml"
 CHANNEL_FILE = "mesh-channel.url"
 POSITION_SECONDS = 86400
 _REBOOT_WAIT_S = 90
+#: Settings sent back to back get lost: measured on a Heltec V3 with firmware
+#: 2.7.26, 5 of 8 kept with no gap and 8 of 8 with one second.
+_WRITE_GAP_S = 1.0
+_WRITE_TRIES = 3
 #: USB makers used on Meshtastic boards: CP210x, CH34x, ESP32-S3, nRF52.
 _RADIO_VENDORS = {0x10C4, 0x1A86, 0x303A, 0x239A}
 
@@ -111,61 +116,97 @@ def region_names() -> list[str]:
     return [n for n in config_pb2.Config.LoRaConfig.RegionCode.keys() if n != "UNSET"]
 
 
-def channel_link_problem(link: str) -> str | None:
-    """Why ``link`` cannot be used as the private channel, or None."""
+def read_channel_link(link: str):
+    """The main channel and LoRa settings in ``link``. Raises SetupError if it is not private."""
     from meshtastic.protobuf import apponly_pb2
 
     from .radio import is_private_key
 
+    channels = apponly_pb2.ChannelSet()
     try:
         data = link.split("#", 1)[1]
-        channels = apponly_pb2.ChannelSet()
         channels.ParseFromString(base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)))
     except Exception:  # noqa: BLE001 - no "#", bad base64, or not a channel set
-        return "it is not a Meshtastic channel link"
-    if "add=true" in link or not channels.settings:
-        return "it does not replace the main channel"
-    if not is_private_key(channels.settings[0].psk):
-        return "its channel uses a public key or none"
-    return None
+        raise SetupError("it is not a Meshtastic channel link") from None
+    if not channels.settings or not is_private_key(channels.settings[0].psk):
+        raise SetupError("its channel uses a public key or none")
+    return channels.settings[0], channels.lora_config
 
 
-def plan_radio(iface, *, region: str | None, new_key: bool) -> list[str]:
-    """What would change on the radio, in words."""
-    node = iface.localNode
-    changes = []
-    if region:
-        changes.append(f"region: {region}")
-    if new_key:
-        changes.append("channel 0: a new private key, so other radios must be given it")
-    if node.channels[0].settings.module_settings.position_precision:
-        changes.append("channel 0: stop sharing this radio's position")
-    position = node.localConfig.position
-    if (
-        position.position_broadcast_smart_enabled
-        or position.position_broadcast_secs != POSITION_SECONDS
+def channel_link(settings, lora) -> str:
+    from meshtastic.protobuf import apponly_pb2
+
+    channels = apponly_pb2.ChannelSet()
+    channels.settings.append(settings)
+    channels.lora_config.CopyFrom(lora)
+    data = base64.urlsafe_b64encode(channels.SerializeToString()).decode().rstrip("=")
+    return f"https://meshtastic.org/e/#{data}"
+
+
+#: What two radios must share to hear each other. Power and the rest stay each radio's own.
+_SHARED_LORA = (
+    "region", "use_preset", "modem_preset", "channel_num", "frequency_offset",
+    "override_frequency",
+)
+#: Unused while a preset is on, and the firmware then fills them in itself.
+_SHARED_WITHOUT_PRESET = ("bandwidth", "spread_factor", "coding_rate")
+
+
+@dataclass
+class Wanted:
+    """Settings to end up with. None leaves the radio's own."""
+
+    region: str | None = None
+    channel: object = None
+    lora: object = None
+
+    def apply(self, node) -> list[str]:
+        """Put them in ``node``'s copy of the settings. What that changed, in words."""
+        from meshtastic.protobuf import config_pb2
+
+        changes = []
+        lora, position = node.localConfig.lora, node.localConfig.position
+        settings = node.channels[0].settings
+        old = lora.SerializeToString()
+        if self.lora is not None:
+            names = _SHARED_LORA
+            if not self.lora.use_preset:
+                names += _SHARED_WITHOUT_PRESET
+            for name in names:
+                setattr(lora, name, getattr(self.lora, name))
+        if self.region:
+            lora.region = config_pb2.Config.LoRaConfig.RegionCode.Value(self.region)
+        if lora.SerializeToString() != old:
+            changes.append("LoRa: region and channel plan")
+        if self.channel is not None and (settings.psk, settings.name) != (
+            self.channel.psk, self.channel.name
+        ):
+            settings.psk, settings.name = self.channel.psk, self.channel.name
+            changes.append("channel 0: a different private key")
+        if settings.module_settings.position_precision:
+            settings.module_settings.position_precision = 0
+            changes.append("channel 0: stop sharing this radio's position")
+        if (
+            position.position_broadcast_smart_enabled
+            or position.position_broadcast_secs != POSITION_SECONDS
+        ):
+            position.position_broadcast_smart_enabled = False
+            position.position_broadcast_secs = POSITION_SECONDS
+            changes.append("position reports: once a day at most")
+        return changes
+
+
+def write_radio(node, *, sleep=time.sleep) -> None:
+    """Send ``node``'s copy of the settings to the radio, which then restarts."""
+    for step in (
+        node.beginSettingsTransaction,
+        lambda: node.writeConfig("lora"),
+        lambda: node.writeConfig("position"),
+        lambda: node.writeChannel(0),
+        node.commitSettingsTransaction,
     ):
-        changes.append("position reports: once a day at most")
-    return changes
-
-
-def write_radio(iface, *, region: str | None, new_key: bool) -> None:
-    from meshtastic.protobuf import config_pb2
-    from meshtastic.util import genPSK256
-
-    node = iface.localNode
-    node.beginSettingsTransaction()
-    if region:
-        node.localConfig.lora.region = config_pb2.Config.LoRaConfig.RegionCode.Value(region)
-        node.writeConfig("lora")
-    node.localConfig.position.position_broadcast_smart_enabled = False
-    node.localConfig.position.position_broadcast_secs = POSITION_SECONDS
-    node.writeConfig("position")
-    if new_key:
-        node.channels[0].settings.psk = genPSK256()
-    node.channels[0].settings.module_settings.position_precision = 0
-    node.writeChannel(0)
-    node.commitSettingsTransaction()
+        step()
+        sleep(_WRITE_GAP_S)
 
 
 def after_reboot(port: str, *, wait_s: float = _REBOOT_WAIT_S, sleep=time.sleep) -> None:
@@ -249,64 +290,87 @@ def _systemctl(*args: str) -> None:
     subprocess.run(["systemctl", *args], check=True, timeout=120)
 
 
+def _want(args, asker: Asker, iface) -> Wanted:
+    """What the radio should have, from the options, its own settings and the answers."""
+    from meshtastic.util import genPSK256
+
+    facts, settings = radio_facts(iface), iface.localNode.channels[0].settings
+    want = Wanted(region=args.region and args.region.upper())
+    new_key = args.channel == "new"
+    if args.channel not in (None, "new", "keep"):
+        try:
+            want.channel, want.lora = read_channel_link(
+                Path(args.channel).read_text(encoding="utf-8").strip()
+            )
+        except SetupError as exc:
+            raise SetupError(f"cannot use {args.channel}: {exc}") from None
+    elif not facts.private_channel and args.channel is None:
+        if asker.yes:
+            raise SetupError("with --yes, give --channel new, or the other radio's file")
+        print("The radio's channel uses a public key, so anyone could read it.")
+        new_key = asker.confirm("Make a new private one? (No, if the other radio has one)")
+    if new_key:
+        want.channel = type(settings)()
+        want.channel.CopyFrom(settings)
+        want.channel.psk = genPSK256()
+    elif want.channel is None and not facts.private_channel:
+        raise SetupError(
+            "the radio needs the private channel of the other one. Copy its "
+            f"{CHANNEL_FILE} here and add --channel FILE"
+        )
+    if not want.region and not (want.lora.region if want.lora is not None else facts.region_set):
+        names = region_names()
+        want.region = asker.text(
+            f"LoRa region ({', '.join(names)})", "--region", lambda a: a.upper() in names
+        ).upper()
+    return want
+
+
+def _save_channel(path: Path, link: str) -> None:
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(link + "\n")
+
+
 def setup_radio(args, asker: Asker, port: str) -> RadioFacts:
     """Bring the radio's settings in line, and return what it says afterwards."""
     link_file = Path(args.config).resolve().parent / CHANNEL_FILE
-    if args.channel not in (None, "new", "keep"):
-        link = Path(args.channel).read_text(encoding="utf-8").strip()
-        if problem := channel_link_problem(link):
-            raise SetupError(f"cannot use {args.channel}: {problem}")
-        print("Radio: replace its channels and LoRa settings with those in the file")
-        if not args.dry_run:
-            if not asker.confirm("Change the radio?"):
-                raise SetupError("stopped before changing the radio")
-            with open_radio(port) as iface:
-                iface.localNode.setURL(link)
-            after_reboot(port)
     with open_radio(port) as iface:
-        facts = radio_facts(iface)
-        new_key = args.channel == "new"
-        if not facts.private_channel and args.channel is None:
-            if asker.yes:
-                raise SetupError("with --yes, give --channel new, or the other radio's file")
-            print("The radio's channel uses a public key, so anyone could read it.")
-            new_key = asker.confirm("Make a new private one? (No, if the other radio has one)")
-        if not facts.private_channel and not new_key and not args.dry_run:
-            raise SetupError(
-                "the radio needs the private channel of the other one. Copy its "
-                f"{CHANNEL_FILE} here and add --channel FILE"
-            )
-        region = args.region
-        if not facts.region_set and not region:
-            names = region_names()
-            region = asker.text(
-                f"LoRa region ({', '.join(names)})", "--region", lambda a: a.upper() in names
-            )
-        changes = plan_radio(iface, region=region and region.upper(), new_key=new_key)
+        want = _want(args, asker, iface)
+        node = iface.localNode
+        changes = want.apply(node)
         if not changes:
             print("Radio: its settings are right")
-            return facts
+            return radio_facts(iface)
         print("Radio, to change:\n  - " + "\n  - ".join(changes))
         if args.dry_run:
-            return facts
+            return radio_facts(iface)
         if not asker.confirm("Change the radio?"):
             raise SetupError("stopped before changing the radio")
-        write_radio(iface, region=region and region.upper(), new_key=new_key)
-    after_reboot(port)
-    with open_radio(port) as iface:
-        left = plan_radio(iface, region=None, new_key=False)
-        facts = radio_facts(iface)
-        if left or not facts.private_channel or not facts.region_set:
-            raise SetupError("the radio did not keep the new settings. Replug it and try again")
+        new_key = want.channel is not None and want.lora is None
         if new_key:
-            link_file.unlink(missing_ok=True)
-            fd = os.open(link_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(iface.localNode.getURL(includeAll=False) + "\n")
-            print(
-                f"Wrote the channel to {link_file}. It holds the key: copy it to the other box, "
-                f"run this there with --channel FILE, then delete both copies."
-            )
+            # Before the radio gets it, so the only copy cannot be lost.
+            _save_channel(link_file, channel_link(node.channels[0].settings, node.localConfig.lora))
+        write_radio(node)
+    for tries_left in reversed(range(_WRITE_TRIES)):
+        after_reboot(port)
+        with open_radio(port) as iface:
+            missing = want.apply(iface.localNode)
+            if not missing:
+                facts = radio_facts(iface)
+                break
+            if not tries_left:
+                raise SetupError(
+                    f"the radio did not keep: {'; '.join(missing)}. Replug it and try again"
+                )
+            print("The radio missed some of that; sending it again.")
+            write_radio(iface.localNode)
+    if new_key:
+        print(
+            f"The channel is in {link_file}. It holds the key: copy it to the other box, "
+            f"run this there with --channel FILE, then delete both copies."
+        )
     return facts
 
 
