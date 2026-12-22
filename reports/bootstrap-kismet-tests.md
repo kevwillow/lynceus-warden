@@ -10,7 +10,7 @@ Coverage of the module went from 87% (83 statements missed) to 95% (31 missed).
 | File | Lines | Change |
 | --- | --- | --- |
 | `src/lynceus/cli/bootstrap_kismet.py` | +26 -5 | five fixes, listed below |
-| `tests/test_bootstrap_kismet_flows.py` | new, 471 | 18 test functions, 23 cases |
+| `tests/test_bootstrap_kismet_flows.py` | new, 471 | 17 test functions, 23 cases |
 | `reports/bootstrap-kismet-tests.md` | new | this report |
 
 **Risk: low.** Every source change is on a path that used to end in a traceback,
