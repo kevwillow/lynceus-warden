@@ -18,6 +18,7 @@ directory the operator named. No network of any kind.
 from __future__ import annotations
 
 import argparse
+import sqlite3
 import sys
 import time
 from datetime import UTC, datetime
@@ -28,7 +29,7 @@ from ..casefile.bundle import BundleExists, build_artifacts, write_directory
 from ..casefile.manifest import build_manifest
 from ..casefile.query import MAX_SIGHTINGS, build_case_file
 from ..config import load_config
-from ..db import Database
+from ..db import Database, is_lynceus_database
 
 PROG = "lynceus-export-case"
 
@@ -236,6 +237,11 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = (args.out or Path.cwd()).expanduser()
     config = _load_retention_config(args.config)
 
+    try:
+        if not is_lynceus_database(db_path):
+            return _fail(f"{db_path} is not a Lynceus database. Nothing was changed.")
+    except sqlite3.Error as exc:
+        return _fail(f"could not read {db_path}: {exc}")
     db = Database(db_path)
     try:
         try:

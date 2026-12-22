@@ -72,6 +72,7 @@ EXPECTED_STATUS = {
     "/probes": 200,
     "/rules": 200,
     "/settings": 200,
+    "/export": 200,
     "/watchlist": 200,
     "/allowlist": 200,
     "/watchful": 200,
@@ -135,7 +136,11 @@ EXPECTED_UNGUARDED = {
 #: * `/alerts/1`: allowlist this device, snooze, clear note.
 #: * `/alerts`: the two bulk controls, acknowledge-all-visible and
 #:   acknowledge-selected.
+#: * `/settings`: turn on GPS with every sighting, which starts a log of the
+#:   operator's own movements. Turning it off is unguarded; deleting stored
+#:   positions is guarded and only rendered when there are some.
 EXPECTED_GUARDED = {
+    "/settings": 1,
     "/alerts": 2,
     "/alerts/1": 3,
     f"/devices/{MAC_PLACEHOLDER}": 4,

@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}export &middot; lynceus{% endblock %}
+{% block content %}
+  {% include "_topnav.html" %}
+  <h2>export</h2>
+
+  <article>
+    <header><strong>Download devices, sightings and alerts</strong></header>
+    <p>
+      The database holds
+      {{ "{:,}".format(counts.devices) }} device{{ "" if counts.devices == 1 else "s" }}, {{ "{:,}".format(counts.sightings) }} sighting{{ "" if counts.sightings == 1 else "s" }} and {{ "{:,}".format(counts.alerts) }} alert{{ "" if counts.alerts == 1 else "s" }}.
+      The download is one zip: those rows as CSV, a
+      README, and a SHA-256 manifest that shows later whether any file was changed. It leaves out the evidence
+      behind alerts, and it is not a backup. Each device's case file has the evidence for its alerts, up to a limit, with some fields left out, and without what you marked do not publish.
+    </p>
+    <p>
+      It holds every device the scanner heard, including neighbours and passers-by.
+      Treat it as personal data. To give one device's record to someone else, use the
+      case file on that device's page instead.
+    </p>
+    {% if not gps_on %}
+      <p>
+        {% if gps_stored %}GPS with every sighting is off, but {{ "{:,}".format(gps_stored) }} sighting{{ " has" if gps_stored == 1 else "s have" }} a stored position, and the download includes {{ "it" if gps_stored == 1 else "them" }}. Delete {{ "it" if gps_stored == 1 else "them" }}{% else %}No sighting has a stored position: GPS with every sighting is off. Turn it on{% endif %}
+        in <a href="/settings#sighting-gps">settings</a>.
+      </p>
+    {% endif %}
+    <form method="get" action="/export.zip">
+      <fieldset>
+        <label>From (UTC, optional)
+          <input type="date" name="since">
+        </label>
+        <label>To (UTC, optional, includes the whole day)
+          <input type="date" name="until">
+        </label>
+      </fieldset>
+      <button type="submit">Download export</button>
+    </form>
+    <p><small>
+      This page builds the zip in memory and stops at {{ "{:,}".format(max_rows) }} rows or 64 MB. For more, run
+      <code>lynceus-export-all --out &lt;directory&gt;</code> on the scanner.
+    </small></p>
+  </article>
+{% endblock %}

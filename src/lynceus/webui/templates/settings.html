@@ -5,7 +5,8 @@
   <h2>settings</h2>
 
   <p><small>
-    Read-only view of the active configuration. Use the noted CLI tools to make changes.
+    Mostly a read-only view of the active configuration. Use the noted CLI tools to
+    make changes; GPS with every sighting is set here.
   </small></p>
 
   <article class="settings-card">
@@ -47,6 +48,75 @@
     </p>
 
     <p><small>To change, run <code>lynceus-setup --reconfigure</code>, then restart the daemon.</small></p>
+  </article>
+
+  <article class="settings-card" id="sighting-gps">
+    <header><strong>GPS with every sighting</strong></header>
+    {% if gps_notice == "on" %}
+      <p role="status">GPS recording is on. It starts with the next poll.</p>
+    {% elif gps_notice == "off" %}
+      <p role="status">GPS recording is off. Positions already stored are kept until you delete them.</p>
+    {% elif gps_notice == "locked" %}
+      <p role="status">The database was in use and that did not finish. Check the state below and try again.</p>
+    {% elif gps_notice in ("cleared", "cleared-busy") %}
+      <p role="status">The stored positions were deleted.
+        {% if gps_notice == "cleared-busy" %}The database was in use, so the old values are still in its log file. Restart every Lynceus service to clear them.{% endif %}</p>
+    {% endif %}
+    <p>
+      {% if sighting_gps.on %}
+        <span class="badge-privacy-warning">recording positions</span>
+      {% else %}
+        <span class="badge-privacy-on">off</span>
+      {% endif %}
+    </p>
+    <p>
+      Stores where the scanner was each time it heard a device, so a case file can
+      show "this device was near me here, and here". The position is the scanner's,
+      not the device's. It needs a GPS receiver on the scanner and Kismet set up to
+      use it. BLE devices heard by the BLE bridge get no position.
+    </p>
+    {% if sighting_gps.on %}
+      <p>
+        This is a record of your own movements. It is kept as long as the sightings
+        {%- if sighting_gps.retention_days %} ({{ sighting_gps.retention_days }} days){% else %} (forever, unless <code>sightings_retention_days</code> is set){% endif %}.
+      </p>
+    {% endif %}
+    <p>
+      {{ sighting_gps.count }} sighting{{ " has" if sighting_gps.count == 1 else "s have" }} a stored position
+      {%- if sighting_gps.last_ts %}; newest {{ sighting_gps.last_ts | unix_to_utc_human }}{% endif %}.
+      {% if sighting_gps.on and not sighting_gps.count %}
+        If this stays at 0, Kismet is not reporting a recent GPS fix, or this clock is wrong.
+      {% endif %}
+    </p>
+    <form method="post" action="/settings/sighting-gps"
+          {%- if not sighting_gps.on %} data-confirm="Record the scanner's position with every sighting? This builds a log of your own movements."{% endif %}>
+      <input type="hidden" name="_csrf" value="{{ csrf_token(request) }}">
+      {% if sighting_gps.on %}
+        <input type="hidden" name="on" value="0">
+        <button type="submit">Turn off GPS recording</button>
+      {% else %}
+        <input type="hidden" name="on" value="1">
+        <button type="submit">Turn on GPS recording</button>
+      {% endif %}
+    </form>
+    {% if sighting_gps.count %}
+      <details>
+      <summary>Delete stored positions</summary>
+      <form method="post" action="/settings/sighting-gps/clear"
+            data-confirm="Delete the position from every sighting? This cannot be undone.">
+        <input type="hidden" name="_csrf" value="{{ csrf_token(request) }}">
+        <label>
+          <input type="checkbox" name="confirm" value="yes" required>
+          Delete the position from {{ sighting_gps.count }} sighting{{ "" if sighting_gps.count == 1 else "s" }}. The sightings stay. This cannot be undone.
+        </label>
+        <button type="submit">Delete stored positions</button>
+      </form>
+      {% if sighting_gps.evidence_count %}
+        <p>Alert evidence holds {{ sighting_gps.evidence_count }} more, stored by
+        <code>evidence_store_gps</code>. This button does not touch those.</p>
+      {% endif %}
+      </details>
+    {% endif %}
   </article>
 
   <article class="settings-card">

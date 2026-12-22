@@ -1714,6 +1714,24 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
   checks, no force-push), which also feeds Scorecard's Code-Review check. With one maintainer,
   Code-Review stays low unless PRs get a second approver.
 
+## Settings page overflows on a phone (2026-12-21)
+
+- **`/settings` is 157 px wider than a 390 px screen**, so it scrolls sideways. The Kismet
+  connection card causes it (`dd` and `code` that do not wrap). Measured the same on `main` at
+  `57d03dd`, so it predates GPS with every sighting.
+
+## Full export and GPS with every sighting (2026-12-21)
+
+- **Does Kismet ever put the device's own position in `kismet.common.location.last`?** A drone that
+  broadcasts its position might. If so, that position would be stored and labelled as the
+  scanner's. Unmeasured; check on a rig with a Remote ID drone before relying on one of those rows.
+- **`/export.zip` holds the web UI's database lock while it builds.** 4 to 9 seconds at the row cap on
+  a desktop, unmeasured on a Pi. Other pages wait; the daemon does not.
+- **`lynceus-export-case` on a database it cannot write ends in a traceback**, and its `--force` still
+  replaces any folder of the same name that holds a `manifest.json`. `lynceus-export-all` handles both.
+- **The settings page shows a future-dated position as the newest** without the clock warning that the
+  exports give.
+
 ## Home presence (2026-12-20): measured on hardware, not yet
 
 - **Kismet `dot11.device.last_bssid` is unconfirmed on a live capture.** Home networks on

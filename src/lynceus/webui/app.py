@@ -1,4 +1,4 @@
-"""Lynceus read-only web UI. FastAPI app factory."""
+"""Lynceus web UI. FastAPI app factory."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from lynceus import __version__, kismet, paths, presence
+from lynceus import __version__, export_all, gps_setting, kismet, paths, presence
 from lynceus import allowlist as allowlist_mod
 from lynceus import rules as rules_mod
 from lynceus.allowlist import (
@@ -1374,6 +1374,12 @@ def _build_settings_context(
         "capture": {
             "probe_ssids": bool(config.capture.probe_ssids),
             "ble_friendly_names": bool(config.capture.ble_friendly_names),
+        },
+        "sighting_gps": {
+            "on": gps_setting.is_enabled(db),
+            "retention_days": config.sightings_retention_days,
+            **db.sighting_gps_summary(),
+            "evidence_count": db.evidence_gps_count(),
         },
         "ble_bridge": {
             "enabled": bool(config.ble_bridge.enabled),
@@ -2722,7 +2728,7 @@ def create_app(
     # Registered only when a password is configured, so on a default loopback
     # install the POST-route surface is byte-for-byte what it was before this
     # feature landed. `tests/test_webui_post_routes_are_classified.py` asserts
-    # both halves of that: 29 POST routes with no credentials file, 31 with.
+    # both halves of that: 31 POST routes with no credentials file, 33 with.
 
     if credentials:
         #: One message for every failure mode. "No password configured",
@@ -6665,8 +6671,88 @@ def create_app(
             },
         )
 
+    def _export_window(since: str | None, until: str | None) -> tuple[int | None, int | None]:
+        """Parse YYYY-MM-DD (UTC) dates; ``until`` covers the whole named day."""
+        out: list[int | None] = []
+        for name, value, end in (("since", since, False), ("until", until, True)):
+            if not value:
+                out.append(None)
+                continue
+            try:
+                day = _dt.datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=_dt.UTC)
+            except ValueError:
+                raise HTTPException(
+                    status_code=400, detail=f"{name} must be a date like 2026-01-31"
+                ) from None
+            out.append(int(day.timestamp()) + (86399 if end else 0))
+        if out[0] is not None and out[1] is not None and out[0] > out[1]:
+            raise HTTPException(status_code=400, detail="the start date is after the end date")
+        return out[0], out[1]
+
+    @app.get("/export", response_class=HTMLResponse)
+    def export_view(request: Request):
+        return app.state.templates.TemplateResponse(
+            request=request,
+            name="export.html",
+            context={
+                "version": __version__,
+                "active": "export",
+                "counts": export_all.count_rows(db),
+                "max_rows": export_all.MAX_WEB_ROWS,
+                "gps_on": gps_setting.is_enabled(db),
+                "gps_stored": db.sighting_gps_summary()["count"],
+            },
+        )
+
+    @app.get("/export.zip")
+    def export_zip(request: Request, since: str | None = None, until: str | None = None):
+        """Everything in the window as one zip, built in memory, never on disk.
+
+        Refused above MAX_WEB_ROWS rows so a Pi does not run out of memory;
+        the CLI has no cap because it writes straight to disk.
+        """
+        since_ts, until_ts = _export_window(since, until)
+        counts = export_all.count_rows(db, since_ts=since_ts, until_ts=until_ts)
+        now_ts = int(time.time())
+        payload = None
+        why = f"That is {sum(counts.values()):,} rows, more than"
+        if sum(counts.values()) <= export_all.MAX_WEB_ROWS:
+            try:
+                payload = export_all.build_zip_bytes(
+                    db, now_ts=now_ts, since_ts=since_ts, until_ts=until_ts
+                )
+            except export_all.ExportTooLarge:
+                logger.info("full export refused: over the web size limit")
+                why = "That is over 64 MB, more than"
+        if payload is None:
+            return app.state.templates.TemplateResponse(
+                request=request,
+                name="not_found.html",
+                context={
+                    "version": __version__,
+                    "active": "export",
+                    "message": (
+                        f"{why} this page can "
+                        "build in memory. Pick a shorter date range, or export from the "
+                        "command line, which writes straight to disk: "
+                        "lynceus-export-all --out <directory>"
+                    ),
+                },
+                status_code=413,
+            )
+        return Response(
+            content=payload,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="{export_all.bundle_name(now_ts)}.zip"'
+                ),
+                "Cache-Control": "no-store",
+            },
+        )
+
     @app.get("/settings", response_class=HTMLResponse)
-    def settings_view(request: Request):
+    def settings_view(request: Request, gps: str | None = None):
         now = time.time()
         kismet_status = _get_kismet_status(app, now)
         ctx = _build_settings_context(
@@ -6678,9 +6764,45 @@ def create_app(
             context={
                 "version": __version__,
                 "active": "settings",
+                "gps_notice": (
+                    gps
+                    if gps in ("on", "off", "cleared", "cleared-busy", "locked")
+                    else None
+                ),
                 **ctx,
             },
         )
+
+    def _gps_notice(notice: str) -> RedirectResponse:
+        return RedirectResponse(f"/settings?gps={notice}#sighting-gps", status_code=303)
+
+    @app.post("/settings/sighting-gps")
+    async def settings_sighting_gps_post(request: Request):
+        form = await request.form()
+        on = form.get("on") == "1"
+        try:
+            gps_setting.set_enabled(db, on)
+        except sqlite3.OperationalError:
+            logger.warning("GPS per sighting not changed: the database was locked")
+            return _gps_notice("locked")
+        logger.info("GPS per sighting turned %s from the web UI", "on" if on else "off")
+        return _gps_notice("on" if on else "off")
+
+    @app.post("/settings/sighting-gps/clear")
+    async def settings_sighting_gps_clear_post(request: Request):
+        form = await request.form()
+        if form.get("confirm") != "yes":
+            raise HTTPException(
+                status_code=400,
+                detail="tick the box to confirm: this deletes every stored position",
+            )
+        try:
+            n, scrubbed = gps_setting.clear_coordinates(db)
+        except sqlite3.OperationalError:
+            logger.warning("stored positions not deleted: the database was locked")
+            return _gps_notice("locked")
+        logger.info("deleted %d stored sighting positions from the web UI", n)
+        return _gps_notice("cleared" if scrubbed else "cleared-busy")
 
     def _render_allowlist(
         request: Request,
