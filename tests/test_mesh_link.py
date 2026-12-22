@@ -500,12 +500,12 @@ OUTPOST_YAML = "mesh: {{enabled: true, node_id: o1, port: /dev/x, dest_node: 202
 def test_bridge_refuses_to_start_without_its_key_and_says_how_to_make_one(tmp_path, capsys):
     pytest.importorskip("meshtastic")
     path = _yaml(tmp_path, OUTPOST_YAML.format(k=tmp_path / "none.key"))
-    assert bridge_mod.main(["--config", path]) == 1
+    assert bridge_mod.main(["--config", path]) == 2
     assert "lynceus-mesh-keygen o1" in capsys.readouterr().err
 
 
 def test_bridge_says_when_mesh_is_off_or_the_library_is_missing(tmp_path, capsys, monkeypatch):
-    assert bridge_mod.main(["--config", _yaml(tmp_path, "")]) == 1
+    assert bridge_mod.main(["--config", _yaml(tmp_path, "")]) == 2
     assert "mesh.enabled is false" in capsys.readouterr().err
     monkeypatch.setitem(sys.modules, "meshtastic", None)
     path = _yaml(tmp_path, OUTPOST_YAML.format(k=tmp_path / "none.key"))

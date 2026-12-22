@@ -60,6 +60,10 @@ One line out means one copyright holder.
   is MIT, BSD-3-Clause, Apache-2.0, MPL-2.0 and PSF-2.0. All are compatible
   with AGPL-3.0 and none is copyleft-incompatible. The vendored Pico CSS keeps its own MIT
   licence.
+- **It does not cover the optional LoRa link's library.** The `mesh` extra
+  installs `meshtastic`, which is GPL-3.0-only. If you install or ship that
+  extra, you get `meshtastic` under the GPL, commercial licence or not. Lynceus
+  runs without it.
 - **It does not make the project a company.** This is a one-person hobby
   project. A commercial licence buys you the licence, not a support contract or
   an SLA.

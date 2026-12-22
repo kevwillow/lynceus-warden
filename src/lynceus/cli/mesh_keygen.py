@@ -176,10 +176,13 @@ def main(argv: list[str] | None = None) -> int:
     print("Next steps:")
     print("  1. For a system install (the services run as User=lynceus), let them read it:")
     print(f"       sudo chown root:lynceus {args.out} && sudo chmod 640 {args.out}")
-    print("  2. Copy it to the collector's keys_dir under the node ID:")
-    print(f"       scp {args.out} <collector>:{collector_path}")
+    print("  2. Copy it to the collector over ssh (it never appears on screen):")
+    print(f"       sudo cat {args.out} | ssh <collector> 'umask 077; cat > {args.node_id}.key'")
     print("     then on the collector:")
-    print(f"       sudo chown root:lynceus {collector_path} && sudo chmod 640 {collector_path}")
+    print(
+        f"       sudo install -D -m 640 -o root -g lynceus {args.node_id}.key {collector_path}"
+        f" && shred -u {args.node_id}.key"
+    )
     return 0
 
 

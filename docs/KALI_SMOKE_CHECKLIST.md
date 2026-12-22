@@ -166,13 +166,14 @@ failed, the migration files probably aren't being packaged.
 with `DRY-RUN:`. Lists creation of:
 
 - venv at `/opt/lynceus/.venv`
-- console-script symlinks in `/usr/local/bin/` (9 scripts;
-  see `CONSOLE_SCRIPTS` in install.sh)
+- console-script symlinks in `/usr/local/bin/` (one per
+  entry; see `CONSOLE_SCRIPTS` in install.sh)
 - directories `/etc/lynceus`, `/var/lib/lynceus`,
   `/var/log/lynceus`
 - systemd units installed to `/etc/systemd/system/`:
   `lynceus.service`, `lynceus-ui.service`,
-  `lynceus-refresh.service`, `lynceus-refresh.timer`
+  `lynceus-refresh.service`, `lynceus-refresh.timer`,
+  `lynceus-mesh-bridge.service`, `lynceus-mesh-collector.service`
 - `systemctl daemon-reload`
 
 No commands actually execute.

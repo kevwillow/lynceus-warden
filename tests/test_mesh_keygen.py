@@ -28,7 +28,7 @@ def test_keygen_writes_private_key_without_printing_it(tmp_path, capsys):
     assert base64.urlsafe_b64encode(key).decode("ascii") not in combined
     assert str(output) in captured.out
     assert "o1.key" in captured.out
-    assert "scp" in captured.out
+    assert "ssh <collector>" in captured.out
 
 
 def test_keygen_prints_system_install_ownership_step(tmp_path, capsys):
@@ -39,7 +39,8 @@ def test_keygen_prints_system_install_ownership_step(tmp_path, capsys):
     out = capsys.readouterr().out
     assert f"sudo chown root:lynceus {output} && sudo chmod 640 {output}" in out
     assert "User=lynceus" in out
-    assert f"scp {output} <collector>:/etc/lynceus/mesh-keys/o1.key" in out
+    assert f"sudo cat {output} | ssh <collector> 'umask 077; cat > o1.key'" in out
+    assert "sudo install -D -m 640 -o root -g lynceus o1.key /etc/lynceus/mesh-keys/o1.key" in out
 
 
 def test_keygen_refuses_overwrite_without_force(tmp_path, capsys):

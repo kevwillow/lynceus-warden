@@ -67,10 +67,11 @@ SCOPE=""
 SCOPE_EXPLICIT=0
 DRY_RUN=0
 PURGE=0
+WITH_MESH=0
 
 usage() {
     cat <<'EOF'
-Usage: install.sh [--user | --system] [--uninstall] [--dry-run] [--purge] [--help]
+Usage: install.sh [--user | --system] [--uninstall] [--with-mesh] [--dry-run] [--purge] [--help]
 
 Actions:
   (default)     Install Lynceus.
@@ -92,6 +93,11 @@ Scopes (apply to BOTH install and uninstall):
                 auto-enable the units. Requires systemd.
 
 Options:
+  --with-mesh   Also install what the optional LoRa alert link needs
+                (the "mesh" extra). It needs a Meshtastic radio, stays
+                off until configured, and is the only part of Lynceus
+                that transmits. See docs/MESH.md. An update keeps it
+                once installed.
   --dry-run     Print every command that would have run, without
                 running it. --system in dry-run does NOT require root,
                 so operators can preview the plan from a normal shell.
@@ -160,6 +166,7 @@ while [[ $# -gt 0 ]]; do
             ACTION=uninstall
             ;;
         --purge)   PURGE=1 ;;
+        --with-mesh) WITH_MESH=1 ;;
         --dry-run) DRY_RUN=1 ;;
         --help|-h) usage; exit 0 ;;
         *)
@@ -175,6 +182,11 @@ done
 # --purge only makes sense with --uninstall.
 if [[ "$PURGE" -eq 1 && "$ACTION" != "uninstall" ]]; then
     err "--purge is only valid together with --uninstall."
+    exit 2
+fi
+
+if [[ "$WITH_MESH" -eq 1 && "$ACTION" != "install" ]]; then
+    err "--with-mesh is only valid for an install."
     exit 2
 fi
 
@@ -299,10 +311,18 @@ create_or_update_venv() {
     fi
     # NEVER --break-system-packages here, installing into a venv is
     # exactly what PEP 668 expects, so the policy does not apply.
+    local target="$SCRIPT_DIR"
+    # An update without the flag keeps the extra, or its pinned versions
+    # would fall behind the code that uses them.
+    if [[ "$WITH_MESH" -eq 1 ]] \
+       || { [[ -x "$venv/bin/pip" ]] && "$venv/bin/pip" show -q meshtastic >/dev/null 2>&1; }; then
+        WITH_MESH=1
+        target="${SCRIPT_DIR}[mesh]"
+    fi
     if [[ "$editable" -eq 1 ]]; then
-        run "$venv/bin/pip" install --upgrade -e "$SCRIPT_DIR"
+        run "$venv/bin/pip" install --upgrade -e "$target"
     else
-        run "$venv/bin/pip" install --upgrade "$SCRIPT_DIR"
+        run "$venv/bin/pip" install --upgrade "$target"
     fi
 }
 
@@ -416,6 +436,11 @@ print_next_steps() {
         log "     Ctrl+C shuts both down cleanly."
     fi
 
+    if [[ "$WITH_MESH" -eq 1 ]]; then
+        log ""
+        log "  LoRa alert link: installed, and off until you set it up. Steps: docs/MESH.md"
+    fi
+
     log ""
     log "Full runbook + troubleshooting:  docs/DEPLOYMENT.md"
     log "Post-install verification:       docs/SMOKE.md"
@@ -495,6 +520,10 @@ install_system() {
     # holds.
     run install -m 0644 "$SYSTEMD_SRC_DIR/lynceus-refresh.service" "$SYSTEMD_DEST_DIR/lynceus-refresh.service"
     run install -m 0644 "$SYSTEMD_SRC_DIR/lynceus-refresh.timer"   "$SYSTEMD_DEST_DIR/lynceus-refresh.timer"
+    # Also installed but not enabled: each needs a radio, a key and config,
+    # and both transmit.
+    run install -m 0644 "$SYSTEMD_SRC_DIR/lynceus-mesh-bridge.service"    "$SYSTEMD_DEST_DIR/lynceus-mesh-bridge.service"
+    run install -m 0644 "$SYSTEMD_SRC_DIR/lynceus-mesh-collector.service" "$SYSTEMD_DEST_DIR/lynceus-mesh-collector.service"
     run systemctl daemon-reload
 
     log ""
@@ -555,7 +584,8 @@ uninstall_system() {
 
     log "Uninstalling Lynceus systemd integration"
 
-    for unit in lynceus.service lynceus-ui.service lynceus-refresh.timer lynceus-refresh.service; do
+    for unit in lynceus.service lynceus-ui.service lynceus-refresh.timer lynceus-refresh.service \
+                lynceus-mesh-bridge.service lynceus-mesh-collector.service; do
         if systemctl is-enabled "$unit" >/dev/null 2>&1; then
             run systemctl disable "$unit" || true
         fi

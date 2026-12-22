@@ -70,7 +70,7 @@ Nested block, **off by default**. Sends each new alert over a Meshtastic LoRa ra
 
 What goes on air is the rule type, the severity, the time, this box's `node_id`, two counters and, for a match from the Argus list, that record's public id. Never a MAC, a network name or the alert text. Messages are encrypted to the receiving radio and signed with a key you make with `lynceus-mesh-keygen`.
 
-The sending box (the outpost) runs the daemon plus `lynceus-mesh-bridge`. The receiving box runs `lynceus-mesh-collector`, which stores each alert once, confirms it, and pushes it to ntfy if that is configured there. Both need `pip install 'lynceus-warden[mesh]'`. `lynceus-mesh-collector --config <file> --list` prints what has arrived. Restart the daemon after changing `mesh.enabled`.
+The sending box (the outpost) runs the daemon plus `lynceus-mesh-bridge`. The receiving box runs `lynceus-mesh-collector`, which stores each alert once, confirms it, and pushes it to ntfy if that is configured there. Setup, step by step: [`MESH.md`](MESH.md). Both need the `mesh` extra (`install.sh --with-mesh`, or `pip install 'lynceus-warden[mesh]'`). `lynceus-mesh-collector --config <file> --list` prints what has arrived. Restart the daemon after changing `mesh.enabled`.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |

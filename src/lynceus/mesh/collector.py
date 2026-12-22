@@ -365,7 +365,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     config = load_mesh_config(PROG, args.config)
     if config is None:
-        return 1
+        return 2
     mesh = config.mesh
     if args.list:
         if not Path(mesh.collector.db_path).exists():
@@ -386,7 +386,7 @@ def main(argv: list[str] | None = None) -> int:
             f"{PROG}: set mesh.port and mesh.collector.allowed_nodes in {args.config}",
             file=sys.stderr,
         )
-        return 1
+        return 2
     if mesh_libraries_missing():
         print(f"{PROG}: {INSTALL_HINT}", file=sys.stderr)
         return 2
@@ -394,7 +394,7 @@ def main(argv: list[str] | None = None) -> int:
         keys = load_keys(mesh.collector.keys_dir)
     except (OSError, ValueError) as exc:
         print(f"{PROG}: cannot use the node keys: {exc}", file=sys.stderr)
-        return 1
+        return 2
     stop = stop_on_signals()
     link = RadioLink(lambda: MeshtasticRadio(mesh.port))
     store = Store(mesh.collector.db_path)

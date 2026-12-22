@@ -1,0 +1,34 @@
+[Unit]
+Description=Lynceus LoRa alert link: send alerts to the collector (this transmits)
+Documentation=https://github.com/kevwillow/lynceus-warden/blob/main/docs/MESH.md
+After=lynceus.service
+
+[Service]
+Type=simple
+User=lynceus
+Group=lynceus
+# The radio is a serial port. Arch-based systems call this group uucp; there,
+# override it with `systemctl edit`.
+SupplementaryGroups=dialout
+ExecStart=/opt/lynceus/.venv/bin/lynceus-mesh-bridge --config /etc/lynceus/lynceus.yaml
+# An unplugged radio is retried inside the process. Exit code 2 means somebody
+# has to fix the setup (key, config, missing extra), so restarting can't help.
+Restart=on-failure
+RestartSec=30s
+RestartPreventExitStatus=2
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+# No network: alerts leave through the radio only.
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+ReadWritePaths=/var/lib/lynceus
+
+[Install]
+WantedBy=multi-user.target

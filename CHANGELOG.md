@@ -32,6 +32,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   for a date range. `lynceus-export-all` writes the same bundle to disk with no
   size cap. It holds every device heard, bystanders included, and leaves out
   alert evidence, which stays in the case files. It is not a backup.
+- **LoRa alert link.** Send alerts to a second Lynceus box over a Meshtastic
+  radio, with no internet at either end. Off by default, installed with
+  `install.sh --with-mesh`, and the only part of Lynceus that transmits: a box
+  using it can be located by radio. Alerts are encrypted, signed, stored once
+  at the far end and retried for 24 hours, and never carry a MAC or a network
+  name. Two new services, `lynceus-mesh-bridge` and `lynceus-mesh-collector`.
+  See `docs/MESH.md`.
 
 ### Fixed
 

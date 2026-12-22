@@ -27,6 +27,7 @@ disposable instead of the test runner's real home.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1010,3 +1011,75 @@ def test_install_sh_removes_the_old_lynceus_distribution_first(tmp_path, old_ins
     assert r.returncode == 0, f"stderr:\n{r.stderr}\nstdout:\n{r.stdout}"
     out = r.stdout + r.stderr
     assert ("uninstall -y lynceus" in out) is old_installed, out
+
+
+# ---- LoRa alert link ------------------------------------------------------
+
+MESH_UNITS = ("lynceus-mesh-bridge", "lynceus-mesh-collector")
+
+
+@pytest.mark.parametrize("name", MESH_UNITS)
+def test_mesh_unit_is_sandboxed_and_can_open_a_serial_port(name):
+    content = (SYSTEMD_DIR / f"{name}.service").read_text()
+    lines = content.splitlines()
+    assert f"ExecStart=/opt/lynceus/.venv/bin/{name} --config /etc/lynceus/lynceus.yaml" in lines
+    for line in (
+        "User=lynceus",
+        "SupplementaryGroups=dialout",
+        "RestartPreventExitStatus=2",
+        "NoNewPrivileges=true",
+        "ProtectSystem=strict",
+        "ProtectHome=true",
+        "ReadWritePaths=/var/lib/lynceus",
+        "WantedBy=multi-user.target",
+    ):
+        assert line in lines, f"{name} is missing {line}"
+    assert "PrivateDevices" not in content  # it would hide the radio
+
+
+def test_mesh_bridge_unit_has_no_network():
+    content = (SYSTEMD_DIR / "lynceus-mesh-bridge.service").read_text()
+    assert "RestrictAddressFamilies=AF_UNIX" in content.splitlines()
+
+
+def test_install_sh_lays_down_the_mesh_units_but_never_enables_them():
+    content = INSTALL_SH.read_text()
+    installed = content.split("install_system()", 1)[1].split("uninstall_user()", 1)[0]
+    removed = content.split("uninstall_system()", 1)[1]
+    for name in MESH_UNITS:
+        assert f"{name}.service" in installed
+        assert f"{name}.service" in removed
+    assert not re.search(r"systemctl enable[^\n]*mesh", content)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="install.sh is Linux-only")
+def test_with_mesh_adds_the_extra_and_only_when_asked(tmp_path):
+    env = {"HOME": str(tmp_path)}
+    plain = _run(["--user", "--dry-run"], env_extra=env)
+    mesh = _run(["--user", "--with-mesh", "--dry-run"], env_extra=env)
+    assert plain.returncode == 0 and mesh.returncode == 0, plain.stderr + mesh.stderr
+
+    def target(out):
+        (line,) = [x for x in out.splitlines() if x.startswith("DRY-RUN:") and " -e " in x]
+        return line.replace("\\", "")
+
+    assert not target(plain.stdout).endswith("[mesh]")
+    assert target(mesh.stdout).endswith("[mesh]")
+    assert "docs/MESH.md" in mesh.stdout and "docs/MESH.md" not in plain.stdout
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="install.sh is Linux-only")
+def test_an_update_keeps_the_mesh_extra(tmp_path):
+    pip = tmp_path / ".local/share/lynceus/.venv/bin/pip"
+    pip.parent.mkdir(parents=True)
+    pip.write_text('#!/bin/sh\n[ "$1 $2 $3" = "show -q meshtastic" ]\n')
+    pip.chmod(0o755)
+    r = _run(["--user", "--dry-run"], env_extra={"HOME": str(tmp_path)})
+    assert r.returncode == 0, r.stderr
+    assert "mesh" in [x for x in r.stdout.splitlines() if " -e " in x][0].rsplit("/", 1)[1]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="install.sh is Linux-only")
+def test_with_mesh_is_refused_for_an_uninstall():
+    r = _run(["--uninstall", "--user", "--with-mesh", "--dry-run"])
+    assert r.returncode == 2 and "--with-mesh" in r.stderr

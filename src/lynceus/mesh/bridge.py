@@ -244,14 +244,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     config = load_mesh_config(PROG, args.config)
     if config is None:
-        return 1
+        return 2
     logging.basicConfig(
         level=getattr(logging, config.log_level, logging.INFO),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
     if not config.mesh.enabled:
         print(f"{PROG}: mesh.enabled is false in {args.config}; nothing to do", file=sys.stderr)
-        return 1
+        return 2
     if mesh_libraries_missing():
         print(f"{PROG}: {INSTALL_HINT}", file=sys.stderr)
         return 2
@@ -265,7 +265,7 @@ def main(argv: list[str] | None = None) -> int:
             f"sudo lynceus-mesh-keygen {config.mesh.node_id} --out {config.mesh.key_path}",
             file=sys.stderr,
         )
-        return 1
+        return 2
     stop = stop_on_signals()
     link = RadioLink(lambda: MeshtasticRadio(config.mesh.port))
     db = Database(config.db_path)
