@@ -6700,6 +6700,7 @@ def create_app(
                 "counts": export_all.count_rows(db),
                 "max_rows": export_all.MAX_WEB_ROWS,
                 "gps_on": gps_setting.is_enabled(db),
+                "gps_stored": db.sighting_gps_summary()["count"],
             },
         )
 

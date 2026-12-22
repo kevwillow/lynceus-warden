@@ -159,9 +159,10 @@ numbers or dates.
 Not included
   Evidence records (the captured radio data behind an alert), the history of who
   acknowledged what, the watchlist, the allowlist, the rules, and the home presence
-  settings (your schedule and home networks). Evidence is in each device's case
-  file, except what you marked do not publish. This is not a backup: to back up, copy
-  the database.
+  settings (your schedule and home networks). Each device's case
+  file has the evidence for its alerts, up to a limit, with some fields left out,
+  and without what you marked do not publish. This is not a backup: to back up,
+  copy the database.
 
   Sightings older than sightings_retention_days, if that is set, were deleted before
   this export and cannot be in it.
@@ -271,7 +272,9 @@ def _is_our_bundle(root: Path) -> bool:
             with (root / name).open("rb") as fh:
                 if hashlib.file_digest(fh, "sha256").hexdigest() != entry["sha256"]:
                     return False
-        return True
+                if fh.tell() != entry["bytes"]:
+                    return False
+        return manifest == manifest_from_hashes(manifest["files"])
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
@@ -322,5 +325,9 @@ def write_directory(
                 old.rename(root)
             raise
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        try:
+            shutil.rmtree(work, ignore_errors=True)
+        except BaseException:  # a signal during the cleanup: finish it first
+            shutil.rmtree(work, ignore_errors=True)
+            raise
     return root, digest

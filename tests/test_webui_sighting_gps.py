@@ -47,6 +47,15 @@ def test_page_says_off_by_default_and_offers_to_turn_it_on(env):
     assert "Turn off GPS recording" not in page
 
 
+def test_export_page_owns_up_to_stored_positions_after_turning_it_off(env):
+    client, db = env
+    assert "No sighting has a stored position" in client.get("/export").text
+    db.insert_sighting(MAC, T, -50, None, "default", gps=(52.1, 4.1, None))
+    page = " ".join(client.get("/export").text.split())
+    assert "1 sighting has a stored position, and the download includes it" in page
+    assert "No sighting has" not in page
+
+
 def test_turn_on_then_off(env):
     client, db = env
     r = _post(client, "/settings/sighting-gps", {"on": "1"})
@@ -125,6 +134,6 @@ def test_a_locked_database_changes_nothing_and_says_so(env, path):
     finally:
         writer.close()
     assert r.status_code == 303
-    assert "nothing was changed" in client.get(r.headers["location"]).text
+    assert "did not finish" in client.get(r.headers["location"]).text
     assert gps_setting.is_enabled(db) is False
     assert db.sighting_gps_summary()["count"] == 1

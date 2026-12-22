@@ -549,16 +549,22 @@ _EXPORT_SQL = {
 
 
 def is_lynceus_database(path: str | Path) -> bool:
-    """True when ``path`` holds a Lynceus database. Never writes to it.
+    """True when ``path`` holds a Lynceus database. Never changes the file.
+
+    SQLite may leave empty ``-wal`` and ``-shm`` files beside it.
 
     ``Database()`` runs migrations, so opening an empty file or another
     program's database would turn it into one of ours.
     """
     conn = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
     try:
-        return conn.execute("SELECT 1 FROM schema_migrations LIMIT 1").fetchone() is not None
+        # Other tools call their table schema_migrations too, so ask for ours as well.
+        conn.execute("SELECT applied_at FROM schema_migrations LIMIT 1")
+        conn.execute("SELECT mac FROM devices LIMIT 1")
+        conn.execute("SELECT mac FROM sightings LIMIT 1")
+        return True
     except sqlite3.OperationalError as exc:
-        if "no such table" in str(exc):
+        if "no such table" in str(exc) or "no such column" in str(exc):
             return False
         raise
     finally:

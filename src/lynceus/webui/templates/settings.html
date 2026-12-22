@@ -57,7 +57,7 @@
     {% elif gps_notice == "off" %}
       <p role="status">GPS recording is off. Positions already stored are kept until you delete them.</p>
     {% elif gps_notice == "locked" %}
-      <p role="status">The database was in use, so nothing was changed. Try again.</p>
+      <p role="status">The database was in use and that did not finish. Check the state below and try again.</p>
     {% elif gps_notice in ("cleared", "cleared-busy") %}
       <p role="status">The stored positions were deleted.
         {% if gps_notice == "cleared-busy" %}The database was in use, so the old values are still in its log file. Restart every Lynceus service to clear them.{% endif %}</p>
@@ -85,7 +85,7 @@
       {{ sighting_gps.count }} sighting{{ " has" if sighting_gps.count == 1 else "s have" }} a stored position
       {%- if sighting_gps.last_ts %}; newest {{ sighting_gps.last_ts | unix_to_utc_human }}{% endif %}.
       {% if sighting_gps.on and not sighting_gps.count %}
-        If this stays at 0, Kismet is not reporting a GPS fix.
+        If this stays at 0, Kismet is not reporting a recent GPS fix, or this clock is wrong.
       {% endif %}
     </p>
     <form method="post" action="/settings/sighting-gps"

@@ -203,7 +203,7 @@ def test_poll_stores_the_observation_fix_on_its_sighting(db, tmp_path):
 import csv  # noqa: E402
 import io  # noqa: E402
 
-from lynceus.casefile.bundle import build_artifacts  # noqa: E402
+from lynceus.casefile.bundle import _short, build_artifacts  # noqa: E402
 from lynceus.casefile.query import build_case_file  # noqa: E402
 
 M = "0a:00:00:00:00:01"
@@ -322,12 +322,19 @@ def test_case_file_says_when_a_record_is_dated_after_it_was_made(db):
         assert "1 record(s) here are dated after this file was made" in text, name
 
 
-def test_case_file_keeps_a_coordinate_that_looks_like_a_bare_address(db):
+def test_case_file_keeps_coordinates_and_still_hides_every_address(db):
     """Twelve decimals is twelve hex digits; the address sweep blanked them."""
-    db.insert_sighting(M, T, -50, None, "default", gps=(42.360123456789, -71.060123456789, None))
     other = "020000000009"
-    db.add_alert(T, "r", M, f"seen with 1.{other[:-1]}a and {other}.", "low")
+    db.insert_sighting(
+        M, T, -50, f"v1.{other}", "default", gps=(42.360123456789, -71.060123456789, None)
+    )
+    db.add_alert(T, "r", M, f"fw 2.{other} with 1.{other[:-1]}a and {other}.", "low")
     art = build_artifacts(build_case_file(db, M, now_ts=T + 9000))
-    assert "42.360123456789,-71.060123456789" in art["data/sightings.csv"].decode()
+    assert "42.360123457,-71.060123457" in art["data/sightings.csv"].decode()
     everything = b"".join(art.values()).decode()
     assert other not in everything and f"{other[:-1]}a" not in everything
+
+
+def test_evidence_numbers_survive_the_address_sweep():
+    value = {"a": [{"lat": 42.360123456789}], "n": 3, "s": "1.020000000009", "b": True}
+    assert _short(value) == {"a": [{"lat": 42.360123457}], "n": 3, "s": "1.020000000009", "b": True}

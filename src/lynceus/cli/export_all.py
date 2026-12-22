@@ -66,6 +66,9 @@ def _fail(message: str) -> int:
 
 
 def _exit_on_signal(signum, _frame) -> None:
+    # Once is enough: a second one would cut short the cleanup the first began.
+    for s in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, signal.SIG_IGN)
     raise SystemExit(128 + signum)
 
 

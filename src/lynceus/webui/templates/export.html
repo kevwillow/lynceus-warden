@@ -11,7 +11,7 @@
       {{ "{:,}".format(counts.devices) }} device{{ "" if counts.devices == 1 else "s" }}, {{ "{:,}".format(counts.sightings) }} sighting{{ "" if counts.sightings == 1 else "s" }} and {{ "{:,}".format(counts.alerts) }} alert{{ "" if counts.alerts == 1 else "s" }}.
       The download is one zip: those rows as CSV, a
       README, and a SHA-256 manifest that shows later whether any file was changed. It leaves out the evidence
-      behind alerts, which is in each device's case file unless you marked it do not publish, and it is not a backup.
+      behind alerts, most of which is in the case files, and it is not a backup.
     </p>
     <p>
       It holds every device the scanner heard, including neighbours and passers-by.
@@ -20,7 +20,7 @@
     </p>
     {% if not gps_on %}
       <p>
-        Sightings carry no position while GPS with every sighting is off. Turn it on
+        {% if gps_stored %}GPS with every sighting is off, but {{ "{:,}".format(gps_stored) }} sighting{{ " has" if gps_stored == 1 else "s have" }} a stored position, and the download includes {{ "it" if gps_stored == 1 else "them" }}. Delete {{ "it" if gps_stored == 1 else "them" }}{% else %}No sighting has a stored position: GPS with every sighting is off. Turn it on{% endif %}
         in <a href="/settings#sighting-gps">settings</a>.
       </p>
     {% endif %}

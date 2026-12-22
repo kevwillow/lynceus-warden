@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import os
+import shutil
 import signal
 import sqlite3
 import tempfile
@@ -326,13 +327,16 @@ def test_readme_counts_rows_dated_after_the_export(db):
 
 
 @pytest.mark.parametrize("command", [cli, export_case])
-@pytest.mark.parametrize("kind", ["empty", "another program's"])
+@pytest.mark.parametrize(
+    "kind", ["empty", "customers (id)", "schema_migrations (version, applied_at)"]
+)
 def test_a_file_that_is_not_ours_is_refused_and_left_alone(tmp_path, capsys, command, kind):
     path = tmp_path / "other.db"
     path.touch()
     if kind != "empty":
         conn = sqlite3.connect(path)
-        conn.execute("CREATE TABLE customers (id)")
+        conn.execute(f"CREATE TABLE {kind}")
+        conn.execute(f"INSERT INTO {kind.split()[0]} DEFAULT VALUES")
         conn.commit()
         conn.close()
     before = path.read_bytes()
@@ -367,6 +371,41 @@ def test_force_keeps_an_export_that_was_edited(db, tmp_path, capsys):
     assert cli.main(args) == 1
     assert "not an unmodified lynceus export" in capsys.readouterr().err
     assert "my notes" in (root / "data" / "alerts.csv").read_text()
+
+
+def test_force_keeps_an_export_whose_manifest_was_edited(db, tmp_path, capsys):
+    out, root = _out(tmp_path)
+    manifest = json.loads((root / "manifest.json").read_text())
+    manifest["manifest_sha256"] = "0" * 64
+    (root / "manifest.json").write_text(json.dumps(manifest))
+    assert cli.main(["--db", str(tmp_path / "x.db"), "--out", str(out), "--force"]) == 1
+
+
+@pytest.mark.parametrize("when", ["cleanup", "twice"])
+def test_a_signal_at_the_worst_moment(db, tmp_path, monkeypatch, when):
+    """During the cleanup after the swap, or a second one while the first is handled."""
+    out, root = _out(tmp_path)
+    before = sorted(p.name for p in root.rglob("*"))
+    rmtree, hits = shutil.rmtree, []
+
+    def interrupted(path, **kw):
+        hits.append(path)
+        if len(hits) == 1:
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(1)
+        rmtree(path, **kw)
+
+    def killed(**kw):
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(1)
+
+    monkeypatch.setattr(export_all.shutil, "rmtree", interrupted)
+    if when == "twice":
+        monkeypatch.setattr(export_all, "_readme", killed)
+    with pytest.raises(SystemExit):
+        cli.main(["--db", str(tmp_path / "x.db"), "--out", str(out), "--force"])
+    assert [p.name for p in out.iterdir()] == [root.name]  # nothing hidden left behind
+    assert sorted(p.name for p in root.rglob("*")) == before
 
 
 def test_the_size_limit_page_blames_the_size(web, monkeypatch):

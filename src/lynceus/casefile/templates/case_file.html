@@ -291,7 +291,8 @@ the adapter had dropped, or the operator was not there. Reading a gap as
 
 <h3>4. GPS is the receiver's position, not the device's</h3>
 <p>Every coordinate here is where the recording sensor
-was at that moment. They are not a fix on the observed device, which broadcasts
+was. For a sighting it is a fix taken within two minutes of it. One inside an evidence record is
+whatever the receiver last reported, and <code>gps_captured_at</code> says when. They are not a fix on the observed device, which broadcasts
 no position. The two are close enough to be worth recording and they are not the
 same thing.</p>
 

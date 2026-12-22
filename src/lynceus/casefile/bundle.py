@@ -27,13 +27,28 @@ from .render import render_html
 #: loose: this is a net, not a parser. ⛔ The hyphen and bare forms must not
 #: touch a hyphen or another hex digit on either side, or the last segment of
 #: every 128-bit UUID (8-4-4-4-12) is caught as a bare MAC.
-#: Twelve decimals of a number (a GPS position) are not an address either.
+#: Numbers are the exception it cannot make: see ``_short``.
 _MAC_SHAPED = re.compile(
-    r"(?!(?<=[0-9]\.)[0-9]{12}(?![0-9a-fA-F-]))(?:"
     r"\b[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}\b"
     r"|(?<![0-9a-fA-F-])[0-9a-fA-F]{2}(?:-[0-9a-fA-F]{2}){5}(?![0-9a-fA-F-])"
-    r"|(?<![0-9a-fA-F-])[0-9a-fA-F]{12}(?![0-9a-fA-F-]))"
+    r"|(?<![0-9a-fA-F-])[0-9a-fA-F]{12}(?![0-9a-fA-F-])"
 )
+
+
+def _short(value):
+    """``value`` with every float in it cut to nine decimals.
+
+    A coordinate with exactly twelve looks like a bare address to the sweep
+    above, which cannot tell it from an address somebody put in a network name.
+    Nine decimals of a degree is a tenth of a millimetre.
+    """
+    if isinstance(value, float):
+        return round(value, 9)
+    if isinstance(value, dict):
+        return {k: _short(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_short(v) for v in value]
+    return value
 
 #: What replaces an address the document is not allowed to disclose.
 REDACTED_ADDRESS = "[address withheld]"
@@ -104,9 +119,9 @@ def _sightings_csv(case) -> bytes:
                 s.get("location_id"),
                 s.get("rssi"),
                 s.get("ssid"),
-                s.get("gps_lat"),
-                s.get("gps_lon"),
-                s.get("gps_alt"),
+                _short(s.get("gps_lat")),
+                _short(s.get("gps_lon")),
+                _short(s.get("gps_alt")),
             ]
             for s in case.sightings
         ),
@@ -226,6 +241,7 @@ def _readme(case) -> bytes:
         "                           part of what was recorded. When opening these in a",
         "                           spreadsheet, set every column to text, or it may",
         "                           change names that look like numbers or dates.",
+        "                           Positions are cut to nine decimals.",
         "  evidence/                the captured record for each alert, as JSON.",
         "",
         "THIS BUNDLE IS SENSITIVE",
@@ -304,9 +320,9 @@ def _readme(case) -> bytes:
     if redacted:
         lines += [
             "",
-            f"  {redacted} address(es) were replaced with \"{REDACTED_ADDRESS}\" because they",
-            "  appeared in free text and belong to neither this device nor any named",
-            "  co-observer.",
+            f"  {redacted} mention(s) of an address were replaced with",
+            f"  \"{REDACTED_ADDRESS}\" because they appeared in free text and belong to",
+            "  neither this device nor any named co-observer.",
         ]
     future = case.parameters.get("dated_after_export", 0)
     if future:
@@ -392,7 +408,7 @@ def build_artifacts(case) -> dict[str, bytes]:
         # FK to an INTEGER PRIMARY KEY today; coercing costs nothing and
         # removes the question from the traversal argument entirely.
         artifacts[f"evidence/{int(snapshot['alert_id'])}.json"] = json.dumps(
-            snapshot, indent=2, sort_keys=True, default=str
+            _short(snapshot), indent=2, sort_keys=True, default=str
         ).encode("utf-8")
 
     # ⛔ Swept BEFORE the manifest is computed, so the digests cover the
