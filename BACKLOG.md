@@ -1727,6 +1727,8 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
   scanner's. Unmeasured; check on a rig with a Remote ID drone before relying on one of those rows.
 - **`/export.zip` holds the web UI's database lock while it builds.** 4 to 9 seconds at the row cap on
   a desktop, unmeasured on a Pi. Other pages wait; the daemon does not.
+- **`lynceus-export-case` on a database it cannot write ends in a traceback**, and its `--force` still
+  replaces any folder of the same name that holds a `manifest.json`. `lynceus-export-all` handles both.
 - **The settings page shows a future-dated position as the newest** without the clock warning that the
   exports give.
 
