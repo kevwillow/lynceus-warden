@@ -43,6 +43,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   requests that change dependencies.
 - **CodeQL no longer reports one style rule in `tests/`**, which had over 1,000
   results. Every other rule still covers `tests/`.
+- **An Argus row and its details are saved together.** If the second save failed,
+  the row stayed without its details and every later import skipped it.
+- **`lynceus-bootstrap-kismet` reports a failure instead of crashing**: a key
+  download that dies partway, a file it cannot write, or a `kismet_site.conf`
+  that is not UTF-8. Ctrl+C no longer leaves a temporary copy behind, and two
+  `--reset-config` runs in the same second no longer lose the first backup.
+- **Web setup keeps your heartbeat setting.** Setup run again with
+  `--reconfigure` could switch it off: when you declined ntfy, and on the ntfy
+  test page, where the box started unticked. A config file that is not UTF-8,
+  or has an impossible date in it, no longer stops web setup with a 500.
+- **Both sets of service files now have the same sandbox settings.** The ones in
+  `deploy/` lacked six. The installed daemon also starts after Kismet now, when
+  Kismet runs on the same machine. `deploy/README.md` lists what still differs.
+- **The allowlist module can be imported on Windows**, for development. Saving is
+  refused there, because the file cannot be locked.
+- **A CSV download no longer freezes the web UI.** While `/alerts.csv` or
+  `/watchlist.csv` was downloading, pages could miss new alerts and every change
+  (acknowledge, snooze, watchlist) could fail with an error. Each download now
+  reads through its own connection.
+- **A web page can no longer read a UI that has no password.** A hostile site
+  could point its own domain at your machine and read the UI through your
+  browser. With no password set, the UI now answers only to `localhost`, IP
+  addresses and the names in the new `ui_allowed_hosts` setting. **If you open a
+  UI with no password by another name**, for example through `tailscale serve`,
+  add that name or set a password; otherwise you get a 400 page that says so.
 - **CSV exports wrote negative numbers as text.** The formula guard put a `'` in
   front of every negative value, so signal strengths in a case file read `'-50`
   to anything but a spreadsheet. Real numbers are now written as numbers; text

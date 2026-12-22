@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -216,6 +217,9 @@ class Config(BaseModel):
     ui_bind_host: str = "127.0.0.1"
     ui_bind_port: int = 8765
     ui_allow_remote: bool = False
+    #: Extra hostnames the UI answers to while no password is set. See
+    #: ``webui/host_check.py``.
+    ui_allowed_hosts: list[str] = []
     #: Where the web UI's password hash lives. None means "derive it", which
     #: puts it in the STATE directory beside the database — same reasoning as
     #: ``ui_allowlist_path``, and see ``webui/credentials.py`` for why it is not
@@ -453,6 +457,17 @@ class Config(BaseModel):
                 )
             cleaned[key.strip()] = val.strip()
         return cleaned
+
+    @field_validator("ui_allowed_hosts")
+    @classmethod
+    def _validate_ui_allowed_hosts(cls, v: list[str]) -> list[str]:
+        for host in v:
+            if not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?", host):
+                raise ValueError(
+                    f"ui_allowed_hosts entry {host!r} must be a plain hostname "
+                    "such as pi.tailnet.ts.net: no http://, port, path or '*'"
+                )
+        return v
 
     @field_validator("min_rssi")
     @classmethod

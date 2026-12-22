@@ -18,6 +18,27 @@ A Linux host (Raspberry Pi OS or any systemd-based distro), Python 3.11+, and a 
 6. `sudo install -m 0644 deploy/lynceus.service /etc/systemd/system/lynceus.service`
 7. `sudo systemctl daemon-reload && sudo systemctl enable --now lynceus.service`
 
+## How these files differ from `systemd/`
+
+`install.sh --system` installs the units in `systemd/`, never the ones here. Both sets run the same programs with the same sandbox settings. The differences are:
+
+| | `systemd/` (install.sh) | `deploy/` (these steps) |
+| --- | --- | --- |
+| Program location | `/opt/lynceus/.venv/bin/` | `/usr/local/bin/` |
+| Logs | files in `/var/log/lynceus/` | the journal (`journalctl`) |
+| `/etc/lynceus/lynceus.env` | not read | read if it exists |
+| Data and log directories | created by install.sh | created by systemd |
+| Starting the UI | also starts the daemon | starts only the UI |
+| Memory and CPU limits | none | daemon 256M and 50%, UI 128M and 25% |
+
+`tests/test_service_files_match.py` fails on any other difference. To change a setting, change it in both sets, or add the difference to the list in that test and to this table.
+
+## Bluetooth
+
+The optional BLE bridge talks to BlueZ over the system D-Bus. BlueZ's own policy lets any local user do that, so the `lynceus` user does not need the `bluetooth` group, and the units don't ask for it: systemd refuses to start a unit that names a group the machine doesn't have.
+
+If the log shows `org.freedesktop.DBus.Error.AccessDenied` for `org.bluez`, this machine has a stricter policy. If that policy allows the `bluetooth` group, run `sudo usermod -aG bluetooth lynceus` and restart the service.
+
 ## Verify
 
 - `journalctl -u lynceus.service -f`. Should show steady poll activity.

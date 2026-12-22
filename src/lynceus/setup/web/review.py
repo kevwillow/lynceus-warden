@@ -184,6 +184,8 @@ def _build_config_from_session(
 def _resolve_apply_args(
     session: WizardSession,
     scope: str,
+    *,
+    previous_heartbeat: bool,
 ) -> tuple[Config, Path, Path, set[str] | None, ArgusChoice]:
     """Build the apply_config arg tuple from session.answers.
 
@@ -198,9 +200,15 @@ def _resolve_apply_args(
     (captured by the Argus loading step). Operators who never visit the
     Argus step land on the operator-safe default (``skip``) so the
     apply pipeline doesn't auto-import behind their back.
+
+    ``previous_heartbeat`` is the setting in the operator's existing file,
+    kept when the wizard never asked. It has no default on purpose: leaving
+    it out made Apply switch off a heartbeat the operator had turned on.
     """
     answers = session.answers
-    config = _build_config_from_session(answers)
+    config = _build_config_from_session(
+        answers, previous_heartbeat=previous_heartbeat
+    )
     severity_str = answers.get("severity_overrides_path")
     if severity_str:
         severity_path = Path(severity_str)
@@ -279,8 +287,17 @@ def _redact_config_dict(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-def _summarize(answers: dict[str, Any], config: Config | None) -> dict[str, Any]:
-    """Build the section-by-section summary the HTML template renders."""
+def _summarize(
+    answers: dict[str, Any],
+    config: Config | None,
+    *,
+    previous_heartbeat: bool = False,
+) -> dict[str, Any]:
+    """Build the section-by-section summary the HTML template renders.
+
+    ``previous_heartbeat`` must be the value Apply uses, so the page shows
+    what Apply will write.
+    """
     argus_raw = answers.get("argus_choice") or {}
     argus_mode = argus_raw.get("mode") if isinstance(argus_raw, dict) else None
     if argus_mode not in ("skip", "bundled", "github", "file"):
@@ -301,7 +318,9 @@ def _summarize(answers: dict[str, Any], config: Config | None) -> dict[str, Any]
             redact_ntfy_topic(answers.get("ntfy_topic", ""))
             if answers.get("ntfy_topic") else "(ntfy skipped)"
         ),
-        "heartbeat_enabled": bool(answers.get("heartbeat_enabled", False)),
+        "heartbeat_enabled": bool(
+            answers.get("heartbeat_enabled", previous_heartbeat)
+        ),
         "min_rssi": answers.get("min_rssi", "(default)"),
         "severity_overrides_path": (
             answers.get("severity_overrides_path") or "(default)"
@@ -329,10 +348,10 @@ async def review_get(request: Request) -> HTMLResponse:
     session = _session(request)
     config: Config | None = None
     errors: list[dict[str, Any]] = []
+    previous_heartbeat = _previous_heartbeat_enabled(state.target_path)
     try:
         config = _build_config_from_session(
-            session.answers,
-            previous_heartbeat=_previous_heartbeat_enabled(state.target_path),
+            session.answers, previous_heartbeat=previous_heartbeat
         )
     except ValidationError as exc:
         errors = _format_validation_errors(exc)
@@ -341,7 +360,9 @@ async def review_get(request: Request) -> HTMLResponse:
         "review.html",
         config=config,
         errors=errors,
-        summary=_summarize(session.answers, config),
+        summary=_summarize(
+            session.answers, config, previous_heartbeat=previous_heartbeat
+        ),
         scope=state.scope,
         target_path=str(state.target_path),
         reconfigure=state.reconfigure,
@@ -705,7 +726,11 @@ async def apply_post(request: Request) -> Response:
             allowlist_path,
             enabled_rule_types,
             argus_choice,
-        ) = _resolve_apply_args(session, scope=state.scope)
+        ) = _resolve_apply_args(
+            session,
+            scope=state.scope,
+            previous_heartbeat=_previous_heartbeat_enabled(state.target_path),
+        )
     except ValidationError:
         # Validation re-renders the review page; we don't surface
         # the errors via a flash message — /review reads

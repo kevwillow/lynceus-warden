@@ -14,8 +14,10 @@ import datetime as _dt
 import logging
 import os
 import re
+import sqlite3
 import sys
 import tempfile
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -881,6 +883,28 @@ def _watchlist_row_by_natural_key(db: Database, pattern: str, pattern_type: str)
     return dict(row) if row is not None else None
 
 
+def _save_metadata(conn: sqlite3.Connection, watchlist_id: int, fields: dict[str, Any]) -> None:
+    """Insert or update one row's Argus metadata on the caller's connection.
+
+    For use inside ``db.unit()``, so the metadata and its watchlist row are
+    saved together or not at all. ``Database.upsert_metadata`` cannot be used
+    there: it commits by itself, and ``unit()`` refuses that.
+
+    ``fields`` comes from ``_build_metadata_fields``, so the column names are
+    fixed in code and safe to put in the SQL. On an update ``created_at`` keeps
+    its value.
+    """
+    now = int(time.time())
+    cols = ["watchlist_id", *fields, "created_at", "updated_at"]
+    updates = ", ".join(f"{c} = excluded.{c}" for c in [*fields, "updated_at"])
+    conn.execute(
+        f"INSERT INTO watchlist_metadata({', '.join(cols)}) "
+        f"VALUES ({', '.join('?' for _ in cols)}) "
+        f"ON CONFLICT(watchlist_id) DO UPDATE SET {updates}",
+        (watchlist_id, *fields.values(), now, now),
+    )
+
+
 def _warn_operator_preserved(candidate: _Candidate, operator_wl: dict) -> None:
     """Surface an operator-seeded natural-key collision (G4).
 
@@ -1446,7 +1470,7 @@ def import_csv(
 
             if operator_wl is not None:
                 # Preserve the operator row untouched. CRITICAL: do NOT
-                # call upsert_metadata here — attaching metadata keyed by
+                # save metadata here — attaching metadata keyed by
                 # c.argus_id would make existing_md non-None on the next
                 # import, flipping this row out of the operator-seeded
                 # branch and silently re-enabling the overwrite. Leave it
@@ -1456,8 +1480,10 @@ def import_csv(
             elif existing_md is None:
                 # Argus side has no record for this argus_record_id and
                 # no operator row holds the natural key: insert a new
-                # watchlist row and attach its Argus metadata.
-                with db.transaction() as conn:
+                # watchlist row and attach its Argus metadata. Both go in
+                # one unit: a watchlist row saved without its metadata
+                # would read as operator-seeded on every later import.
+                with db.unit() as conn:
                     cur = conn.execute(
                         "INSERT INTO watchlist("
                         "pattern, pattern_type, severity, description, "
@@ -1472,20 +1498,19 @@ def import_csv(
                             c.mac_range_prefix_length,
                         ),
                     )
-                    watchlist_id = int(cur.lastrowid)
-                db.upsert_metadata(watchlist_id, c.new_metadata)
+                    _save_metadata(conn, int(cur.lastrowid), c.new_metadata)
                 report.imported_new += 1
             else:
                 watchlist_id = int(existing_md["watchlist_id"])
-                if wl_changed:
-                    with db.transaction() as conn:
-                        conn.execute(
-                            "UPDATE watchlist SET severity = ?, description = ? WHERE id = ?",
-                            (c.severity, c.description, watchlist_id),
-                        )
-                if md_changed:
-                    db.upsert_metadata(watchlist_id, c.new_metadata)
                 if wl_changed or md_changed:
+                    with db.unit() as conn:
+                        if wl_changed:
+                            conn.execute(
+                                "UPDATE watchlist SET severity = ?, description = ? WHERE id = ?",
+                                (c.severity, c.description, watchlist_id),
+                            )
+                        if md_changed:
+                            _save_metadata(conn, watchlist_id, c.new_metadata)
                     report.updated += 1
                 else:
                     report.unchanged += 1

@@ -32,7 +32,7 @@ from lynceus.cli.setup import (
     probe_ntfy,
 )
 from lynceus.redact import redact_topic_in_url
-from lynceus.setup.core import _DEFAULT_BLE_ADAPTER
+from lynceus.setup.core import _DEFAULT_BLE_ADAPTER, _previous_heartbeat_enabled
 from lynceus.setup.prompts import _is_valid_url, _looks_like_ntfy_topic
 
 if TYPE_CHECKING:
@@ -214,6 +214,13 @@ async def ntfy_probe_get(request: Request) -> HTMLResponse:
     session = _session(request)
     if not session.answers.get("ntfy_url") or not session.answers.get("ntfy_topic"):
         return _redirect(request, "/step/7")
+    # Start the box from the operator's current setting. Unticked, it would
+    # make Continue switch off a heartbeat they had turned on.
+    heartbeat_enabled = bool(
+        session.answers.get(
+            "heartbeat_enabled", _previous_heartbeat_enabled(state.target_path)
+        )
+    )
     # The resolved POST target, topic-redacted so the operator can eyeball a
     # doubled topic (<url>/<topic>/<topic>) without the shared-secret topic
     # reaching a rendered surface. redact masks only the final path segment,
@@ -226,9 +233,7 @@ async def ntfy_probe_get(request: Request) -> HTMLResponse:
             request,
             "ntfy_probe.html",
             step_index=9,
-            heartbeat_enabled=bool(
-                session.answers.get("heartbeat_enabled", False)
-            ),
+            heartbeat_enabled=heartbeat_enabled,
             skipped=True,
             probe_ok=None,
             probe_error=None,
@@ -249,9 +254,7 @@ async def ntfy_probe_get(request: Request) -> HTMLResponse:
         request,
         "ntfy_probe.html",
         step_index=9,
-        heartbeat_enabled=bool(
-            session.answers.get("heartbeat_enabled", False)
-        ),
+        heartbeat_enabled=heartbeat_enabled,
         skipped=False,
         probe_ok=ok,
         probe_error=error,
@@ -272,8 +275,8 @@ async def ntfy_probe_post(request: Request) -> HTMLResponse:
     # ⛔ Reaching this handler at all means ntfy IS configured: step 7 redirects
     # an empty ntfy URL straight to /step/10, and this step's own GET bounces
     # back to /step/7 without both a url and a topic. An operator who skipped
-    # ntfy therefore never sets this key, and the config renderer's
-    # answers.get("heartbeat_enabled", False) writes the off default for them.
+    # ntfy therefore never sets this key, and review.py keeps the setting
+    # already in their config file, or off if there is none.
     session.answers["heartbeat_enabled"] = form.get("heartbeat_enabled") == "on"
     return _redirect(request, "/step/10")
 
