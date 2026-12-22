@@ -305,3 +305,16 @@ def test_cli_reports_a_file_that_is_not_a_database(tmp_path, capsys):
     junk.write_text("not a database " * 100)
     assert cli.main(["--db", str(junk), "--out", str(tmp_path / "out")]) == 1
     assert "could not read" in capsys.readouterr().err
+
+
+def test_readme_counts_rows_dated_after_the_export(db):
+    readme = " ".join(_build(db, now_ts=NOW)["README.txt"].decode().split())
+    assert "dated after this export" not in readme
+    db.insert_sighting(A, NOW + 9 * DAY, -50, None, "default")
+    db.add_alert(ts=NOW + 9 * DAY, rule_name="r", mac=A, message="m", severity="low")
+    db.insert_sighting(A, NOW + 5, -50, None, "default")  # written while exporting
+    art = _build(db, now_ts=NOW, since_ts=T0)
+    readme = " ".join(art["README.txt"].decode().split())
+    assert "2 row(s) are dated after this export was made" in readme
+    assert "to the time of export" not in readme
+    assert len(_rows(art, "data/sightings.csv")) == 5  # kept, not dropped

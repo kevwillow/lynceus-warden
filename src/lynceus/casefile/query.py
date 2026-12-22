@@ -292,6 +292,11 @@ def _build_case_file(db, mac, *, now_ts, since_ts, until_ts, sighting_limit, con
         "last_sightings_prune_ts": int(last_prune) if last_prune else None,
         "schema_version": db.healthcheck()["schema_version"],
         "generated_at_ts": now_ts,
+        # Only a wrong clock dates a record later than the file that holds it.
+        # The five minutes are for rows the daemon writes while this runs.
+        "dated_after_export": sum(
+            r["ts"] > now_ts + 300 for r in [*sightings, *alerts]
+        ),
     }
 
     return CaseFile(

@@ -309,3 +309,14 @@ def test_case_file_readme_explains_the_added_apostrophe(db):
     art = build_artifacts(build_case_file(db, M, now_ts=T + 9000))
     assert "'-home" in art["data/sightings.csv"].decode()
     assert "has a ' put in front of it" in " ".join(art["README.txt"].decode().split())
+
+
+def test_case_file_says_when_a_record_is_dated_after_it_was_made(db):
+    db.insert_sighting(M, T, -50, None, "default")
+    plain = build_artifacts(build_case_file(db, M, now_ts=T + 9000))
+    assert "dated after" not in plain["README.txt"].decode() + plain["case-file.html"].decode()
+    db.insert_sighting(M, T + 9 * 86400, -50, None, "default")
+    art = build_artifacts(build_case_file(db, M, now_ts=T + 9000))
+    for name in ("README.txt", "case-file.html"):
+        text = " ".join(art[name].decode().replace("</strong>", "").split())
+        assert "1 record(s) here are dated after this file was made" in text, name

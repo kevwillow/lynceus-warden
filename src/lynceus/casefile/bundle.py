@@ -303,6 +303,16 @@ def _readme(case) -> bytes:
             "  appeared in free text and belong to neither this device nor any named",
             "  co-observer.",
         ]
+    future = case.parameters.get("dated_after_export", 0)
+    if future:
+        lines += [
+            "",
+            "DATES THAT CANNOT BE RIGHT",
+            "",
+            f"  {future} record(s) here are dated after this file was made, so the scanner's",
+            "  clock was wrong when they were recorded, or when this file was made. They",
+            "  are kept as they were recorded. Do not rely on their dates.",
+        ]
     lines += [
         "",
         "BEFORE YOU RELY ON ANY OF IT",

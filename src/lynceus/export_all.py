@@ -37,6 +37,9 @@ README_NAME = "README.txt"
 MANIFEST_NAME = "manifest.json"
 _TABLES = ("devices", "sightings", "alerts", "locations")
 _FILES = {README_NAME, *(f"data/{t}.csv" for t in _TABLES)}
+#: A row this much newer than the export was stamped by a wrong clock, not
+#: written by the daemon while the export ran.
+FUTURE_GRACE_SECONDS = 300
 _ZIP_EPOCH = (1980, 1, 1, 0, 0, 0)
 
 #: Unix-time columns, each followed in the CSV by a readable UTC copy.
@@ -112,11 +115,21 @@ def _write_csv(out, cursor) -> int:
     return n
 
 
-def _readme(*, now_ts, since_ts, until_ts, counts) -> str:
+def _readme(*, now_ts, since_ts, until_ts, counts, future=0) -> str:
     if since_ts is None and until_ts is None:
         window = "all retained history"
     else:
-        window = f"{_utc(since_ts) or 'the start'} to {_utc(until_ts) or 'the time of export'}"
+        window = f"{_utc(since_ts) or 'the start'} to {_utc(until_ts) or 'the newest row'}"
+    clock_note = (
+        f"""\
+  {future} row(s) are dated after this export was made, so the scanner's clock was
+  wrong when they were recorded, or when this was exported. They are kept as they
+  were recorded. Do not rely on their dates.
+
+"""
+        if future
+        else ""
+    )
     return f"""Lynceus Warden: full export
 
 Exported {_utc(now_ts)} by Lynceus Warden {__version__}.
@@ -150,7 +163,7 @@ Not included
   this export and cannot be in it.
 
 What this does not show
-  The positions are the scanner's position when it heard the device, not the
+{clock_note}  The positions are the scanner's position when it heard the device, not the
   device's own position. A sighting with no position means GPS recording was off,
   there was no GPS fix, the position was deleted, or the BLE bridge heard it.
 
@@ -189,9 +202,20 @@ def _write_bundle(db, open_file, *, now_ts, since_ts, until_ts, max_bytes=None) 
                 cursor = conn.execute(*export_query(table, since_ts, until_ts))
                 counts[table] = _write_csv(out, cursor)
             hashes[name] = out.entry()
+        future = 0
+        for table in ("sightings", "alerts"):
+            sql, params = export_query(table, since_ts, until_ts)
+            future += conn.execute(
+                f"SELECT COUNT(*) FROM ({sql}) WHERE ts > :latest",
+                {**params, "latest": now_ts + FUTURE_GRACE_SECONDS},
+            ).fetchone()[0]
     with open_file(README_NAME) as fh:
         out = _HashingWriter(fh, budget)
-        out.write(_readme(now_ts=now_ts, since_ts=since_ts, until_ts=until_ts, counts=counts))
+        out.write(
+            _readme(
+                now_ts=now_ts, since_ts=since_ts, until_ts=until_ts, counts=counts, future=future
+            )
+        )
     hashes[README_NAME] = out.entry()
     manifest = manifest_from_hashes(hashes)
     with open_file(MANIFEST_NAME) as fh:
