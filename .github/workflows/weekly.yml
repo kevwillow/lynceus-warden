@@ -25,12 +25,23 @@ on:
     # queue behind everyone else's cron and can be delayed or dropped.
     - cron: "23 5 * * 1"
   workflow_dispatch:
+  # Pull requests run ONLY the audit job, and only when they change what gets
+  # installed (or this file). Running it on every pull request would turn
+  # unrelated work red the day an advisory is published for a package it never
+  # touched; the Monday run is what catches those. A release changes
+  # pyproject.toml, so it is audited too.
+  pull_request:
+    paths:
+      - pyproject.toml
+      - ".github/requirements/**"
+      - .github/workflows/weekly.yml
 
 permissions:
   contents: read
 
 jobs:
   latest-deps:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -93,11 +104,81 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
-      - name: Audit installed dependencies for known advisories
+      - name: Install pip-audit
+        run: python -m pip install --require-hashes -r .github/requirements/tools.txt
+
+      # The project goes into its own empty environment, so the audit sees what
+      # an operator's install resolves today and nothing the runner image
+      # happened to ship with. `ble` is the one extra an operator can turn on.
+      - name: Install the project the way an operator would
         run: |
-          python -m pip install --require-hashes -r .github/requirements/tools.txt
+          python -m venv --without-pip "$RUNNER_TEMP/project"
           # pin-exempt: audits what a fresh install resolves today.
-          pip install -e .
-          # Informational: an advisory in a transitive dependency is worth
-          # knowing about on a Monday, not worth blocking an unrelated push on.
-          pip-audit --progress-spinner off || true
+          PIP_PYTHON="$RUNNER_TEMP/project/bin/python" python -m pip install ".[ble]"
+
+      # pip-audit exits 1 both for a vulnerable package and for a service it
+      # could not reach, and exits 0 when it was given nothing to look at. So
+      # this step reads its JSON report, which is only written when the audit
+      # finished, and never trusts the exit code alone. Two different failures:
+      #   exit 1, "Vulnerable dependency": a real finding, with the version.
+      #   exit 2, "Audit did not finish": no answer. Not a finding, not a pass.
+      # tests/test_ci_audit_gate.py runs this script against a fake pip-audit.
+      - name: Fail on a known vulnerability
+        shell: python
+        env:
+          RETRY_WAIT_SECONDS: "20"
+        run: |
+          import json, os, pathlib, subprocess, sys, time
+
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          targets = [
+              ("fresh install", ["--path", str(p)])
+              for p in temp.glob("project/lib/python3*/site-packages")
+          ] + [
+              (str(p), ["--require-hashes", "--disable-pip", "-r", str(p)])
+              for p in sorted(pathlib.Path(".github/requirements").glob("*.txt"))
+          ]
+          found, unfinished = [], []
+          if not any(label == "fresh install" for label, _ in targets):
+              unfinished.append("fresh install: its environment is missing")
+
+          for label, args in targets:
+              out = temp / "audit.json"
+              for attempt in range(3):
+                  if attempt:
+                      time.sleep(int(os.environ["RETRY_WAIT_SECONDS"]))
+                  out.unlink(missing_ok=True)
+                  run = subprocess.run(
+                      ["pip-audit", "--progress-spinner", "off", "-f", "json",
+                       "-o", str(out), *args],
+                      capture_output=True, text=True)
+                  try:
+                      packages = json.loads(out.read_text())["dependencies"]
+                      break
+                  except (OSError, ValueError, KeyError):
+                      packages = None
+                      print(f"{label}: attempt {attempt + 1} gave no report")
+                      print(run.stderr[-1500:])
+              if packages is None:
+                  unfinished.append(f"{label}: no report after 3 attempts")
+                  continue
+              print(f"{label}: {len(packages)} packages")
+              if not packages:
+                  unfinished.append(f"{label}: no packages to audit")
+              before = len(found)
+              for p in packages:
+                  # Our own next version is not on PyPI until it is released.
+                  if "skip_reason" in p and p["name"] != "lynceus-warden":
+                      unfinished.append(f"{label}: {p['name']}: {p['skip_reason']}")
+                  for v in {v["id"]: v for v in p.get("vulns", [])}.values():
+                      fixed = ", ".join(v["fix_versions"]) or "no release yet"
+                      found.append(f"{p['name']} {p['version']} ({label}): "
+                                   f"{v['id']}, fixed in {fixed}")
+              if run.returncode and len(found) == before:
+                  unfinished.append(f"{label}: pip-audit exited {run.returncode}")
+
+          lines = [f"::error title=Vulnerable dependency::{f}" for f in found]
+          lines += [f"::error title=Audit did not finish::{u}. This is not a "
+                    "vulnerability finding; re-run the job." for u in unfinished]
+          print("\n".join(lines) or "No known vulnerabilities.")
+          sys.exit(1 if found else 2 if unfinished else 0)

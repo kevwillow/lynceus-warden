@@ -38,6 +38,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **The weekly dependency check can fail now.** It ignored its own result, so a
+  package with a known vulnerability never turned it red. It also runs on pull
+  requests that change dependencies.
+- **CodeQL no longer reports one style rule in `tests/`**, which had over 1,000
+  results. Every other rule still covers `tests/`.
 - **An Argus row and its details are saved together.** If the second save failed,
   the row stayed without its details and every later import skipped it.
 - **`lynceus-bootstrap-kismet` reports a failure instead of crashing**: a key
