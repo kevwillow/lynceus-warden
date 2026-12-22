@@ -108,17 +108,36 @@ Paths are for a system install. Do steps 1 to 3 on both boxes.
    sudo systemctl enable --now lynceus-mesh-collector.service
    ```
 
-8. Check it. The outpost should show up within a minute or two of its bridge starting:
+8. Check it. This names anything that is wrong, with the fix. Run it on both boxes:
+
+   ```sh
+   sudo lynceus-mesh-doctor
+   ```
+
+   On the collector, this lists what has arrived. The outpost should show up within a minute or two
+   of its bridge starting:
 
    ```sh
    sudo -u lynceus lynceus-mesh-collector --config /etc/lynceus/lynceus.yaml --list
    ```
 
+   To send a test alert from the outpost, stop its bridge first, because only one program can use
+   the radio. The collector stores the test and does not push it to ntfy:
+
+   ```sh
+   sudo systemctl stop lynceus-mesh-bridge
+   sudo lynceus-mesh-doctor --send-test
+   sudo systemctl start lynceus-mesh-bridge
+   ```
+
+The doctor's exit code is 0 for healthy, 1 for degraded and 2 for broken. `--json` prints the same
+results for a script or an AI assistant; they hold no key.
+
 Every setting is in [`CONFIGURATION.md`](CONFIGURATION.md) under `mesh`.
 
 ## When it doesn't work
 
-Read the log first. `lynceus-mesh-collector` on the other end:
+Run `sudo lynceus-mesh-doctor`, then read the log (`lynceus-mesh-collector` on the other end):
 
 ```sh
 sudo journalctl -u lynceus-mesh-bridge -n 50

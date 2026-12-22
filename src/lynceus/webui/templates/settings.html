@@ -119,6 +119,23 @@
     {% endif %}
   </article>
 
+  {% if mesh %}
+  <article class="settings-card" id="mesh">
+    <header><strong>LoRa alert link</strong></header>
+    <dl class="metadata-grid">
+      <dt>this box</dt>
+      <dd><code>{{ mesh.node_id }}</code></dd>
+      <dt>waiting to send</dt>
+      <dd>{{ mesh.waiting }}</dd>
+      <dt>delivered</dt>
+      <dd>{{ mesh.acked }}{% if mesh.last_acked_ts %}, last {{ mesh.last_acked_ts | unix_to_utc_human }}{% endif %}</dd>
+      <dt>given up on</dt>
+      <dd>{{ mesh.expired_recent }} in the last two days</dd>
+    </dl>
+    <p><small>Counts alerts, not the radio. To check that, run <code>sudo lynceus-mesh-doctor</code>.</small></p>
+  </article>
+  {% endif %}
+
   <article class="settings-card">
     <header><strong>kismet connection</strong></header>
     <dl class="metadata-grid">

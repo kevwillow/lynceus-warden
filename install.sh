@@ -60,6 +60,7 @@ CONSOLE_SCRIPTS=(
     lynceus-mesh-keygen
     lynceus-mesh-bridge
     lynceus-mesh-collector
+    lynceus-mesh-doctor
 )
 
 ACTION=install

@@ -571,6 +571,39 @@ def is_lynceus_database(path: str | Path) -> bool:
         conn.close()
 
 
+_MESH_RECENT_SECONDS = 2 * 86400
+
+
+def _mesh_outbox_health(conn: sqlite3.Connection, now_ts: int) -> dict:
+    row = conn.execute(
+        """
+        SELECT COALESCE(SUM(state IN ('queued', 'sent')), 0),
+               MIN(CASE WHEN state IN ('queued', 'sent') THEN created_ts END),
+               COALESCE(SUM(state = 'acked'), 0),
+               MAX(acked_ts),
+               COALESCE(SUM(state = 'expired' AND created_ts > ?), 0)
+        FROM mesh_outbox
+        """,
+        (now_ts - _MESH_RECENT_SECONDS,),
+    ).fetchone()
+    return {
+        "waiting": row[0],
+        "oldest_waiting_s": None if row[1] is None else max(0, now_ts - row[1]),
+        "acked": row[2],
+        "last_acked_ts": row[3],
+        "expired_recent": row[4],
+    }
+
+
+def read_mesh_outbox_health(path: str | Path, now_ts: int) -> dict:
+    """The outbox summary, read without migrating or writing to the database."""
+    conn = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        return _mesh_outbox_health(conn, now_ts)
+    finally:
+        conn.close()
+
+
 def export_query(table: str, since_ts: int | None, until_ts: int | None) -> tuple[str, dict]:
     """SQL and parameters for one exported table, to run on a unit's connection."""
     sql = _EXPORT_SQL[table].replace(
@@ -2636,6 +2669,11 @@ class Database:
         for row in rows:
             counts[row["state"]] = int(row["count"])
         return counts
+
+    def mesh_outbox_health(self, now_ts: int) -> dict:
+        """What is waiting, delivered and given up on, for the settings page."""
+        with self._lock:
+            return _mesh_outbox_health(self._conn, now_ts)
 
     def get_mesh_alert_fields(self, alert_id: int) -> dict | None:
         """Return the mesh-safe alert projection, never MAC, message, SSID, or evidence data."""

@@ -20,6 +20,9 @@ _OPEN_TIMEOUT_S = 60
 #: Packets waiting to be handled. Beyond this new ones are dropped: an outpost
 #: retries, and a flood must not fill the memory.
 _INBOX_MAX = 200
+#: The firmware's public default key, less its last byte, which the numbered
+#: public keys change.
+_PUBLIC_KEY_START = bytes.fromhex("d4f1bb3a20290759f0bcffabcf4e69")
 
 
 @dataclass(frozen=True)
@@ -114,6 +117,49 @@ class MeshtasticRadio:
                 iface.close()
             except Exception as exc:  # noqa: BLE001 - an unplugged port fails to close
                 logger.debug("mesh: closing the radio failed: %s", exc)
+
+
+@dataclass(frozen=True)
+class RadioFacts:
+    """What a connected radio says about itself. Holds no key."""
+
+    node_num: int
+    firmware: str
+    region_set: bool
+    private_channel: bool
+    known_keys: frozenset[int]
+
+
+def inspect_radio(port: str) -> RadioFacts:
+    """Open the radio on ``port``, read its settings and close it. Changes nothing."""
+    from meshtastic.serial_interface import SerialInterface
+
+    try:
+        iface = SerialInterface(devPath=port, timeout=_OPEN_TIMEOUT_S)
+    except SystemExit as exc:  # the library exits the process on some errors
+        raise OSError(f"the radio library gave up on {port}") from exc
+    try:
+        return radio_facts(iface)
+    finally:
+        iface.close()
+
+
+def radio_facts(iface) -> RadioFacts:
+    node = iface.localNode
+    channels = node.channels or []
+    # One byte or less is "no key" or one of the firmware's public defaults.
+    psk = channels[0].settings.psk if channels else b""
+    return RadioFacts(
+        node_num=int(iface.myInfo.my_node_num),
+        firmware=getattr(iface.metadata, "firmware_version", "") or "",
+        region_set=bool(node.localConfig.lora.region),
+        private_channel=len(psk) >= 16 and not psk.startswith(_PUBLIC_KEY_START),
+        known_keys=frozenset(
+            num
+            for num, info in (iface.nodesByNum or {}).items()
+            if (info.get("user") or {}).get("publicKey")
+        ),
+    )
 
 
 class RadioLink:

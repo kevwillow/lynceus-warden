@@ -107,6 +107,7 @@ lynceus-reset-config = "lynceus.cli.reset_config:main"
 lynceus-mesh-keygen = "lynceus.cli.mesh_keygen:main"
 lynceus-mesh-bridge = "lynceus.mesh.bridge:main"
 lynceus-mesh-collector = "lynceus.mesh.collector:main"
+lynceus-mesh-doctor = "lynceus.mesh.doctor:main"
 
 [project.urls]
 Homepage = "https://gurutechnology.services/projects/lynceus"

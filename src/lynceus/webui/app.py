@@ -1381,6 +1381,11 @@ def _build_settings_context(
             **db.sighting_gps_summary(),
             "evidence_count": db.evidence_gps_count(),
         },
+        "mesh": (
+            {"node_id": config.mesh.node_id, **db.mesh_outbox_health(int(time.time()))}
+            if config.mesh.enabled
+            else None
+        ),
         "ble_bridge": {
             "enabled": bool(config.ble_bridge.enabled),
             "adapter": config.ble_bridge.adapter,
