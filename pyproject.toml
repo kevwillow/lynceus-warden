@@ -76,6 +76,8 @@ dev = [
     # The mesh payload tests need cbor2; in `dev` so every `.[dev]` install
     # (CI, weekly, Makefile) runs them instead of skipping them.
     "cbor2>=6.3,<7",
+    # Same for the tests that use the radio library's own message types.
+    "meshtastic==2.7.11",
     "pytest>=9.2.0",
     "pytest-mock>=3.17.0",
     # Coverage is measurement, not a gate on quality -- see the note on

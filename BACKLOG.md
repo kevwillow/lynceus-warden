@@ -1722,14 +1722,11 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
 
 ## LoRa alert link (2026-12-21)
 
-- **Never run between two real radios.** Every test uses a simulated one. The bench list is in the
-  build spec: one alert end to end, unplug and replug, collector killed before it stores, a replayed
-  packet, and an outpost going quiet.
-- **`lynceus-mesh-setup` has never written to a real radio.** Unknown: whether the settings survive
-  the restart as one transaction, and how long the restart takes (it waits 90 seconds).
-- **CI does not install `meshtastic`**, so the tests that use its real message types are skipped
-  there: the guided setup's radio half and the message bus test. They need a CI job with the `mesh`
-  extra.
+- **Bench left to do** (the rest passed on 2026-12-21, see `docs/MESH.md`): unplug the outpost's own
+  radio with an alert waiting, run both ends as the installed systemd services, range, and more than
+  one outpost.
+- **Two radios with the same USB chip on one box** can share one `/dev/serial/by-id` name: the CP2102
+  chips on both boards tested report serial number 0001. One radio per box is fine.
 - **Not built from the spec:** the installer asking about the link, `lynceus-setup` offering it at
   the end, and firmware updates. The flag, the guide and the doctor cover them for now.
 

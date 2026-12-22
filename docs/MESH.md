@@ -6,8 +6,10 @@ either end. Optional, and off until you set it up.
 ⚠️ **This is the only part of Lynceus that transmits.** Read "What it gives away" before you turn
 it on.
 
-The link has been tested with a simulated radio only. It has not carried a real alert between two
-radios yet.
+Tested on 2026-12-21 between two Heltec V3 radios (firmware 2.7.26) at one site, one on a PC
+and one on a Raspberry Pi. An alert took about 6 seconds to arrive and be confirmed, and six at once
+took 36. Killing the collector, or cutting its radio off for 100 seconds, delayed an alert and did not
+lose or repeat it. Not tested: range, several outposts, and the systemd services.
 
 ## What you need
 
