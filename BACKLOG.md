@@ -1720,6 +1720,19 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
   connection card causes it (`dd` and `code` that do not wrap). Measured the same on `main` at
   `57d03dd`, so it predates GPS with every sighting.
 
+## LoRa alert link (2026-12-21)
+
+- **Never run between two real radios.** Every test uses a simulated one. The bench list is in the
+  build spec: one alert end to end, unplug and replug, collector killed before it stores, a replayed
+  packet, and an outpost going quiet.
+- **`lynceus-mesh-setup` has never written to a real radio.** Unknown: whether the settings survive
+  the restart as one transaction, and how long the restart takes (it waits 90 seconds).
+- **CI does not install `meshtastic`**, so the tests that use its real message types are skipped
+  there: the guided setup's radio half and the message bus test. They need a CI job with the `mesh`
+  extra.
+- **Not built from the spec:** the installer asking about the link, `lynceus-setup` offering it at
+  the end, and firmware updates. The flag, the guide and the doctor cover them for now.
+
 ## Full export and GPS with every sighting (2026-12-21)
 
 - **Does Kismet ever put the device's own position in `kismet.common.location.last`?** A drone that

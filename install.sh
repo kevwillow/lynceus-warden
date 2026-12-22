@@ -60,6 +60,7 @@ CONSOLE_SCRIPTS=(
     lynceus-mesh-keygen
     lynceus-mesh-bridge
     lynceus-mesh-collector
+    lynceus-mesh-setup
     lynceus-mesh-doctor
 )
 
@@ -439,7 +440,8 @@ print_next_steps() {
 
     if [[ "$WITH_MESH" -eq 1 ]]; then
         log ""
-        log "  LoRa alert link: installed, and off until you set it up. Steps: docs/MESH.md"
+        log "  LoRa alert link: installed, and off until you set it up:"
+        log "         ${sudo_pfx}lynceus-mesh-setup    (steps: docs/MESH.md)"
     fi
 
     log ""

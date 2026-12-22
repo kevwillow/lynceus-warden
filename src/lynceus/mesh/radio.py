@@ -9,7 +9,8 @@ from __future__ import annotations
 import logging
 import queue
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -130,8 +131,9 @@ class RadioFacts:
     known_keys: frozenset[int]
 
 
-def inspect_radio(port: str) -> RadioFacts:
-    """Open the radio on ``port``, read its settings and close it. Changes nothing."""
+@contextmanager
+def open_radio(port: str) -> Iterator:
+    """The library's own interface to the radio on ``port``, closed afterwards."""
     from meshtastic.serial_interface import SerialInterface
 
     try:
@@ -139,21 +141,31 @@ def inspect_radio(port: str) -> RadioFacts:
     except SystemExit as exc:  # the library exits the process on some errors
         raise OSError(f"the radio library gave up on {port}") from exc
     try:
-        return radio_facts(iface)
+        yield iface
     finally:
         iface.close()
+
+
+def inspect_radio(port: str) -> RadioFacts:
+    """Read the settings of the radio on ``port``. Changes nothing."""
+    with open_radio(port) as iface:
+        return radio_facts(iface)
+
+
+def is_private_key(psk: bytes) -> bool:
+    """False for no key, and for the firmware's public ones in short or full form."""
+    return len(psk) >= 16 and not psk.startswith(_PUBLIC_KEY_START)
 
 
 def radio_facts(iface) -> RadioFacts:
     node = iface.localNode
     channels = node.channels or []
-    # One byte or less is "no key" or one of the firmware's public defaults.
     psk = channels[0].settings.psk if channels else b""
     return RadioFacts(
         node_num=int(iface.myInfo.my_node_num),
         firmware=getattr(iface.metadata, "firmware_version", "") or "",
         region_set=bool(node.localConfig.lora.region),
-        private_channel=len(psk) >= 16 and not psk.startswith(_PUBLIC_KEY_START),
+        private_channel=is_private_key(psk),
         known_keys=frozenset(
             num
             for num, info in (iface.nodesByNum or {}).items()

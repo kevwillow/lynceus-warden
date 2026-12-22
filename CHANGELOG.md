@@ -38,7 +38,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   using it can be located by radio. Alerts are encrypted, signed, stored once
   at the far end and retried for 24 hours, and never carry a MAC or a network
   name. Two new services, `lynceus-mesh-bridge` and `lynceus-mesh-collector`,
-  and `lynceus-mesh-doctor`, which names what is wrong and how to fix it.
+  a guided `lynceus-mesh-setup`, and `lynceus-mesh-doctor`, which names what is
+  wrong and how to fix it.
   See `docs/MESH.md`.
 
 ### Fixed

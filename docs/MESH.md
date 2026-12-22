@@ -18,7 +18,40 @@ radios yet.
 
 ## Set it up
 
-Paths are for a system install. Do steps 1 to 3 on both boxes.
+On each box, install with the extra (an existing install is updated and keeps its config), then
+answer the questions. Do the collector first:
+
+```sh
+sudo ./install.sh --system --with-mesh
+```
+
+```sh
+sudo lynceus-mesh-setup
+```
+
+It finds the radio, shows each change before making it, and can be run again. In order:
+
+1. **Collector:** let it make a new private channel. It writes the channel to
+   `/etc/lynceus/mesh-channel.url`.
+2. **Outpost:** copy that file over and run `sudo lynceus-mesh-setup --channel FILE`. It prints the
+   commands that copy the outpost's signing key back to the collector.
+3. **Collector:** run those commands, then run setup again and pick the outpost as the other end.
+4. Delete both copies of the channel file. It holds the key.
+
+The radios have to hear each other before you can pick one from the list. If a radio is not listed
+yet, setup stops there: turn both on, wait a few minutes, and run it again.
+
+For a script or an AI assistant, every question has an option (`lynceus-mesh-setup --help`), `--yes`
+agrees to every change, and `--dry-run` shows the changes without making them:
+
+```sh
+sudo lynceus-mesh-setup --role outpost --port auto --channel FILE --node-id o1 --peer 123456789 --dry-run
+```
+
+## Set it up by hand
+
+The same thing without the setup command. Paths are for a system install. Do steps 1 to 3 on both
+boxes.
 
 1. Install with the extra. On an existing install this updates it and keeps your config:
 
