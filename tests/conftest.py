@@ -153,6 +153,21 @@ def _kismet_no_runtime_retry(monkeypatch):
     monkeypatch.setattr(Retry, "increment", raise_immediately)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _allow_testclient_hostname():
+    """Let Starlette's ``TestClient`` through the web UI's host check.
+
+    It calls every app ``testserver``, a name no real install answers to.
+    ``tests/test_webui_host_check.py`` turns this off to test the shipped list.
+    Session-wide, because a module-wide client is built before per-test fixtures.
+    """
+    from lynceus.webui import host_check
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(host_check, "LOOPBACK_HOSTS", (*host_check.LOOPBACK_HOSTS, "testserver"))
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _isolate_user_config_dirs(tmp_path_factory, monkeypatch):
     """Give every test its own HOME, so the suite cannot write into the

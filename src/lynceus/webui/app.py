@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import csv
 import datetime as _dt
 import importlib.metadata
@@ -78,6 +79,7 @@ from lynceus.webui.clock import (
 from lynceus.webui.credentials import Credentials, load_credentials
 from lynceus.webui.csp import CSPMiddleware
 from lynceus.webui.csrf import CSRFMiddleware, build_csrf_cookie, generate_token, get_csrf_token
+from lynceus.webui.host_check import HostCheckMiddleware
 from lynceus.webui.liveness import (
     POLLER_DRIVEN_RULE_TYPES,
     allowlist_answerable_for,
@@ -1009,6 +1011,23 @@ def _safe_redirect_target(request: Request, default: str) -> str:
         if suffix.isdigit() and int(suffix) >= 1:
             return path
     return default
+
+
+class _ClosingStream(StreamingResponse):
+    """A streamed download that closes its database rows when it ends.
+
+    Starlette drops a cancelled response without closing it, so the connection
+    behind ``rows`` stayed open until Python's garbage collector ran. Until
+    then SQLite could not shrink its write-ahead log.
+    """
+
+    def __init__(self, content, *, rows, **kwargs) -> None:
+        super().__init__(content, **kwargs)
+        self._rows = rows
+
+    async def __call__(self, scope, receive, send) -> None:
+        with contextlib.closing(self._rows):
+            await super().__call__(scope, receive, send)
 
 
 def _build_ui_kismet_client(config: Config) -> kismet.KismetClient:
@@ -2676,10 +2695,15 @@ def create_app(
     #     is CSRF-protected like every other form; nothing special-cases it.
     #
     # Registered only when a password is configured. An install with no
-    # credentials file gets the app it had before this feature existed, with no
-    # middleware in the path and no /login route to find.
+    # credentials file gets the host check instead, and no /login route to find.
     if credentials:
         app.add_middleware(AuthMiddleware, sessions=app.state.sessions)
+    else:
+        # Only without a password. With one, the session cookie belongs to the
+        # real hostname, so a page on another name is never signed in, and
+        # existing installs keep working under whatever name they use. Pages
+        # that need no sign-in still answer to any name.
+        app.add_middleware(HostCheckMiddleware, allowed_hosts=config.ui_allowed_hosts)
     # ⭐ Added AFTER the two above, which means it runs OUTSIDE both: the CSP
     # wrapper sees every response including the 403 CSRFMiddleware itself
     # returns and the 401 AuthMiddleware returns. Register it first and a
@@ -3408,6 +3432,8 @@ def create_app(
                 "%Y-%m-%dT%H:%M:%SZ"
             )
 
+        alerts = db.iter_alerts_with_match(filters)
+
         def _row_generator():
             buf = io.StringIO()
             writer = csv.writer(buf, quoting=csv.QUOTE_MINIMAL, lineterminator="\n")
@@ -3415,7 +3441,7 @@ def create_app(
             yield buf.getvalue()
             buf.seek(0)
             buf.truncate(0)
-            for alert in db.iter_alerts_with_match(filters):
+            for alert in alerts:
                 mac = alert.get("mac")
                 # Device join per row -- get_device is a single primary-
                 # key lookup, so this stays cheap even at high row counts.
@@ -3460,8 +3486,9 @@ def create_app(
             "%Y%m%dT%H%M%SZ"
         )
         filename = f"alerts-{ts_now}.csv"
-        return StreamingResponse(
+        return _ClosingStream(
             _row_generator(),
+            rows=alerts,
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
@@ -6434,6 +6461,13 @@ def create_app(
                 return "unknown"
             return "yes" if pattern_type in csv_liveness["suppressed_types"] else "no"
 
+        rows = db.iter_watchlist_filtered(
+            q=q_clean,
+            pattern_type=pt_clean,
+            severity=sev_clean,
+            device_category=dc_clean,
+        )
+
         def _row_generator():
             buf = io.StringIO()
             writer = csv.writer(buf, quoting=csv.QUOTE_MINIMAL, lineterminator="\n")
@@ -6441,12 +6475,7 @@ def create_app(
             yield buf.getvalue()
             buf.seek(0)
             buf.truncate(0)
-            for row in db.iter_watchlist_filtered(
-                q=q_clean,
-                pattern_type=pt_clean,
-                severity=sev_clean,
-                device_category=dc_clean,
-            ):
+            for row in rows:
                 writer.writerow(
                     [
                         row["id"],
@@ -6505,8 +6534,9 @@ def create_app(
             "%Y%m%dT%H%M%SZ"
         )
         filename = f"watchlist-{ts_now}.csv"
-        return StreamingResponse(
+        return _ClosingStream(
             _row_generator(),
+            rows=rows,
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )

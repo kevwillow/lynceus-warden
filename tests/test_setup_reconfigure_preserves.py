@@ -51,6 +51,7 @@ NON_DEFAULT: dict = {
     "ntfy_auth_token": "tk_secret",
     "ui_bind_host": "0.0.0.0",
     "ui_allow_remote": True,
+    "ui_allowed_hosts": ["pi.example"],
     "ui_bind_port": 9999,
     "kismet_sources": ["wlan0mon"],
     "kismet_source_locations": {"wlan0mon": "roof"},

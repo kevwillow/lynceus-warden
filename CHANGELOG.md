@@ -38,6 +38,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A CSV download no longer freezes the web UI.** While `/alerts.csv` or
+  `/watchlist.csv` was downloading, pages could miss new alerts and every change
+  (acknowledge, snooze, watchlist) could fail with an error. Each download now
+  reads through its own connection.
+- **A web page can no longer read a UI that has no password.** A hostile site
+  could point its own domain at your machine and read the UI through your
+  browser. With no password set, the UI now answers only to `localhost`, IP
+  addresses and the names in the new `ui_allowed_hosts` setting. **If you open a
+  UI with no password by another name**, for example through `tailscale serve`,
+  add that name or set a password; otherwise you get a 400 page that says so.
 - **CSV exports wrote negative numbers as text.** The formula guard put a `'` in
   front of every negative value, so signal strengths in a case file read `'-50`
   to anything but a spreadsheet. Real numbers are now written as numbers; text

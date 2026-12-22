@@ -616,6 +616,7 @@ class Database:
         # Reentrant on purpose: several methods call others that take the lock.
         # Migrations and `rollback_to` write outside these blocks; both are
         # admin-time, before traffic, and deliberately out of scope here.
+        self._path = path
         self._lock = threading.RLock()
         self._txn_depth = 0
         self._conn = sqlite3.connect(
@@ -3496,6 +3497,33 @@ class Database:
         rows = self._conn.execute(sql, params).fetchall()
         return [self._alert_match_row_to_dict(r) for r in rows]
 
+    def _stream(self, sql: str, params: list) -> Iterator[sqlite3.Row]:
+        """Yield rows from a read-only connection opened just for this query.
+
+        A half-read SELECT holds its connection on an old view of the database.
+        On the shared connection that froze the whole web UI while a CSV was
+        downloading: pages missed new alerts, and every write failed with
+        "database is locked" once another process had written.
+        """
+        if self._path == ":memory:":  # tests only; no second connection can see it
+            yield from self._conn.execute(sql, params)
+            return
+        # Starlette may run each step of a streamed response on another thread.
+        conn = sqlite3.connect(
+            f"{Path(self._path).resolve().as_uri()}?mode=ro",
+            uri=True,
+            detect_types=sqlite3.PARSE_DECLTYPES | sqlite3.PARSE_COLNAMES,
+            check_same_thread=False,
+        )
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.create_function(
+                "mac_in_mac_range", 2, mac_in_mac_range, deterministic=True
+            )
+            yield from conn.execute(sql, params)
+        finally:
+            conn.close()
+
     def iter_alerts_with_match(self, filters: dict | None = None):
         # Streaming sibling of ``list_alerts_with_match`` for the
         # /alerts.csv export route. Same filter shape, same projection,
@@ -3532,8 +3560,10 @@ class Database:
             f"{self._ALERT_WITH_MATCH_SELECT} {where} "
             "ORDER BY a.ts DESC, a.id DESC"
         )
-        for row in self._conn.execute(sql, params):
-            yield self._alert_match_row_to_dict(row)
+        # closing(): a cancelled download must free the connection at once.
+        with contextlib.closing(self._stream(sql, params)) as rows:
+            for row in rows:
+                yield self._alert_match_row_to_dict(row)
 
     def active_watchful_macs(self) -> frozenset[str]:
         # MACs with a non-archived watchful_recurrence row. Used by the
@@ -4591,8 +4621,10 @@ class Database:
             f"{self._WATCHLIST_FROM_FOR_FILTERS} "
             f"{where} {self._WATCHLIST_ORDER_BY}"
         )
-        for row in self._conn.execute(sql, params):
-            yield dict(row)
+        # closing(): a cancelled download must free the connection at once.
+        with contextlib.closing(self._stream(sql, params)) as rows:
+            for row in rows:
+                yield dict(row)
 
     def distinct_watchlist_device_categories(self) -> list[str]:
         """Return the sorted distinct non-NULL ``device_category``

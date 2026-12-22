@@ -124,6 +124,12 @@ ui_bind_port: 8765
 # supported remote path, and both encrypt the hop this one does not.
 ui_allow_remote: false
 
+# Extra hostnames the UI answers to while no password is set. localhost and IP
+# addresses always work. Add a name only if you reach a UI with no password
+# through something like `tailscale serve` or a reverse proxy.
+# ui_allowed_hosts:
+#   - pi.tailnet.ts.net
+
 # Where the web UI password hash is stored. Commented out means "derive it",
 # which puts ui_auth.json in the state directory beside the database.
 #
