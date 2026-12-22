@@ -58,6 +58,24 @@ jobs:
           # clear is a gate people route around.
           queries: security-and-quality
 
+      # `failure-only` is the action's setting for editing results before they
+      # are uploaded: a successful run uploads nothing here, and the last step
+      # does it instead.
       - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        id: analyze
         with:
+          category: "/language:${{ matrix.language }}"
+          upload: failure-only
+
+      # One style rule, `py/should-use-with`, is dropped for tests/ only. The
+      # config file cannot say that: `query-filters` drops a rule everywhere,
+      # and `paths-ignore` drops every rule, security included, for a path.
+      - name: Drop one style rule's results in tests/
+        env:
+          RESULTS: ${{ steps.analyze.outputs.sarif-output }}
+        run: python3 .github/codeql/drop_test_style_results.py "$RESULTS"
+
+      - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: ${{ steps.analyze.outputs.sarif-output }}
           category: "/language:${{ matrix.language }}"

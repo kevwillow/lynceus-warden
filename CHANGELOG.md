@@ -38,6 +38,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **The weekly dependency check can fail now.** It ignored its own result, so a
+  package with a known vulnerability never turned it red. It also runs on pull
+  requests that change dependencies.
+- **CodeQL no longer reports one style rule in `tests/`**, which had over 1,000
+  results. Every other rule still covers `tests/`.
 - **CSV exports wrote negative numbers as text.** The formula guard put a `'` in
   front of every negative value, so signal strengths in a case file read `'-50`
   to anything but a spreadsheet. Real numbers are now written as numbers; text
