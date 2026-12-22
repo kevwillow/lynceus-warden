@@ -719,7 +719,9 @@ browser auto-launch, clean Ctrl+C shutdown. Not for unattended use.
   supported way to reach a headless box is unchanged: forward the port over SSH
   (`ssh -L 8765:127.0.0.1:8765 you@your-pi`), or put it on a private network
   such as Tailscale that authenticates before any traffic reaches the process.
-  Either way the bind stays on loopback and the hop is encrypted. Treat
+  Either way the bind stays on loopback and the hop is encrypted. If you open
+  it by a name other than `localhost` and have no password set, add that name to
+  `ui_allowed_hosts`. Treat
   `ui_allow_remote: true` as "I have thought about the transport", not as a
   remote-access switch; the server prints what you have exposed at startup.
 - **Probe SSID capture is OFF by default.** Probe lists are a partial Wi-Fi
