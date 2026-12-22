@@ -16,6 +16,7 @@ import yaml
 from ..db import Database
 from ..patterns import normalize_pattern
 from ..seeds.ble_uuids import TRACKER_UUIDS
+from ..seeds.corrections import correct_shipped_labels
 from ..seeds.threat_ouis import THREAT_OUIS
 from ..yaml_duplicates import warn_duplicate_keys
 
@@ -153,7 +154,12 @@ def seed_threat_ouis(db: Database) -> tuple[int, int]:
 
 
 def seed_ble_uuids(db: Database) -> tuple[int, int]:
-    """Returns (inserted, skipped) counts. Idempotent."""
+    """Returns (inserted, skipped) counts. Idempotent.
+
+    An existing row is left alone, except for a label this project shipped wrong
+    and the operator never rewrote.
+    """
+    correct_shipped_labels(db)
     inserted = 0
     skipped = 0
     for entry in TRACKER_UUIDS:

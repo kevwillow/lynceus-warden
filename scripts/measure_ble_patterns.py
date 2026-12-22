@@ -28,9 +28,19 @@ the ceiling is the COUNT. BlueZ has no objection to a service-data pattern -- C
 carried it at 7 and matched A within noise. Flags 0x00 was traded away for ODID
 and the loss was not detectable over those windows.
 
+⛔ ARM B CORRUPTS bluetoothd ON BLUEZ BEFORE 5.88. The reason eight patterns
+collapse was found 2026-12-21 by reading the source: BlueZ kept the command
+length in one byte, so 273 wrapped to 17, and it then copied all eight patterns
+into the 17 bytes it had allocated. That overruns a heap buffer in a root
+daemon (GHSA-hhgc-hfgf-8m4x, fixed in 5.88). This script therefore refuses to
+run on an older BlueZ unless you pass --accept-bluetoothd-overflow, which is
+also what to pass if your distribution has backported the fix.
+
 WHAT THIS DOES NOW. Re-verifies that finding against the CURRENT shipped set:
-A must deliver at 7, B must collapse at 8. Alternates arm order between rounds
-so a decaying radio environment cannot masquerade as a result.
+A must deliver at 7. B must collapse at 8 on BlueZ before 5.88 and deliver from
+5.88 on. Neither result is a reason to ship eight: hosts on an older BlueZ would
+hear nothing. Alternates arm order between rounds so a decaying radio
+environment cannot masquerade as a result.
 
 This needs bleak, which is deliberately NOT installed in the project venv. Run
 it from a throwaway venv:
@@ -101,6 +111,88 @@ def check_specs_are_current() -> None:
     if 'b"\\x4c\\x00"' not in src:
         sys.exit("⛔ bridge Apple company bytes are no longer 4c 00")
     print(f"pattern set verified against {BRIDGE}")
+
+
+#: First BlueZ release whose bluetoothd survives an eighth pattern.
+BLUEZ_FIXED = (5, 88)
+
+
+def bluez_version() -> tuple[int, ...] | None:
+    """``(5, 85)`` from ``bluetoothctl --version``, or None if it cannot be read."""
+    try:
+        out = subprocess.run(
+            ["bluetoothctl", "--version"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            stdin=subprocess.DEVNULL,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = re.search(r"(\d+)\.(\d+)", out)
+    return (int(found.group(1)), int(found.group(2))) if found else None
+
+
+def refuse_unsafe_bluez(accepted: bool) -> None:
+    """Stop before arm B unless bluetoothd is known to survive it.
+
+    An unreadable version refuses too: not knowing is not the same as safe.
+    """
+    version = bluez_version()
+    if version is not None and version >= BLUEZ_FIXED:
+        return
+    found = "an unknown version" if version is None else ".".join(map(str, version))
+    if accepted:
+        print(f"BlueZ is {found}; running arm B anyway, as asked")
+        return
+    sys.exit(
+        f"⛔ BlueZ is {found}, and before 5.88 arm B overruns a heap buffer in\n"
+        f"   bluetoothd (GHSA-hhgc-hfgf-8m4x). Upgrade BlueZ, or pass\n"
+        f"   --accept-bluetoothd-overflow if your distribution backported the fix\n"
+        f"   or this machine is disposable."
+    )
+
+
+def verdict(
+    version: tuple[int, ...] | None, *, shipped_frames: int, extra_frames: int
+) -> tuple[int, str]:
+    """``(exit code, what to print)`` for one run.
+
+    Whether eight patterns SHOULD deliver depends on the BlueZ that was asked, so
+    the same result is expected on one version and news on another.
+    """
+    if shipped_frames == 0:
+        return 2, (
+            "⛔ REGRESSION — the SHIPPED 7-pattern set captured nothing. Either the\n"
+            "   radio/environment is dead, or a pattern change broke the monitor.\n"
+            "   Check the radio first; this arm is the control."
+        )
+    if version is not None and version >= BLUEZ_FIXED:
+        if extra_frames:
+            return 0, (
+                "✅ EIGHT PATTERNS WORK HERE, as they should from BlueZ 5.88 on. The\n"
+                "   <= 7 assertion in tests/test_ble_scan_or_patterns.py is still\n"
+                "   correct. Do not raise it: on an older BlueZ an eighth pattern\n"
+                "   captures nothing and overruns a buffer in bluetoothd."
+            )
+        return 1, (
+            "⚠️  EIGHT PATTERNS CAPTURED NOTHING on a BlueZ that should carry them.\n"
+            "   Re-run before acting. If it holds, the 5.88 fix is not the whole\n"
+            "   story, and the BlueZ notes in BACKLOG.md need correcting."
+        )
+    if extra_frames == 0:
+        return 0, (
+            "✅ CEILING HOLDS — 7 delivers, 8 collapses to zero, exactly as on\n"
+            "   2026-08-03. The <= 7 assertion in tests/test_ble_scan_or_patterns.py\n"
+            "   is still correct. Do not raise it."
+        )
+    return 1, (
+        "⚠️  THE CEILING MOVED — 8 patterns delivered this time. That contradicts\n"
+        "   the 2026-08-03 measurement (0 devices / 0 frames at 8, twice, with and\n"
+        "   without ODID). The likeliest reason is a distribution that backported\n"
+        "   the 5.88 fix. Re-run before acting, and keep the <= 7 assertion either\n"
+        "   way: hosts without the fix still hear nothing at 8."
+    )
 
 
 def adapter_mac(adapter: str) -> str | None:
@@ -241,8 +333,14 @@ async def main() -> int:
     ap.add_argument("--adapter", default="hci1", help="hci1 is the bridge's default")
     ap.add_argument("--window", type=int, default=20, help="seconds per arm")
     ap.add_argument("--rounds", type=int, default=2, help="passes over all arms")
+    ap.add_argument(
+        "--accept-bluetoothd-overflow",
+        action="store_true",
+        help="run arm B even though BlueZ is older than 5.88; see the module docstring",
+    )
     args = ap.parse_args()
 
+    refuse_unsafe_bluez(args.accept_bluetoothd_overflow)
     check_specs_are_current()
     ensure_adapter_ready(args.adapter)
     print(f"adapter={args.adapter}  window={args.window}s  rounds={args.rounds}\n")
@@ -282,23 +380,11 @@ async def main() -> int:
         print("\n⛔ INCONCLUSIVE — an arm has no valid round. Do not read the totals.")
         return 2
     a, b = (totals[label] for label, _ in ARMS)
-    print("")
-    if a["frames"] == 0:
-        print("⛔ REGRESSION — the SHIPPED 7-pattern set captured nothing. Either the")
-        print("   radio/environment is dead, or a pattern change broke the monitor.")
-        print("   Check the radio first; this arm is the control.")
-        return 2
-    if b["frames"] == 0:
-        print("✅ CEILING HOLDS — 7 delivers, 8 collapses to zero, exactly as on")
-        print("   2026-08-03. The <= 7 assertion in tests/test_ble_scan_or_patterns.py")
-        print("   is still correct. Do not raise it.")
-        return 0
-    print("⚠️  THE CEILING MOVED — 8 patterns delivered this time. That contradicts")
-    print("   the 2026-08-03 measurement (0 devices / 0 frames at 8, twice, with and")
-    print("   without ODID). Re-run before acting; if it holds, something in BlueZ,")
-    print("   the kernel or the controller changed and the <= 7 assertion can be")
-    print("   revisited WITH THIS RUN CITED.")
-    return 1
+    code, text = verdict(
+        bluez_version(), shipped_frames=a["frames"], extra_frames=b["frames"]
+    )
+    print(f"\n{text}")
+    return code
 
 
 if __name__ == "__main__":

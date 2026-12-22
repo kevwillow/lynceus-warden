@@ -38,3 +38,16 @@ def test_a_record_of_unknown_type_is_logged_without_its_mac(caplog):
     text = _log_of({**BASE, "kismet.device.base.type": "Toaster"}, caplog)
     assert "unrecognized type" in text and "Toaster" in text
     assert MAC not in text
+
+
+def test_a_device_kismet_calls_a_tracker_is_kept():
+    """⛔ Kismet 2026-10-R1 types every tag it recognises ``BTLE Tracker``.
+
+    It typed them ``BTLE`` before. Unmapped, each one was dropped here with a
+    DEBUG line, so upgrading Kismet made this path lose the trackers and keep
+    everything else. The string is from that release's ``phy_btle.cc`` (lines 214
+    and 1013), not from a live capture.
+    """
+    kept = kismet.parse_kismet_device({**BASE, "kismet.device.base.type": "BTLE Tracker"})
+    assert kept is not None
+    assert (kept.mac, kept.device_type) == (MAC, "ble")

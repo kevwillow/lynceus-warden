@@ -1666,13 +1666,15 @@ def evaluate(
 
         elif rule.rule_type == "ble_device_class":
             # In-memory only — the class is a decoded property of the
-            # observation (see ble_continuity), not a curated watchlist
+            # observation (see ble_classes), not a curated watchlist
             # identifier, so there is no DB-delegation path here and no
             # severity_overrides consultation. Severity is the rule's.
             if obs.ble_device_class and obs.ble_device_class in rule.patterns:
+                # What was found, then the label. The alerts list cuts this
+                # short, and the label is the half to lose.
                 msg = (
-                    f"BLE device class {obs.ble_device_class} matched: "
-                    f"{rule.description or rule.name}"
+                    f"{rule.description or rule.name} "
+                    f"(BLE device class {obs.ble_device_class})"
                 )
                 hits.append(
                     RuleHit(

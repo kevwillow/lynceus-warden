@@ -29,6 +29,17 @@ ble.mkdir(parents=True, exist_ok=True)
 # Layout: company id (2 bytes LE), UUID selector, payload.
 (ble / "apple").write_bytes(b"\x4c\x00\x00" + bytes([0x12, 0x19]) + bytes(25))
 (ble / "odid").write_bytes(b"\x00\x00\x01" + bytes([0x0D, 0x00, 0x02]) + bytes(25))
+# One per tracker network. The selector byte is the decoder's index, shifted
+# past the ODID bit; see TRACKER_UUIDS in fuzz_ble_adverts.py.
+for index, payload in enumerate(
+    (
+        b"\x12" + bytes(19),  # Samsung SmartTag, lost
+        b"\x41" + bytes(21),  # Google Find Hub, separated
+        b"\x01\x00",  # shared standard, separated
+        b"\x02\x00" + bytes(8),  # Tile
+    )
+):
+    (ble / f"tracker{index}").write_bytes(bytes([0x00, 0x00, index << 1]) + payload)
 
 argus = out / "fuzz_argus_csv"
 argus.mkdir(parents=True, exist_ok=True)

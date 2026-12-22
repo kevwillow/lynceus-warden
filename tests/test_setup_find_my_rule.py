@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 from lynceus import paths as paths_mod
@@ -33,6 +34,7 @@ from lynceus.cli import setup as wiz
 from lynceus.config import BleBridgeConfig, Config
 from lynceus.setup.core import (
     DECODED_CLASS_RULES,
+    active_rule_names,
     apply_config,
     render_rules_yaml,
 )
@@ -106,7 +108,7 @@ def test_render_rules_yaml_bridge_on_emits_active_apple_find_my_rule():
     assert rule["rule_type"] == "ble_device_class"
     assert rule["severity"] == "med"
     assert rule["patterns"] == ["find_my_separated", "find_my"]
-    assert rule["description"] == "Apple Find My tracker away from its owner"
+    assert rule["description"] == "Apple Find My device that may be away from its owner"
 
 
 def test_render_rules_yaml_bridge_on_loads_through_real_ruleset_loader(tmp_path):
@@ -211,7 +213,40 @@ def test_decoded_class_rules_table_matches_bundled_template():
             "med",
             "find_my_separated, find_my",
         ),
+        "samsung_smarttag": ("ble_device_class", "med", "smarttag_separated"),
+        "google_find_hub": ("ble_device_class", "med", "find_hub_separated"),
+        "shared_standard_tracker": ("ble_device_class", "med", "dult_separated"),
     }
+
+
+@pytest.mark.parametrize("bridge", [True, False])
+@pytest.mark.parametrize(
+    "selected", [set(), {"watchlist_mac"}, {"watchlist_mac_range", "ble_uuid"}]
+)
+def test_the_rules_the_wizard_reports_are_the_rules_in_the_file(selected, bridge):
+    parsed = yaml.safe_load(render_rules_yaml(selected, ble_bridge_enabled=bridge))["rules"]
+    assert active_rule_names(selected, ble_bridge_enabled=bridge) == [
+        r["name"] for r in parsed or []
+    ]
+
+
+def test_the_wizard_and_the_shipped_file_carry_the_same_tracker_rules():
+    """⛔ The test above compares the table with a literal, not with the file.
+
+    Its docstring says "matches the bundled ``config/rules.yaml`` exactly", and
+    nothing in it opens that file. This does: two copies of one ruleset is how
+    an operator gets different coverage depending on how they installed.
+    """
+    shipped = yaml.safe_load(
+        (Path(__file__).resolve().parents[1] / "config" / "rules.yaml").read_text("utf-8")
+    )
+    generated = yaml.safe_load(render_rules_yaml(set(), ble_bridge_enabled=True))
+
+    def tracker_rules(data):
+        return [r for r in data["rules"] if r["rule_type"] == "ble_device_class"]
+
+    assert tracker_rules(shipped) == tracker_rules(generated)
+    assert len(tracker_rules(shipped)) == len(DECODED_CLASS_RULES) > 1
 
 
 # ---- apply_config: the gate that used to drop the rule ---------------------
@@ -245,12 +280,13 @@ def test_apply_config_bridge_on_with_empty_delegation_writes_rules_yaml(tmp_path
     rule_names = {r["name"] for r in rules_data["rules"]}
     assert "apple_find_my" in rule_names
 
-    # And the write_rules step must report success with the Find My
-    # rule_type in its enabled list — the operator-facing message
-    # counts the rule truthfully rather than under-counting by one.
+    # And the write_rules step must report exactly the rules in the file, by
+    # name. It used to list rule TYPES, which stopped matching the file when a
+    # second rule of the same type arrived.
     write_step = next(s for s in report.steps if s.name == "write_rules")
     assert write_step.status == "ok"
-    assert write_step.detail["enabled"] == ["ble_device_class"]
+    assert write_step.detail["enabled"] == [r["name"] for r in rules_data["rules"]]
+    assert f"{len(rules_data['rules'])} active rule(s)" in write_step.message
 
 
 def test_apply_config_bridge_off_with_empty_delegation_writes_nothing(tmp_path, monkeypatch):
@@ -308,7 +344,7 @@ def test_apply_config_bridge_off_with_empty_delegation_but_rules_path_writes_not
 def test_apply_config_bridge_on_with_active_delegation_writes_both(tmp_path, monkeypatch):
     """Bridge on AND a delegation type selected → both make it into
     the file, and the ``write_rules`` detail's ``enabled`` list
-    contains both rule_types (truthful operator-facing count)."""
+    names every one of them (truthful operator-facing count)."""
     _stub_apply_env(monkeypatch, tmp_path)
     rules_path = tmp_path / "rules.yaml"
     config = _make_config(ble_bridge_enabled=True, rules_path=str(rules_path))
@@ -328,11 +364,12 @@ def test_apply_config_bridge_on_with_active_delegation_writes_both(tmp_path, mon
 
     write_step = next(s for s in report.steps if s.name == "write_rules")
     assert write_step.status == "ok"
-    assert write_step.detail["enabled"] == ["ble_device_class", "watchlist_mac_range"]
-    # The message count agrees with the enabled-list length — under-
-    # counting by one here was the original operator-facing half of
-    # the bug.
-    assert "2 active rule(s)" in write_step.message
+    names = [r["name"] for r in rules_data["rules"]]
+    assert "argus_mac_range" in names and "samsung_smarttag" in names
+    assert write_step.detail["enabled"] == names
+    # The message count agrees with the FILE — under-counting here was the
+    # original operator-facing half of the bug.
+    assert f"{len(names)} active rule(s)" in write_step.message
 
 
 # --- the CLI wizard path ----------------------------------------------------
@@ -361,7 +398,7 @@ def _cli_flow(monkeypatch, tmp_path, answers, *, ble_bridge_enabled):
 
 
 def test_cli_declining_argus_alerting_still_writes_find_my_when_bridge_on(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, capsys
 ):
     """Declining ARGUS alerting is not declining FIND MY alerting.
 
@@ -382,8 +419,65 @@ def test_cli_declining_argus_alerting_still_writes_find_my_when_bridge_on(
     assert "apple_find_my" in names, (
         f"the CLI wrote a rules.yaml without the Find My rule: {names}"
     )
+    # What the operator is TOLD has to match the file too.
+    said = capsys.readouterr().out
+    assert f"with {len(names)} active rule(s): {', '.join(names)}." in said
     # And nothing Argus-shaped leaked in on the back of it.
-    assert names == ["apple_find_my"], f"unexpected extra rules: {names}"
+    assert names == [name for name, *_ in DECODED_CLASS_RULES], (
+        f"unexpected extra rules: {names}"
+    )
+
+
+def _apple_only_file(tmp_path) -> Path:
+    path = tmp_path / "rules.yaml"
+    path.write_text(
+        "rules:\n"
+        "  - name: apple_find_my\n"
+        "    rule_type: ble_device_class\n"
+        "    severity: med\n"
+        "    patterns: [find_my_separated, find_my]\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_cli_keeping_an_older_rules_file_says_which_trackers_it_misses(
+    monkeypatch, tmp_path, capsys
+):
+    """⛔ The wizard must not leave tracker rules sounding written when they are not.
+
+    An operator re-running setup after an upgrade answers "n" to Argus and
+    presses Enter at "Overwrite?", which keeps their file, and theirs covers
+    only AirTags.
+    """
+    path = _apple_only_file(tmp_path)
+    before = path.read_text("utf-8")
+    _target, wrote = _cli_flow(monkeypatch, tmp_path, ["n", "n"], ble_bridge_enabled=True)
+    assert wrote is False
+    assert path.read_text("utf-8") == before
+
+    said = capsys.readouterr().out
+    assert "smarttag_separated" in said
+    assert "- name: samsung_smarttag" in said, "nothing to paste"
+    assert "no tracker rule alerts on them" in said and "Fix: " in said, "nothing explains it"
+    assert "still enabled" not in said
+    assert "active rule(s)" not in said
+
+
+def test_cli_keeping_a_complete_rules_file_has_nothing_to_add(monkeypatch, tmp_path, capsys):
+    """The control: the message above must not greet everybody."""
+    path = tmp_path / "rules.yaml"
+    path.write_text(render_rules_yaml(set(), ble_bridge_enabled=True), encoding="utf-8")
+    _cli_flow(monkeypatch, tmp_path, ["n", "n"], ble_bridge_enabled=True)
+    said = capsys.readouterr().out
+    assert "Leaving" in said
+    assert "no tracker rule alerts on them" not in said
+
+
+def test_cli_keeping_a_rules_file_that_does_not_load_says_so(monkeypatch, tmp_path, capsys):
+    (tmp_path / "rules.yaml").write_text("rules: [[[not yaml", encoding="utf-8")
+    _cli_flow(monkeypatch, tmp_path, ["n", "n"], ble_bridge_enabled=True)
+    assert "could not be read" in capsys.readouterr().out
 
 
 def test_cli_declining_argus_alerting_writes_nothing_when_bridge_off(
@@ -433,7 +527,7 @@ def test_apply_config_bridge_on_with_none_rule_types_does_not_crash(tmp_path):
     assert report is not None
     assert rules_path.exists(), "bridge on + None selection wrote no rules.yaml"
     names = [r.name for r in rules_mod.load_ruleset(str(rules_path)).rules]
-    assert names == ["apple_find_my"], f"unexpected rules: {names}"
+    assert names == [name for name, *_ in DECODED_CLASS_RULES], f"unexpected rules: {names}"
 
 
 # --- the bridge leg must CREATE, never OVERWRITE ---------------------------
@@ -506,7 +600,7 @@ def test_bridge_only_may_still_create_the_file_when_absent(tmp_path):
 
     assert rules_path.exists(), "bridge on + no existing file wrote nothing"
     names = [r.name for r in rules_mod.load_ruleset(str(rules_path)).rules]
-    assert names == ["apple_find_my"], names
+    assert names == [name for name, *_ in DECODED_CLASS_RULES], names
 
 
 def test_a_delegation_selection_is_an_answer_about_rules_and_may_overwrite(tmp_path):

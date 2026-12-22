@@ -1,7 +1,7 @@
 """Apple Continuity advertisement-payload decoder — pure, stdlib-only.
 
-This module is the ONLY code in the project that reads raw BLE
-advertisement payload bytes. It returns a derived class label and nothing
+One of three modules that read raw BLE advertisement payload bytes, with
+``ble_odid`` and ``ble_trackers``. It returns a derived class label and nothing
 else; the bytes never leave the caller's stack frame. That is what keeps
 the bridge's "we never retain advertisement content" invariant literally
 true while still letting us tell an AirTag from a pair of AirPods.
@@ -30,7 +30,8 @@ CLASS_APPLE_UNKNOWN = "apple_unknown"
 # messages in one advert resolves to the highest-ranked class present, so
 # a tracker is never masked by a co-emitted Nearby message. Unknown
 # separation outranks known-paired: an unmeasured state must never be
-# reported as the benign one.
+# reported as the benign one. This ranks the messages inside ONE Apple payload;
+# ble_classes.ALL_CLASSES ranks every decoder's labels, and must agree.
 _PRIORITY = (
     CLASS_FIND_MY_SEPARATED,
     CLASS_FIND_MY,
@@ -58,6 +59,12 @@ _PRIORITY = (
 # offline-finding layout documented by OpenHaystack and Heinrich et al.,
 # "Who Can Find My Devices?", and it is a structural difference we observed
 # directly rather than a bit whose meaning we inferred.
+#
+# ⚠️ That is the first generation. A second-generation AirTag has been reported
+# sending the long form while at home with its owner, in turns with the shared
+# standard's near-owner frame (FindMy.py issue 272: two tags, firmware 3.0.49).
+# A later report on one tag saw only the near-owner frame there. The address
+# changes between the two, so nothing here can tell. BACKLOG.md has the rest.
 _FIND_MY_SEPARATED_LEN = 0x19  # 25 — status + rotating public key material
 _FIND_MY_PAIRED_LEN = 0x02  # status + hint, no key material
 
@@ -88,15 +95,6 @@ def classify(company_id: int, payload: bytes) -> str | None:
         if cls in found:
             return cls
     return None
-
-
-def stronger_class(a: str | None, b: str | None) -> str | None:
-    """The higher-priority of two classes; None never wins over a class."""
-    if a is None:
-        return b
-    if b is None:
-        return a
-    return a if _PRIORITY.index(a) <= _PRIORITY.index(b) else b
 
 
 def classify_manufacturer_data(manufacturer_data) -> str | None:

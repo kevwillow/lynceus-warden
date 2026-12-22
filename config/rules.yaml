@@ -235,6 +235,8 @@ rules:
   #
   #   find_my_separated  long form, carries rotating key material, the
   #                      device is not near its owner. The signal you want.
+  #                      ⚠️ A second-generation AirTag has been reported sending
+  #                      it at home with its owner too (FindMy.py issue 272).
   #   find_my_paired     short form, near its owner. Every passer-by's own
   #                      tracker looks like this; matching it is a noise
   #                      generator, which is why it is not listed below.
@@ -267,7 +269,64 @@ rules:
     rule_type: ble_device_class
     severity: med
     patterns: [find_my_separated, find_my]
-    description: "Apple Find My tracker away from its owner"
+    description: "Apple Find My device that may be away from its owner"
+
+  # ---- The other tracker networks ----
+  #
+  # The same rule type, for trackers outside Apple's network. Their state is in
+  # service data, decoded by src/lynceus/ble_trackers.py. Like the rule above
+  # they need the passive BLE bridge and cannot fire without it, which is why
+  # they can ship enabled.
+  #
+  # Each rule lists only the class that SAYS the tag is away from its owner:
+  #
+  #   smarttag_separated  a Samsung SmartTag that lost its owner's phone at
+  #                       least 15 minutes ago and has not found it again.
+  #   find_hub_separated  a Google Find Hub tag with unwanted tracking
+  #                       protection mode on. Google's specification maps that
+  #                       mode to the separated state. Its network decides, and
+  #                       tags at home with their owner have been logged going
+  #                       into it for seconds to hours, so the alert says
+  #                       "flagged as" and one short sighting is weak evidence.
+  #   dult_separated      any tag on the shared Apple and Google standard with
+  #                       its near-owner bit clear.
+  #
+  # Also decoded, counted on /settings, and left out on purpose:
+  #
+  #   smarttag, find_hub  the tag has not said, or lost its phone less than 15
+  #                       minutes ago.
+  #   tile, chipolo       a name and no owner state. Matching them alerts on
+  #                       every set of keys that walks past.
+  #   smarttag_connected, dult_near_owner   the tag says its phone is there. A
+  #                       cloned tag can say so for ever, so read these as "not
+  #                       alerted", never as "safe".
+  #
+  # ⚠️ Your own tag looks exactly like this when you go out without it.
+  #
+  # ⚠️ Alerts are deduplicated per address, and a SmartTag changes its address
+  # about every 15 minutes even while it is lost. One that stays near you will
+  # alert again each time. Several alerts can be one tag or several: nothing
+  # here can tell which.
+  #
+  # ⚠️ Built from the published formats. None of these three has been confirmed
+  # against a real tag here yet; BACKLOG.md says what that would take.
+  - name: samsung_smarttag
+    rule_type: ble_device_class
+    severity: med
+    patterns: [smarttag_separated]
+    description: "Samsung SmartTag away from its owner"
+
+  - name: google_find_hub
+    rule_type: ble_device_class
+    severity: med
+    patterns: [find_hub_separated]
+    description: "Google Find Hub tracker flagged as away from its owner"
+
+  - name: shared_standard_tracker
+    rule_type: ble_device_class
+    severity: med
+    patterns: [dult_separated]
+    description: "Item tracker away from its owner (shared Apple and Google standard)"
 
   # ---- ble_local_name delegation (v0.6.1+) ----
   #

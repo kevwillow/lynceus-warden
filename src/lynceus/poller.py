@@ -8,6 +8,7 @@ import datetime as _dt
 import json
 import logging
 import signal
+import sqlite3
 import sys
 import threading
 import time
@@ -21,6 +22,7 @@ from .allowlist import (
     is_soft_attribute,
     repair_future_dated_ui_entries,
 )
+from .ble_bridge_checks import can_alert, check_mislabelled_airtag_rules
 from .config import Config, load_config
 from .db import Database, WatchfulRecurrence
 from .evidence import capture_evidence, maybe_prune_evidence
@@ -40,6 +42,7 @@ from .rules import (
     load_ruleset,
     load_runtime_severity_overrides,
 )
+from .seeds.corrections import correct_shipped_labels
 
 STATE_KEY_LAST_POLL = "last_poll_ts"
 
@@ -3095,6 +3098,10 @@ class Poller:
                     active,
                     total - active,
                 )
+            for found in check_mislabelled_airtag_rules(
+                r for r in self.ruleset.rules if can_alert(r)
+            ):
+                logger.warning("%s. %s", found.summary, found.remedy)
         else:
             self.ruleset = Ruleset()
             logger.info(
@@ -3174,6 +3181,11 @@ class Poller:
         log_watchlist_staleness(
             self.db, config.watchlist_staleness_warn_days, now_ts=int(time.time())
         )
+        try:
+            correct_shipped_labels(self.db)
+        except sqlite3.Error as exc:
+            # A label is worth less than a running detector.
+            logger.warning("could not correct a mislabelled watchlist row: %s", exc)
         self.notifier: Notifier = build_notifier(config)
         if self._allowlist_startup_degraded is not None:
             # Deferred from the startup allowlist load above — the notifier

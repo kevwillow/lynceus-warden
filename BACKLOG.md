@@ -928,7 +928,7 @@ rows.
 `ble_uuid` rows are consumer platforms, all at confidence 65:
 
     fd44 / 0000fd44                        Apple Find My
-    7dfc9000 .. 7dfc9003                   Tile
+    7dfc9000 .. 7dfc9003                   Apple (AirTag sound service)
     fd5a / 0x0075                          Samsung
     fe9f                                   Google
     74278bda-b644-4520-8f0c-720eaf059935   Xiaomi
@@ -937,6 +937,13 @@ Enabling `argus_ble_uuid` as it ships storms on every Apple device in range. It
 is the same defect as the company ids at 1/400th the scale, hiding inside the
 type that otherwise looks clean. ⇒ **the same eligibility mechanism is needed
 either way**, which is the argument for building it rather than curating a CSV.
+
+✅ **Corrected 2026-12-21.** `7dfc9000` was listed here as Tile's. It is the
+AirTag's sound service, `7DFC9000-7D1C-4951-86AA-8D9728F8D66C`, seen only after
+connecting (AirGuard 3.1.4, `AppleFindMy.kt` lines 494-498), and Argus says so
+too. The four corpus rows are that UUID's first group on its own, which our
+normaliser expands onto the Bluetooth base, so they cannot match the real one.
+Tile's own are `feed`, `feec` and `fd84`.
 
 🪤 **Two of those consumer UUIDs are harmless today only because they are
 malformed.** Four rows in the shipped corpus are rejected by lynceus's own
@@ -1393,6 +1400,15 @@ trust system. Apple's own stalking alerts work because an iPhone holds owner
 keys and can query Apple's servers; no third-party passive listener can
 replicate that on any adapter. An AirTag and an AirPods case also emit
 identically-shaped `0x12` adverts, so they cannot be told apart.
+- ⚠️ **Corrected 2026-12-21: the 15 minutes above is the NEAR-OWNER figure.** A
+  separated tag changes its address and key once a day, around 04:00 local (the
+  AirGuard paper, arXiv 2202.11813, section 4.1; adamcatley.com/AirTag.html).
+  The shared standard requires 24 hours for the same reason, in as many words:
+  so that others can tell the same tag has stayed near them (draft-01, 3.5.1).
+  ⇒ The rotation window the next bullets are bounded by is about a day, not
+  about 15 minutes. Within it a separated tag IS one MAC, one device row and one
+  history. Nothing re-identifies it across that boundary, so the ceiling below
+  stands.
 - **Honest capability ceiling**: "an unfamiliar separated Find My emitter is
   in range, correlated within one rotation window", not "this specific
   AirTag is following you". Do not build heuristics that imply the latter,
@@ -1747,3 +1763,115 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
   does not store the joined network, so the walk test cannot tell. Fix if home networks prove
   useful on a rig (the item above): store the last joined network per device, or drop the label
   for such devices.
+
+## Item trackers beyond Apple (2026-12-21): what still needs a radio
+
+`lynceus.ble_trackers` decodes Samsung SmartTag, Google Find Hub, the shared Apple and Google
+standard (DULT), Tile and Chipolo from published formats. The SmartTag decoder reads frames
+captured from a real tag (arXiv 2210.14702, appendix C.5.1) and the shared-standard one reads two
+real second-generation AirTags (FindMy.py issue 272). **None of it has been received by this
+project's own scanner.**
+
+- **Hold a real tag near the scanner and watch the class.** A SmartTag should read
+  `smarttag_connected`, then `smarttag` when its phone leaves, then `smarttag_separated` 15 minutes
+  later, each on a new address and so a new device row. A Google tag (Moto Tag, or Chipolo or Pebblebee on Google's network) reads `find_hub`, and
+  `find_hub_separated` only once Google's network asks it to. Do the SmartTag first: the scan
+  delivers it only if its Flags byte is one the monitor holds, and the `0x04` we rely on comes from
+  one drawn figure (arXiv 2602.07656, figure 8c), not a capture. The next panel of that figure
+  labels Tile's frame `FD5A`, which is wrong, so it deserves the doubt.
+- **A shared-standard tag that leaves out Flags is not heard.** The standard makes Flags optional and
+  the second-generation AirTag omits it. That tag should still be caught when separated, because one
+  was recorded sending Apple's own frame too (FindMy.py pull request 287, one tag, not merged). A tag
+  from another maker that sent only the standard's frame, without Flags, would be missed, and all
+  seven scan patterns are taken. We know of none on sale. Pinned by
+  `test_a_shared_standard_advert_without_flags_is_not_delivered`.
+- **An AirTag 2 at home can read as separated.** Near its owner it alternates between the standard's
+  near-owner frame and Apple's 25-byte form (FindMy.py issue 272: two tags, firmware 3.0.49, 15
+  minutes to over an hour at a time). `ble_continuity` reads that form as separated, so
+  `apple_find_my` can alert on a tag whose owner is in the room. The address changes between the two,
+  so nothing in the advert links them. A later report on one tag disagrees and says the near-owner
+  frame is all it sends there (FindMy.py pull request 287). Neither has been reproduced here.
+  Recording an AirTag 2 beside its owner's phone with `btmon` for several hours would settle it. The
+  scanner cannot: it does not hear the near-owner frame, which carries no Flags.
+- **A Google tag at home can be flagged as separated.** GoogleFindMy-HA issue 210 logs two Moto Tags
+  at home with the owner's phone going into the mode eight times in three days, for 38 seconds to 3.5
+  hours. The alert says "flagged as away from its owner" for that reason. If it proves noisy on a
+  rig, asking for two sightings some minutes apart would drop the short ones.
+- **A SmartTag alerts again about every 15 minutes.** Dedup is per `(rule_name, mac)` and a lost
+  SmartTag keeps changing address. The privacy id could join the repeats up once a tag has been lost
+  for more than a day, because it then holds for a day. Before that only the aging counter is left,
+  and it is a clock every SmartTag shares (arXiv 2210.14702, section 3.3), so a match is a guess, as
+  it is in AirGuard. Either means keeping something derived from the payload, which the bridge
+  promises not to do, so it is a decision before it is a patch.
+- **A snooze cannot cover one tracker rule.** `rule_type_snoozes` is keyed on the rule type, and the
+  four tracker rules share `ble_device_class`, so quietening a SmartTag that keeps alerting silences
+  AirTags for as long as it lasts. `/settings` and the snooze form now say so. The fix is a snooze keyed
+  on the rule's name, which needs a migration.
+- **Do not use Find My's device-type bits to quieten `apple_find_my`.** Bits 4 and 5 of the status
+  byte say Apple device, AirTag, accessory or AirPods, and Kismet drops the first group because
+  switched-off iPhones send the same frame. OpenHaystack's firmware sends `0x00` there
+  (`openhaystack_main.c` line 32), so a home-made tag calls itself an Apple device. Useful in an
+  alert's wording. Never a reason to suppress one.
+- **Google's 32-byte form needs extended advertising and BlueZ 5.76.** A receiver that hears only
+  legacy adverts never gets it, and older BlueZ drops service data longer than 27 bytes for a 16-bit
+  UUID (raised in commit `f40c5857d`), so the tag arrives with no class. The one product found
+  documented as using it is a pair of headphones.
+- **About 70 lines of tests still call `fd5a` an AirTag** in constant and rule names
+  (`_AIRTAG_UUID` in `test_rules.py` and `test_db.py`, `airtag_detected` in the integration fixture).
+  They use it as a sample value and pass either way. Left alone to keep the correction readable;
+  worth a rename on its own, so the tests stop repeating the mistake.
+- **Kismet decodes trackers itself now.** Release 2026-10-R1 (2026-10-29, PRs 679 and 681) puts them
+  under `btle.device.tracker`, from its Linux Bluetooth source as well as from a BTLE sniffer, so a
+  Kismet-only install could alert on trackers without the bridge. Needs the same live field-path check
+  as D2. That source now sends service UUIDs, service data and manufacturer data too, so the places
+  here that say Kismet hands over no advertisement payload are true of older releases only.
+
+## Found while reviewing the tracker change (2026-12-22), older than it, not fixed
+
+Each was reproduced on `main` at `b6ddcc1` as well.
+
+- ⛔ **The browser wizard can turn the bridge on and leave no rule that alerts.** Answer Yes to the
+  bridge and leave Argus-backed alerting unticked, which is its default, and no `rules.yaml` is written
+  (`setup/web/review.py` sets `rules_path` only when a delegated rule type was picked). The terminal
+  wizard writes the tracker rules for the same answers. Setting `rules_path` whenever the bridge is on
+  would do it, but only where the config has none: on `--reconfigure` it would swap the operator's own
+  file for a new one, as ticking an Argus type there already does.
+- **`lynceus-setup --reconfigure` can announce rules the daemon does not load.** With a `rules_path` of
+  the operator's own in `lynceus.yaml`, it writes the default `rules.yaml`, lists its rules as active,
+  and leaves `rules_path` pointing at the other file. It should check that file instead.
+- **A rules file that is a bare list ends in a traceback**, from the daemon and from
+  `lynceus-validate`: `Ruleset(**list)`. So does one that is not UTF-8. Both should be reported as
+  errors in the file.
+- **The alert-storm warning ignores `shadow: true`.** An `argus_ble_manufacturer_id` rule kept in
+  shadow mode to measure it cannot alert, and `/settings` says to disable it.
+- **Cancelling the terminal wizard at the alerting question prints "no changes written"** after
+  `lynceus.yaml` has been written with the bridge on.
+- **A rule whose description holds a JSON-style emoji escape can never alert.** `"\ud83d\udea8"` in YAML
+  loads as two halves that cannot be written to the database. The rule validates, and every hit fails
+  with a log line. Join the pair at load, and refuse half of one.
+
+## BlueZ, read at the source (2026-12-21)
+
+- ⭐ **Why eight scan patterns capture nothing.** BlueZ before 5.88 holds the length of the command
+  that installs them in one byte: `uint8_t cp_len`, in `merged_pattern_send_add_pattern`,
+  `src/adv_monitor.c`. Seven patterns make 239 bytes. Eight make 273, which wraps to 17, the kernel
+  refuses a command that short, no monitor is installed, and bleak only logs BlueZ's `Release()` call
+  at debug level. Fixed upstream in commit `5cf94aca` (2026-08-13), first released in 5.88. Public as GHSA-hhgc-hfgf-8m4x. ⇒ The
+  2026-08-03 measurement was right, and the ceiling belongs to the installed BlueZ, not to the radio.
+  - ⛔ **Below 5.88 the eighth pattern also writes past the end of that 17-byte buffer inside
+    `bluetoothd`.** Arm B of `scripts/measure_ble_patterns.py` does exactly that, on purpose. The
+    script now refuses unless told otherwise.
+  - Two ways to get an eighth slot. Require BlueZ 5.88, where the kernel's own figure is 16. Or run a
+    second monitor: bleak gives every scanner its own monitor path, so two scanners on one adapter
+    should each get seven. That is read from source and has not been run. bleak also calls every
+    callback for every advert, so only one of the two should have one.
+- ⛔ **Drone Remote ID may be unheard on an adapter without hardware filtering.** The pattern is
+  `fa ff 0d` at position 0 of the service data. An adapter that filters in hardware compares the raw
+  element, UUID first, and it matches. Without that, BlueZ compares in software against service data it
+  has already taken the UUID off (`match_service`, `src/shared/ad.c`, the same in 5.72 and 5.88), so
+  the data starts at `0d` and the pattern can never match. The 2026-09-13 on-air proof shows it works
+  on that rig's adapter and says nothing about others. Read from source, not measured.
+  - To check a host: `bluetoothd` logs `Adv Monitor Manager created with supported features:..., enabled
+    features:...` when it starts.
+  - `0d` at position 0 is the pattern the software matcher needs. It is an eighth, so it waits on the
+    item above.

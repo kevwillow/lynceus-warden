@@ -51,7 +51,7 @@ types, and it instructed exactly the shape that hard-fails for
 
 ## The rule types
 
-⚠️ **There are twelve, and only six are documented in detail below.** This
+⚠️ **There are twelve, and only seven are documented in detail below.** This
 heading read "The five rule types" until 2026-08-31, which was true when
 written and stopped being true as types were added without the doc following.
 The authoritative list is the `rule_type` literal in
@@ -70,10 +70,10 @@ is rejected at load.
 | `watchlist_drone_id_prefix` | ⛔ not yet | ships commented out; capture path unverified against a real drone |
 | `watchlist_ble_local_name` | ⛔ not yet | ships commented out |
 | `watchful_recurrence` | ⛔ not yet | |
-| `ble_device_class` | ⛔ not yet | |
+| `ble_device_class` | ✅ | |
 | `home_presence` | ✅ | set up on the web UI's presence page; rules.yaml refuses it |
 
-Writing the six missing sections is open work. They are named here rather than
+Writing the five missing sections is open work. They are named here rather than
 omitted, because a list that silently stops at five reads as complete.
 
 ### `watchlist_mac`
@@ -141,16 +141,74 @@ Both modes coexist in the same ruleset. A typical deployment runs the delegation
 
 Fires when the device's advertised BLE GATT service UUIDs include any pattern. Patterns must be 128-bit UUIDs in the standard `8-4-4-4-12` hex form; they are normalized at load time (lowercased, dashes preserved). Only BLE devices populate `ble_service_uuids`. Wi-Fi and Bluetooth Classic sightings always miss.
 
-This is the AirTag-class detector: Apple's tracker advertises a known service UUID even when in lost mode, and the same shape works for a growing list of consumer trackers. Bring your own list; the seed file in `src/lynceus/seeds/` is a starting point, not exhaustive.
+This tells you what kind of device is near and nothing about whose it is: a Tile on a passer-by's keys matches exactly like one left in your car. Bring your own list; the seed file in `src/lynceus/seeds/` is a starting point, not exhaustive.
 
 ```yaml
-- name: airtag_detected
+- name: tile_nearby
   rule_type: ble_uuid
-  severity: high
+  severity: low
   patterns:
-    - 0000FD5A-0000-1000-8000-00805F9B34FB   # Apple AirTag service UUID
-  description: AirTag-class BLE tracker observed
+    - 0000FEED-0000-1000-8000-00805F9B34FB   # Tile
+  description: Tile tracker in range, owner unknown
 ```
+
+⛔ **This is the wrong rule type for an AirTag.** The first generation sends no service UUID at all. The second also sends `FCB2`, which any maker's tag may send, and sends it with its owner beside it. Use [`ble_device_class`](#ble_device_class) for trackers.
+
+⚠️ **If you copied the `airtag_detected` rule from this page before 2026-12-22, it never worked.** It listed `FD5A` as Apple's UUID. `FD5A` belongs to Samsung and no AirTag sends it, so that rule reports Samsung tags and has never been able to see an AirTag. The daemon's log at startup, `/settings` and `lynceus-validate` now flag it. Replace it with the `apple_find_my` rule [below](#ble_device_class), and turn the BLE bridge on.
+
+### `ble_device_class`
+
+The tracker detector. The passive BLE bridge reads each advertisement, works out what sent it and, where the tag says so, whether its owner is near. This rule alerts on the classes you name. `patterns` must not be empty.
+
+It needs `ble_bridge.enabled` and the optional `bleak` library. Lynceus reads no tracker class from Kismet, so without the bridge these rules cannot fire.
+
+| Class | What was heard | Shipped rule that alerts on it |
+| --- | --- | --- |
+| `find_my_separated` | Apple Find My device sending the signal it uses away from its owner | `apple_find_my` |
+| `smarttag_separated` | Samsung SmartTag that lost its phone at least 15 minutes ago | `samsung_smarttag` |
+| `find_hub_separated` | Google Find Hub tag that Google's network has flagged as away from its owner | `google_find_hub` |
+| `dult_separated` | Tag on the shared Apple and Google standard, away from its owner. Not every such tag can be heard; see below | `shared_standard_tracker` |
+| `find_my` | Apple Find My, in a form not seen before | `apple_find_my` |
+| `find_hub` | Google Find Hub tag that has not said it is separated | none |
+| `smarttag` | Samsung SmartTag that lost its phone less than 15 minutes ago, or in an undefined state | none |
+| `tile`, `chipolo` | The tag's name and nothing about its owner. A Tile never says; some older Chipolo tags do, and Lynceus does not read it | none |
+| `find_my_paired`, `smarttag_connected`, `dult_near_owner` | The tag says its owner or a phone is there | none |
+| `airpods`, `nearby`, `apple_unknown` | Other Apple adverts: earbuds, phones, and anything Lynceus cannot name | none |
+
+The four that ship, in `config/rules.yaml` and in the file the wizard writes:
+
+```yaml
+- name: apple_find_my
+  rule_type: ble_device_class
+  severity: med
+  patterns: [find_my_separated, find_my]
+  description: Apple Find My device that may be away from its owner
+- name: samsung_smarttag
+  rule_type: ble_device_class
+  severity: med
+  patterns: [smarttag_separated]
+  description: Samsung SmartTag away from its owner
+- name: google_find_hub
+  rule_type: ble_device_class
+  severity: med
+  patterns: [find_hub_separated]
+  description: Google Find Hub tracker flagged as away from its owner
+- name: shared_standard_tracker
+  rule_type: ble_device_class
+  severity: med
+  patterns: [dult_separated]
+  description: Item tracker away from its owner (shared Apple and Google standard)
+```
+
+Things worth knowing before you act on one of these:
+
+- **It is not proof that someone is following you.** A neighbour's spare keys, a lost bag and your own tag left at home while you are out all look the same.
+- **It can be wrong about the owner.** A second-generation AirTag at home with its owner has been reported sending the same signal it sends when lost (FindMy.py issue 272), and Google tags at home have been logged as flagged for anything from seconds to hours (GoogleFindMy-HA issue 210). One short sighting is a reason to look, not an answer.
+- **Quiet is not proof of safety.** A tag states its own state, and a cloned one can claim its owner is near for ever. `find_hub` does not mean the owner is there either: Google's network has to ask the tag to say it is separated, which takes an Android phone passing near it, and researchers kept an ordinary tag from saying so for more than 48 hours (PoPETs 2025, issue 4, "Okay Google, Where's My Tracker?", section 7.1.2).
+- **A tag on the shared standard can go unheard.** The standard lets a tag leave out a field, Flags, that the passive scan needs in order to hear it. The second-generation AirTag leaves it out, and it is the only tag we have seen described sending this signal, so nothing we know of sets off `shared_standard_tracker` yet. That AirTag should still be caught when lost: one was recorded sending Apple's own signal as well (FindMy.py pull request 287).
+- **A SmartTag repeats itself.** Alerts are deduplicated per address, and a SmartTag takes a new address about every 15 minutes even while lost, so one that stays near you alerts again each time. A Google or shared-standard tag holds one address for up to a day while separated, so an address that keeps coming back over hours is the same tag. ⛔ **Do not snooze it on the rules page to quieten one tag.** A snooze covers a whole rule type, and every tracker rule is a `ble_device_class` rule, so it silences AirTags too. To quieten SmartTags alone, set `enabled: false` on `samsung_smarttag` and restart. If you also keep a `ble_uuid` rule for `FD5A`, a lost SmartTag raises both.
+- **Upgrading does not edit your rules file.** If yours was written before a class existed, that class is decoded and counted and no tracker rule alerts on it. `/settings` lists what is missing.
+- **Only Apple's network has been confirmed against a real tag here.** The Samsung decoder reads frames captured from a real SmartTag and printed in the arXiv version of a research paper (2210.14702, appendix C.5.1). The shared-standard one reads two real AirTags, both with their owner at the time, so its "separated" state rests on the specification, as all of Google's does. Whether the scan hears a SmartTag at all rests on one published drawing of its advert, not a capture. See [BACKLOG.md](../BACKLOG.md).
 
 ### `new_non_randomized_device`
 
@@ -364,7 +422,7 @@ What lynceus **is** useful for:
 - Fitness trackers, headphones, and other Bluetooth Classic gear.
 - Specialty hardware with recognizable OUI prefixes (Pineapples, certain SDR rigs).
 - Older or non-randomizing devices that don't bother hiding their real MAC.
-- AirTag-class BLE trackers, via the `ble_uuid` rule type plus a list of known tracker service UUIDs.
+- Item trackers left near you, via [`ble_device_class`](#ble_device_class) and the passive BLE bridge.
 
 If your threat model is "is a specific person's iPhone in this room," lynceus is the wrong tool. If it's "did a piece of unfamiliar hardware just appear," it's a good fit.
 
