@@ -59,6 +59,7 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import http.client
 import os
 import re
 import shutil
@@ -67,7 +68,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -495,7 +495,10 @@ def _download_kismet_gpg_key(url: str = KISMET_GPG_KEY_URL) -> bytes:
     try:
         with urllib.request.urlopen(url, timeout=30) as resp:
             return resp.read()
-    except urllib.error.URLError as exc:
+    except (OSError, http.client.HTTPException) as exc:
+        # URLError (an OSError) covers a connection that never opened. One
+        # that dies during read() arrives as a bare timeout or reset, or as
+        # IncompleteRead, which is an HTTPException.
         raise BootstrapError(
             f"failed to download Kismet GPG key from {url}: {exc}.\n"
             f"  Action: check network connectivity and re-run, or re-run "
@@ -880,7 +883,7 @@ def _atomic_write_bytes(path: Path, content: bytes, *, mode: int = 0o644) -> Non
             os.fsync(fh.fileno())
         os.chmod(tmpname, mode)
         os.replace(tmpname, path)
-    except OSError:
+    except BaseException:  # Ctrl+C too, or the temporary copy stays behind
         try:
             os.unlink(tmpname)
         except OSError:
@@ -901,13 +904,18 @@ def backup_kismet_site_conf(path: Path, *, dry_run: bool) -> Path | None:
     WOULD have been created so the closing hint stays accurate.
 
     The unix-ts suffix lets the operator run ``--reset-config`` repeatedly
-    without overwriting prior backups. Operators recovering a clobbered
-    customisation use ``mv kismet_site.conf.bak-<ts> kismet_site.conf``.
+    without overwriting prior backups; if that name is taken (two runs in
+    the same second) the next free second is used. Operators recovering
+    a clobbered customisation use
+    ``mv kismet_site.conf.bak-<ts> kismet_site.conf``.
     """
     if not path.exists():
         return None
     ts = int(time.time())
     backup = path.parent / f"{path.name}.bak-{ts}"
+    while backup.exists():  # rename() would silently replace it
+        ts += 1
+        backup = path.parent / f"{path.name}.bak-{ts}"
     if dry_run:
         _print(f"DRY-RUN: rename {path} -> {backup}")
         return backup
@@ -939,6 +947,11 @@ def patch_kismet_site_conf(
         raise BootstrapError(
             f"could not read {path}: {exc}. Action: check that the "
             f"directory exists and the script is running as root."
+        ) from exc
+    except UnicodeDecodeError as exc:
+        raise BootstrapError(
+            f"could not read {path}: it is not valid UTF-8 ({exc}). Action: "
+            f"re-save it as UTF-8 and re-run. The file was not changed."
         ) from exc
 
     additions = kismet_site_conf_additions(existing, wifi_ifaces, bt_ifaces)
@@ -1746,6 +1759,14 @@ def main(argv: list[str] | None = None) -> int:
         return run(args)
     except BootstrapError as exc:
         _err(f"lynceus-bootstrap-kismet: {exc}")
+        return 1
+    except OSError as exc:
+        # Root can still be refused: read-only mount, immutable file, full
+        # disk. Same contract as BootstrapError: a message and exit 1.
+        _err(
+            f"lynceus-bootstrap-kismet: stopped by a system error: {exc}. "
+            f"Fix it and re-run."
+        )
         return 1
     except KeyboardInterrupt:
         # Ctrl-C mid-run (e.g. during the apt step) should read as a clean

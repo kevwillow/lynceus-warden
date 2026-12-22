@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from lynceus import paths
 from lynceus.config import BleBridgeConfig, Config
@@ -563,11 +563,12 @@ def _previous_heartbeat_enabled(target: Path) -> bool:
     """
     try:
         raw = yaml.safe_load(target.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError):
+        # Read it the way Config does: `1` and a quoted "true" are also on.
+        return TypeAdapter(bool).validate_python(raw["heartbeat_enabled"])
+    # ValueError: bytes that are not UTF-8, an impossible date, not a bool.
+    # KeyError and TypeError: no such key, or the file is not a mapping.
+    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):
         return False
-    if not isinstance(raw, dict):
-        return False
-    return raw.get("heartbeat_enabled") is True
 
 
 def render_config_yaml(answers: dict) -> str:
@@ -642,8 +643,8 @@ def render_config_yaml(answers: dict) -> str:
         # settings` derives its preserved set by parsing this text, so an
         # emitted key is no longer protected by it, and a prompt defaulting to
         # False would let Enter switch off a heartbeat somebody turned on by
-        # hand. Both frontends seed it -- cli/setup.py::_previous_heartbeat_
-        # enabled and web/steps_capture.py's session seeding.
+        # hand. Both frontends seed it with `_previous_heartbeat_
+        # enabled` -- cli/setup.py's prompt and web/steps_capture.py's box.
         #
         # ⚠️ That function's docstring names `heartbeat_enabled` as its flagship
         # example of a hand-edited setting a re-run destroyed. It is no longer
@@ -811,11 +812,11 @@ def _existing_mapping(path: Path) -> tuple[dict, str | None]:
         return {}, None
     try:
         raw = path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         return {}, f"could not read {path}: {exc}"
     try:
         loaded = yaml.safe_load(raw)
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, ValueError) as exc:  # ValueError: an impossible date
         return {}, f"could not parse {path}: {exc}"
     if loaded is None:
         return {}, None
