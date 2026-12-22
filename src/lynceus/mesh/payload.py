@@ -301,6 +301,39 @@ def _validate_message(message: dict[Any, Any]) -> str:
     return kind
 
 
+def _require_flat_map(data: bytes) -> None:
+    """Refuse anything but one map of integers and strings, before cbor2 sees it.
+
+    Every valid message is that. CBOR's reference tags (28 and 29) let a packet
+    of under 200 bytes describe a value with millions of items: it decodes at
+    once, then takes seconds and gigabytes to encode again, or to hash as a key.
+    """
+
+    def head(pos: int) -> tuple[int, int, int]:
+        """The type of the item at ``pos``, its value or length, and where that ends."""
+        major, value, end = data[pos] >> 5, data[pos] & 31, pos + 1
+        if value > 27:
+            raise Malformed("payload must be a flat map with every length stated")
+        if value >= 24:
+            end += 1 << (value - 24)
+            value = int.from_bytes(data[pos + 1 : end], "big")
+        return major, value, end
+
+    if not data:
+        raise Malformed("payload is empty")
+    major, pairs, pos = head(0)
+    if major != 5:
+        raise Malformed("payload must be a flat map")
+    for _ in range(2 * pairs):
+        if pos >= len(data):
+            return  # cut short: cbor2 refuses it
+        major, value, pos = head(pos)
+        if major in (2, 3):  # bytes and text; their content follows
+            pos += value
+        elif major > 1:
+            raise Malformed("payload must be a flat map of integers and strings")
+
+
 def decode(
     data: bytes,
     *,
@@ -323,6 +356,7 @@ def decode(
 
     if len(data) > max_len:
         raise Malformed(f"payload exceeds maximum length of {max_len} bytes")
+    _require_flat_map(data)
     try:
         message = cbor2.loads(data)
     except Exception as exc:  # cbor2 exposes different subclasses with/without its C extension

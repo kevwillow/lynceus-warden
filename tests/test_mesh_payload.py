@@ -670,3 +670,45 @@ def test_every_encoder_enforces_radio_payload_limit(encoder, monkeypatch):
     monkeypatch.setattr(payload, "_RADIO_MAX_BYTES", 20)
     with pytest.raises(PayloadTooLarge):
         encoder()
+
+
+def _nested_references(depth: int, *, in_a_key: bool) -> bytes:
+    """Lists that each hold the one before twice, through CBOR tags 28 and 29.
+
+    Small on the wire and in memory, but 2**depth items once written out or hashed.
+    """
+    body = b"\xd8\x1c\x82\x00\x00"
+    for i in range(depth):
+        ref = b"\xd8\x1d" + cbor2.dumps(i)
+        body += b"\xd8\x1c\x82" + ref + ref
+    lists = bytes([0x80 + depth + 1]) + body
+    return b"\xa1" + (lists + b"\x00" if in_a_key else b"\x00" + lists)
+
+
+@pytest.mark.parametrize("in_a_key", [False, True])
+def test_decode_refuses_nesting_before_the_library_sees_it(monkeypatch, in_a_key):
+    def must_not_run(*args, **kwargs):
+        raise AssertionError("cbor2 was given a nested payload")
+
+    data = _nested_references(12, in_a_key=in_a_key)
+    monkeypatch.setattr(cbor2, "loads", must_not_run)
+    with pytest.raises(Malformed, match="flat map"):
+        decode(data, key_for_node=lambda n: None, kinds=ALL_KINDS)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"\xa1\x61a\xc1\x00",  # a tag
+        b"\xa1\x61a\x81\x00",  # a list
+        b"\xa1\x61a\xf5",  # true
+        b"\xa1\x61a\xfb" + bytes(8),  # a float
+        b"\xbf\x61a\x00\xff",  # a map with no stated length
+        b"\x00",  # not a map
+        b"\xbb" + b"\xff" * 8,  # claims 2**64 - 1 entries
+        b"\xa1\x7b" + b"\xff" * 8,  # a string longer than the packet
+    ],
+)
+def test_decode_refuses_anything_but_a_flat_map(data):
+    with pytest.raises(Malformed):
+        decode(data, key_for_node=lambda n: None, kinds=ALL_KINDS)
