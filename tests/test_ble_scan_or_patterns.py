@@ -19,6 +19,14 @@ code, so this test fails loudly rather than silently capturing nothing.
 
 from __future__ import annotations
 
+import asyncio
+import importlib.util
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
 from lynceus.bridges.ble import (
     _APPLE_COMPANY_BYTES,
     _FLAGS_AD_TYPE,
@@ -82,6 +90,9 @@ def test_pattern_count_within_bluez_limit():
     pattern. C is the shipped configuration and cost nothing measurable
     against A. ⛔ Raising this number without re-measuring gives you a bridge
     that captures NOTHING and logs no error.
+
+    Explained 2026-12-21: BlueZ before 5.88 keeps the command length in one byte
+    and 273 wraps to 17. See ``BACKLOG.md``, "BlueZ, read at the source".
     """
     assert len(_or_pattern_specs()) <= 7
 
@@ -143,3 +154,89 @@ def test_odid_pattern_offset_matches_the_flags_patterns_that_are_known_to_work()
     All patterns share the offset, so they stand or fall together.
     """
     assert {spec[0] for spec in _or_pattern_specs()} == {0}
+
+
+# --- what scripts/measure_ble_patterns.py tells the person who ran it ------
+
+
+@pytest.fixture
+def measure(monkeypatch):
+    """The script as a module. bleak is stubbed: only its verdict is under test."""
+    bleak = types.ModuleType("bleak")
+    bleak.BleakScanner = object
+    args = types.ModuleType("bleak.args.bluez")
+    args.BlueZScannerArgs = dict
+    args.OrPattern = tuple
+    monkeypatch.setitem(sys.modules, "bleak", bleak)
+    monkeypatch.setitem(sys.modules, "bleak.args", types.ModuleType("bleak.args"))
+    monkeypatch.setitem(sys.modules, "bleak.args.bluez", args)
+    path = Path(__file__).resolve().parents[1] / "scripts" / "measure_ble_patterns.py"
+    spec = importlib.util.spec_from_file_location("measure_ble_patterns", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_eight_patterns_working_on_a_fixed_bluez_is_not_a_reason_to_ship_eight(measure):
+    """⛔ The script runs by default only on BlueZ 5.88 and later, where eight work.
+
+    It called that "the ceiling moved" and pointed at raising the limit. Anyone
+    who did would ship a bridge that hears nothing on every older BlueZ and
+    overruns a buffer in its bluetoothd.
+    """
+    code, text = measure.verdict((5, 88), shipped_frames=160, extra_frames=160)
+    assert code == 0
+    assert "CEILING MOVED" not in text
+    assert "Do not raise it" in text and "5.88" in text
+
+
+def test_the_other_verdicts_still_mean_what_they_did(measure):
+    # Below the fix, eight collapsing is the measured result.
+    code, text = measure.verdict((5, 72), shipped_frames=80, extra_frames=0)
+    assert code == 0 and "CEILING HOLDS" in text
+    # Below the fix, or at a version we cannot read, eight delivering is news.
+    for version in ((5, 72), None):
+        code, text = measure.verdict(version, shipped_frames=80, extra_frames=80)
+        assert code == 1 and "CEILING MOVED" in text and "backported" in text
+    # On a fixed one, eight collapsing is news.
+    code, text = measure.verdict((5, 90), shipped_frames=80, extra_frames=0)
+    assert code == 1 and "5.88" in text
+    # And a silent control arm says nothing about the ceiling at any version.
+    for version in ((5, 72), (5, 88), None):
+        code, text = measure.verdict(version, shipped_frames=0, extra_frames=0)
+        assert code == 2 and "REGRESSION" in text
+
+
+@pytest.mark.parametrize("version", [(5, 72), (5, 87), None])
+def test_the_script_will_not_overrun_bluetoothd_unasked(measure, monkeypatch, version):
+    """⛔ Arm B overruns a heap buffer in a root daemon on BlueZ before 5.88.
+
+    Run through ``main`` so that dropping the call is caught as well as breaking
+    it. A version nobody could read counts as unsafe.
+    """
+    monkeypatch.setattr(measure, "bluez_version", lambda: version)
+    monkeypatch.setattr(measure, "check_specs_are_current", lambda: pytest.fail("went on"))
+    monkeypatch.setattr(sys, "argv", ["measure_ble_patterns.py"])
+    with pytest.raises(SystemExit) as stopped:
+        asyncio.run(measure.main())
+    assert "--accept-bluetoothd-overflow" in str(stopped.value)
+
+
+@pytest.mark.parametrize(
+    ("version", "accepted"), [((5, 88), False), ((6, 0), False), ((5, 72), True), (None, True)]
+)
+def test_the_script_runs_on_a_fixed_bluez_or_when_told_to(measure, monkeypatch, version, accepted):
+    monkeypatch.setattr(measure, "bluez_version", lambda: version)
+    measure.refuse_unsafe_bluez(accepted)
+
+
+def test_the_script_reads_the_version_bluetoothctl_prints(measure, monkeypatch):
+    def says(text):
+        monkeypatch.setattr(
+            measure.subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout=text)
+        )
+        return measure.bluez_version()
+
+    assert says("bluetoothctl: 5.72\n") == (5, 72)
+    assert says("bluetoothctl: 5.100\n") > (5, 88)
+    assert says("no controller here\n") is None

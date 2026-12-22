@@ -52,9 +52,9 @@ Nested block. Both toggles govern whether broadcast metadata is stored on the de
 
 ### `ble_bridge`: passive BLE capture bridge
 
-Nested block, **off by default**. This is a capture path of its own, not a decoder running over Kismet's data: Kismet's classic Bluetooth datasource surfaces no advertisement payload, so the bridge opens its own passive `bleak` scan to feed the `ble_uuid`, `ble_manufacturer_id`, `ble_device_class`, and drone Remote-ID matchers.
+Nested block, **off by default**. This is a capture path of its own, not a decoder running over Kismet's data: Lynceus reads no advertisement payload from Kismet, so the bridge opens its own passive `bleak` scan to feed the `ble_uuid`, `ble_manufacturer_id`, `ble_device_class`, and drone Remote-ID matchers. `ble_device_class` is the item tracker detector; [RULES.md](RULES.md#ble_device_class) lists what it recognises.
 
-It therefore needs a Bluetooth adapter **Kismet is not already capturing on**. Read [the enablement notes in the README](../README.md) before turning it on: three configurations make an enabled bridge silently useless or noisy, and `lynceus-setup` checks all three.
+It therefore needs a Bluetooth adapter **Kismet is not already capturing on**. Read [the enablement notes in the README](../README.md) before turning it on: several configurations make an enabled bridge silently useless or noisy. `lynceus-setup` checks the ones it can see before you choose rules, and `/settings` checks those and your rules.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |

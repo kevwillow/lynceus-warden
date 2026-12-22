@@ -43,7 +43,11 @@ from lynceus.allowlist import (
     load_allowlist_with_source,
     remove_ui_entry,
 )
-from lynceus.ble_bridge_checks import bridge_source_name, collect_bridge_warnings
+from lynceus.ble_bridge_checks import (
+    bridge_source_name,
+    collect_bridge_warnings,
+    tracker_coverage,
+)
 from lynceus.casefile.bundle import ExportTooLarge, build_zip_bytes, bundle_name
 from lynceus.casefile.query import build_case_file
 from lynceus.config import Config
@@ -1370,6 +1374,31 @@ def _build_settings_context(
         now_ts=int(time.time()),
     )
 
+    bridge_warnings = collect_bridge_warnings(
+        adapter=config.ble_bridge.adapter,
+        kismet_sources=config.kismet_sources,
+        enabled_rule_types=enabled_rule_types,
+        rules=None if loaded_ruleset is None else loaded_ruleset.rules,
+    )
+    # ⛔ FOUR-valued, and it has to be. `None` means we could not determine the
+    # rule state (no rules_path, or a ruleset that will not parse): the panel must
+    # not answer ON or OFF there, because both would be claims this function never
+    # established. Derived from the LOADED ruleset and never from
+    # `config.ble_bridge.enabled` or an assumption about the shipped default. And
+    # from what the rules can ALERT on, not from a rule of the right type existing:
+    # a shadow rule, or one that names only AirPods, is not coverage.
+    tracker_rules: str | None = None
+    if loaded_ruleset is not None:
+        covered, missing = tracker_coverage(loaded_ruleset.rules)
+        tracker_rules = "all" if not missing else "some" if covered else "none"
+    # ⛔ A second way for every tracker rule to be silent, and one the rules file
+    # knows nothing about. A snooze is keyed on the rule TYPE and all the tracker
+    # rules share one, so quieting a repeating SmartTag quiets AirTags as well.
+    try:
+        tracker_snooze = db.is_rule_type_snoozed("ble_device_class", settings_now_ts)
+    except sqlite3.Error:
+        tracker_snooze = None
+
     return {
         "capture": {
             "probe_ssids": bool(config.capture.probe_ssids),
@@ -1379,27 +1408,12 @@ def _build_settings_context(
             "enabled": bool(config.ble_bridge.enabled),
             "adapter": config.ble_bridge.adapter,
             "source_name": bridge_source_name(config.ble_bridge.adapter),
-            "warnings": collect_bridge_warnings(
-                adapter=config.ble_bridge.adapter,
-                kismet_sources=config.kismet_sources,
-                enabled_rule_types=enabled_rule_types,
-            ),
+            "warnings": bridge_warnings,
             "class_counts": ble_class_counts,
             "decoded_total": sum(ble_class_counts.values()),
             "rules_unreadable": rules_unreadable,
-            # ⛔ THREE-valued, and it has to be. `None` means we could not
-            # determine the rule state (no rules_path, or a ruleset that will
-            # not parse) -- the panel must not answer ON or OFF there, because
-            # both would be claims this function never established. Derived
-            # from the LOADED ruleset and never from `config.ble_bridge.enabled`
-            # or from an assumption about the shipped default: the operator may
-            # have turned the rule off, and a panel that cannot represent that
-            # is the same defect this line was added to report.
-            "find_my_rule_enabled": (
-                None
-                if enabled_rule_types is None
-                else "ble_device_class" in enabled_rule_types
-            ),
+            "tracker_rules": tracker_rules,
+            "tracker_snoozed_until": tracker_snooze.expires_at if tracker_snooze else None,
         },
         "kismet": {
             "url": config.kismet_url,
@@ -5611,7 +5625,21 @@ def create_app(
                 if status == "active" and snooze is not None:
                     continue
                 rules_with_stats.append(
-                    {"rule": rule, "stats": stats, "snooze": snooze}
+                    {
+                        "rule": rule,
+                        "stats": stats,
+                        "snooze": snooze,
+                        # ⛔ The snooze button sits on ONE rule's card and is
+                        # keyed on the rule's TYPE. These go quiet with it.
+                        "also_silenced": [
+                            r.name
+                            for r in ruleset.rules
+                            if r.rule_type == rule.rule_type
+                            and r.name != rule.name
+                            and r.enabled
+                            and not r.shadow
+                        ],
+                    }
                 )
 
             if sort == "count_desc":

@@ -30,7 +30,7 @@ Use [config/lynceus.dev.example.yaml](../config/lynceus.dev.example.yaml) as a t
 Copy-Item config/lynceus.dev.example.yaml lynceus.yaml
 ```
 
-The fixture path in that file points at [tests/fixtures/dev_kismet.json](../tests/fixtures/dev_kismet.json), which ships with the repo. It contains seven devices (Wi-Fi APs, BLE devices including an AirTag, ordinary Bluetooth Classic gear) spread across a few minutes of synthetic time, designed to exercise every UI feature and at least three rule types if you point at `config/rules.yaml`.
+The fixture path in that file points at [tests/fixtures/dev_kismet.json](../tests/fixtures/dev_kismet.json), which ships with the repo. It contains seven devices (Wi-Fi APs, BLE devices including one that sends Samsung's tracker UUID, ordinary Bluetooth Classic gear) spread across a few minutes of synthetic time, designed to exercise every UI feature and at least three rule types if you point at `config/rules.yaml`.
 
 Run:
 

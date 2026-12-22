@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import re
 import sys
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -48,9 +49,18 @@ from pydantic import ValidationError
 
 from .. import __version__, paths
 from ..allowlist import Allowlist, _load_primary
+from ..ble_bridge_checks import check_mislabelled_airtag_rules
+from ..ble_classes import ALL_CLASSES, SEPARATED_CLASSES
+from ..ble_continuity import CLASS_FIND_MY_SEPARATED
+from ..ble_trackers import (
+    CLASS_DULT_SEPARATED,
+    CLASS_FIND_HUB_SEPARATED,
+    CLASS_SMARTTAG_SEPARATED,
+)
 from ..cli.import_argus import DEFAULT_CATEGORY_SEVERITIES
 from ..config import Config, load_config
 from ..rules import (
+    Ruleset,
     RuntimeSeverityOverride,
     load_ruleset,
     load_runtime_severity_overrides,
@@ -405,6 +415,67 @@ def validate_lynceus_yaml(path: Path) -> tuple[FileReport, Config | None]:
     ), None
 
 
+#: What people type for a network, and the class that says its tag is away from its
+#: owner. Spelling alone will not do: "airtags" is three letters from "airpods".
+_SEPARATED_CLASS_FOR = (
+    (re.compile(r"air_?tag|find_?my|apple"), CLASS_FIND_MY_SEPARATED),
+    (re.compile(r"smart_?tag|samsung"), CLASS_SMARTTAG_SEPARATED),
+    (re.compile(r"hub|google"), CLASS_FIND_HUB_SEPARATED),
+    (re.compile(r"dult"), CLASS_DULT_SEPARATED),
+)
+
+
+def _device_class_hint(typed: str) -> str:
+    """What to write instead of a class nothing decodes.
+
+    ⛔ People follow this and the result validates clean, so a wrong guess is a
+    rule that announces earbuds, or one that never fires. A class with a
+    ``_separated`` form of its own is never offered: it is the one that means
+    "the tag has not said", and nobody who types "SmartTag" is asking for that.
+    """
+    word = re.sub(r"[\s-]+", "_", typed.strip().casefold())
+    offered = tuple(c for c in ALL_CLASSES if f"{c}_separated" not in ALL_CLASSES)
+    guess = _closest(word, offered, max_distance=2)
+    # Two letters is half of "tile", and "bike" is not a typo for it.
+    if guess is not None and (len(guess) > 5 or _levenshtein(word, guess) < 2):
+        return f"Did you mean {guess!r}?"
+    for network, away in _SEPARATED_CLASS_FOR:
+        if network.search(word):
+            return f"Did you mean {away!r}? That is the class for one away from its owner."
+    others = ", ".join(c for c in ALL_CLASSES if c not in SEPARATED_CLASSES)
+    return (
+        f"For a tracker away from its owner: {', '.join(SEPARATED_CLASSES)}. "
+        f"Everything else that is decoded: {others}."
+    )
+
+
+def _device_class_issues(ruleset: Ruleset, path: Path) -> list[Issue]:
+    """Class names in ble_device_class rules that nothing ever decodes.
+
+    Such a rule loads cleanly and matches by plain equality, so a typo is a
+    rule that sits in the file and can never fire.
+    """
+    issues: list[Issue] = []
+    for rule in ruleset.rules:
+        if rule.rule_type != "ble_device_class":
+            continue
+        for pattern in rule.patterns:
+            if pattern in ALL_CLASSES:
+                continue
+            issues.append(
+                Issue(
+                    severity="warning",
+                    message=(
+                        f"rule {rule.name!r}: {pattern!r} is not a device class "
+                        "lynceus decodes, so this pattern can never match"
+                    ),
+                    file=path,
+                    hint=_device_class_hint(pattern),
+                )
+            )
+    return issues
+
+
 def validate_rules_yaml(path: Path) -> FileReport:
     issues: list[Issue] = []
     if not path.exists():
@@ -477,6 +548,11 @@ def validate_rules_yaml(path: Path) -> FileReport:
                 hint="Add at least one rule entry, or unset rules_path in lynceus.yaml.",
             )
         )
+    issues.extend(_device_class_issues(ruleset, path))
+    issues.extend(
+        Issue(severity="warning", message=found.summary, file=path, hint=found.remedy)
+        for found in check_mislabelled_airtag_rules(ruleset.rules)
+    )
     # ⚠️ `valid` is derived, not hardcoded True, and that is new. Before the
     # duplicate-key check above, every path that appended an ERROR to `issues`
     # returned early with `valid=False`, so this return could only ever be

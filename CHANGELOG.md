@@ -17,9 +17,77 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   mark each household device. Off by default. The access point a phone joined
   is read from Kismet only while home networks are listed. See `docs/RULES.md`
   "`home_presence`" for calibration and limits.
+- **Trackers outside Apple's network.** The passive BLE bridge recognised
+  trackers on Apple's network and no others: a Samsung SmartTag, a Google Find
+  Hub tag or a Tile left in someone's car was stored with no class, and no
+  shipped rule reported it as a tracker. It now decodes Samsung SmartTag, Google
+  Find Hub and the shared Apple and Google standard, and names Tile and Chipolo
+  by UUID. Three new rules, `samsung_smarttag`, `google_find_hub` and
+  `shared_standard_tracker`, alert when a tag says it is away from its owner. No
+  tracker rule alerts on a Tile or a Chipolo, which are shown and counted. As
+  with AirTags, the payload is dropped in the scan callback and only a label is
+  kept from it.
+  - **Built from published formats.** The Samsung decoder reads frames captured
+    from a real SmartTag. The shared-standard one reads two real AirTags that
+    were with their owner. Both sets were published by other people, and Lynceus
+    has not yet heard any of these tags itself. Whether the scan hears a SmartTag
+    at all rests on one published drawing of its advert. `BACKLOG.md` says what
+    it would take to settle that.
+  - **A shared-standard tag that leaves out the optional Flags field is not
+    heard.** The second-generation AirTag is one, and we know of no other tag on
+    sale that sends this signal. When lost, that AirTag should still be caught:
+    one was recorded sending Apple's own signal as well.
+  - ⚠️ **An upgrade does not edit your `rules.yaml`.** Until you add the new
+    rules to it, these trackers are decoded and counted and no tracker rule
+    alerts on them. `/settings` names the ones your rules miss and says what to
+    change.
+- **`lynceus-validate` flags a device class nothing decodes**, and says which one
+  was probably meant or lists them all. A typo in a `ble_device_class` rule
+  loaded cleanly and never fired.
+
+### Fixed
+
+- ⛔ **The AirTag rule in `docs/RULES.md` could never see an AirTag.** The page told
+  you to match service UUID `FD5A` and called it Apple's. It is registered to
+  Samsung and no AirTag sends it. **If you pasted the `airtag_detected` rule you
+  have had no AirTag alert from it, only alerts about Samsung tags.** Use
+  `apple_find_my` with the BLE bridge on. The daemon's log at startup,
+  `/settings` and `lynceus-validate` now point at the old rule and say so.
+- **`lynceus-seed-watchlist --ble-uuids` wrote the same mistake into the
+  watchlist**, as "Apple Find My / AirTag service" at severity high. It now writes
+  Samsung's, at `med` like the Tile row beside it, and the daemon corrects an
+  existing row when it starts. A description you wrote yourself is left alone, and
+  so is a severity you changed. The 1.0.0 entry further down this file that calls
+  `fd5a` Apple's was wrong in the same way.
+- **Trackers that Kismet recognises were dropped.** Kismet 2026-10-R1 types them
+  `BTLE Tracker`, which Lynceus did not know, so upgrading Kismet made that path
+  lose the trackers and keep everything else. They are stored as ordinary BLE
+  devices again. Read from Kismet's source, not from a live capture.
+- **The setup wizard counted rule types and called them rules.** It says how many
+  rules it wrote and names them, and both now match the file.
+- **The README said trackers change identity every few minutes.** That is true with
+  their owner. Away from the owner most hold one address for about a day, which is
+  the state this tool looks for.
 
 ### Changed
 
+- **A tracker alert now says what was found first**: "Samsung SmartTag away from its
+  owner (BLE device class smarttag_separated)". The class name used to lead, and the
+  alerts list cut the message before the useful half.
+- **The `/settings` row "Find My alerting" is now "tracker rules"**, and says
+  COMPLETE, INCOMPLETE or NONE. It used to say ON for any rule of the right type,
+  even with the bridge switched off.
+- **`/settings` and the rules page say how far a snooze reaches.** It covers a whole
+  rule type and all the tracker rules share one, so snoozing a SmartTag that keeps
+  alerting silences AirTags as well. `/settings` says SNOOZED while it lasts, and
+  the snooze form names the other rules it silences.
+- **The shipped Find My rule describes itself as "may be away from its owner"**. It
+  also matches a form of the signal whose owner state nobody has read.
+- **`scripts/measure_ble_patterns.py` refuses to run on BlueZ before 5.88.** It
+  registers an eighth scan pattern on purpose, and on those versions that overruns
+  a buffer in `bluetoothd`. Read from BlueZ's source, the same bug is why eight
+  patterns capture nothing; `BACKLOG.md` has the detail. From 5.88 on it expects
+  eight to work, and says that is no reason to ship eight.
 - **CI installs Python packages only from hash-pinned lock files**
   (`.github/requirements/`), so a tampered package on PyPI fails the CI
   install instead of running in it. The weekly drift check still resolves

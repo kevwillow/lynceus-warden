@@ -211,8 +211,9 @@ capture:
 # adapter contention, a kismet_sources list missing the bridge's own
 # "ble:<adapter>" provenance, a raw company-id rule that alerts on a
 # whole vendor, and a bridge whose decoded class no enabled rule
-# consumes, which alerts on nothing at all. `lynceus-setup` and
-# /settings check each of these and print the fix.
+# consumes, which alerts on nothing at all. /settings checks each of
+# these, and which tracker networks your rules leave out, and prints
+# the fix. `lynceus-setup` checks the ones that need no rules yet.
 #
 # ⚠️ Deliberately not a COUNT. This sentence said "three" while listing
 # three and then claiming `lynceus-setup` "checks all four", and both

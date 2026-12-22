@@ -23,9 +23,10 @@
 
     <h2>Passive BLE bridge</h2>
     <p>
-      Kismet's Bluetooth datasource hands over no advertisement payload, so
-      Lynceus cannot see Apple Find My trackers, AirPods, or BLE service
-      UUIDs through Kismet alone. The bridge opens its <strong>own</strong>
+      Lynceus reads no advertisement payload from Kismet, so through Kismet
+      alone it cannot tell an item tracker (Apple Find My, Samsung SmartTag,
+      Google Find Hub, Tile) or AirPods from any other device. The bridge opens
+      its <strong>own</strong>
       passive scan on <code>{{ ble_bridge_adapter }}</code> to get that
       payload.
     </p>

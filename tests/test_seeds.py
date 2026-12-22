@@ -51,3 +51,24 @@ def test_tracker_uuids_no_duplicates():
 
 def test_tracker_uuids_minimum_count():
     assert len(TRACKER_UUIDS) >= 3, "tracker UUID list shrank below safety floor"
+
+
+def test_no_tracker_seed_claims_to_detect_an_airtag():
+    """⛔ No service UUID here picks out an AirTag, so no seed may say it does.
+
+    FD5A shipped here as "Apple Find My / AirTag service" through 1.6.0. It is
+    registered to Samsung and no AirTag sends it. An operator who seeded that
+    row believed they were covered for AirTags and was not.
+    """
+    for entry in TRACKER_UUIDS:
+        assert "airtag" not in entry["description"].lower(), entry
+
+
+def test_fd5a_is_labelled_as_samsungs():
+    seeds = {e["pattern"][4:8]: e for e in TRACKER_UUIDS}
+    entry = seeds["fd5a"]
+    assert "samsung" in entry["description"].lower()
+    assert "apple" not in entry["description"].lower()
+    # "high" was the AirTag's. A UUID matches a tag in its owner's own pocket, so
+    # it is worth what the Tile row beside it is worth.
+    assert entry["severity"] == seeds["feed"]["severity"] == "med"

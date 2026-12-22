@@ -210,7 +210,7 @@ def test_panel_renders_warnings(tmp_path):
     client, db = _client(tmp_path, kismet_sources=["hci1"])
     try:
         html = client.get("/settings").text
-        assert "would stop this working" in html
+        assert "thing(s) to fix" in html
         assert "Fix:" in html
     finally:
         db.close()
@@ -265,13 +265,13 @@ def test_storm_rule_is_flagged_when_rules_load(tmp_path):
         db.close()
 
 
-# --- Find My alerting state ------------------------------------------------
+# --- tracker rules row -----------------------------------------------------
 #
 # ⛔ Asserted on the RENDERED HTML, not on the context dict. A context value
 # that never reaches the page proves nothing, and this panel's entire purpose
-# is what the operator can SEE. The three states are distinct on purpose:
-# ON, OFF, and "we could not determine it" -- answering ON or OFF in the third
-# case would be a claim the code never established.
+# is what the operator can SEE. "We could not determine it" is a state of its
+# own on purpose: answering COMPLETE or NONE there would be a claim the code
+# never established.
 
 
 def _settings_html(tmp_path, **config_overrides) -> str:
@@ -314,7 +314,7 @@ _ONE_MAC_RULE = (
 )
 
 
-def test_panel_says_OFF_when_no_rule_consumes_the_decoded_class(tmp_path):
+def test_panel_says_NONE_when_no_rule_consumes_the_decoded_class(tmp_path):
     """The silence this card exists to break, stated in words.
 
     A bridge that decodes trackers while nothing alerts on them is the whole
@@ -328,7 +328,7 @@ def test_panel_says_OFF_when_no_rule_consumes_the_decoded_class(tmp_path):
             rules_path=_rules_file(tmp_path, _ONE_MAC_RULE),
         )
         ctx = _ctx(cfg, db)
-        assert ctx["ble_bridge"]["find_my_rule_enabled"] is False
+        assert ctx["ble_bridge"]["tracker_rules"] == "none"
     finally:
         db.close()
 
@@ -337,14 +337,14 @@ def test_panel_says_OFF_when_no_rule_consumes_the_decoded_class(tmp_path):
         ble_bridge=BleBridgeConfig(enabled=True),
         rules_path=_rules_file(tmp_path, _ONE_MAC_RULE),
     )
-    assert "Find My alerting" in html, "the panel does not render the row at all"
+    assert "tracker rules" in html, "the panel does not render the row at all"
     assert "nothing will alert" in html, (
         "the panel renders the row but never states the consequence; an "
         "operator reading a class-count table has no way to know"
     )
 
 
-def test_panel_says_ON_when_the_rule_is_enabled(tmp_path):
+def test_panel_does_not_claim_silence_when_a_rule_is_enabled(tmp_path):
     db = Database(str(tmp_path / "t.db"))
     try:
         cfg = _config(
@@ -359,7 +359,7 @@ def test_panel_says_ON_when_the_rule_is_enabled(tmp_path):
             ),
         )
         ctx = _ctx(cfg, db)
-        assert ctx["ble_bridge"]["find_my_rule_enabled"] is True
+        assert ctx["ble_bridge"]["tracker_rules"] == "some"
     finally:
         db.close()
 
@@ -375,7 +375,7 @@ def test_panel_says_ON_when_the_rule_is_enabled(tmp_path):
             "    patterns: [find_my_separated, find_my]\n",
         ),
     )
-    assert "Find My alerting" in html
+    assert "tracker rules" in html
     assert "nothing will alert" not in html, (
         "the panel claims nothing will alert while the rule IS enabled"
     )
@@ -384,9 +384,9 @@ def test_panel_says_ON_when_the_rule_is_enabled(tmp_path):
 def test_panel_answers_neither_when_the_ruleset_cannot_be_read(tmp_path):
     """⛔ NOT False. An unreadable ruleset means we do not know.
 
-    Reporting OFF here would tell the operator to go and enable a rule that
-    may already be enabled, and reporting ON would promise coverage that may
-    not exist. Both are claims this code never established.
+    Reporting NONE here would tell the operator to go and enable a rule that
+    may already be enabled, and reporting COMPLETE would promise coverage that
+    may not exist. Both are claims this code never established.
     """
     db = Database(str(tmp_path / "t.db"))
     try:
@@ -395,7 +395,7 @@ def test_panel_answers_neither_when_the_ruleset_cannot_be_read(tmp_path):
             rules_path=_rules_file(tmp_path, "rules: [[[not yaml"),
         )
         ctx = _ctx(cfg, db)
-        assert ctx["ble_bridge"]["find_my_rule_enabled"] is None
+        assert ctx["ble_bridge"]["tracker_rules"] is None
         assert ctx["ble_bridge"]["rules_unreadable"] is True
     finally:
         db.close()
@@ -406,7 +406,7 @@ def test_panel_answers_neither_when_no_rules_path_is_configured(tmp_path):
     try:
         cfg = _config(ble_bridge=BleBridgeConfig(enabled=True))
         ctx = _ctx(cfg, db)
-        assert ctx["ble_bridge"]["find_my_rule_enabled"] is None
+        assert ctx["ble_bridge"]["tracker_rules"] is None
         # Distinct from the unreadable case: nothing failed to parse.
         assert ctx["ble_bridge"]["rules_unreadable"] is False
     finally:

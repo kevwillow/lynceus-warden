@@ -33,7 +33,11 @@ and Bluetooth traffic already flying past your antenna, matches every device it
 hears against a curated database of surveillance hardware, and pushes an alert
 to your phone when something interesting turns up.
 
-**Out of the box that means license-plate readers, drones and Apple trackers.**
+**Out of the box that means license-plate readers and drones.** Install the
+optional scan library and turn on the passive BLE bridge, and it also means item
+trackers that say they are away from their owner: AirTags, Samsung SmartTags and
+Google Find Hub tags. The last two are built from published formats, and neither
+has been heard here yet.
 The database also carries gunshot-detection nodes, body cams, fixed cameras and
 police radios, and the matchers for them are built and tested, but the rules
 that read them ship switched off and each says why in `config/rules.yaml`. The
@@ -291,22 +295,27 @@ These are design commitments, not current limitations:
   network it names the networks but keeps the devices that probed for each one
   inside the reveal, because there the identifying concentration is *which*
   devices wanted that network.
-- **Passive BLE bridge + Apple Continuity decoder** *(off by default)*.
+- **Passive BLE bridge + item tracker decoders** *(off by default)*.
   Kismet's classic Bluetooth path surfaces no advertisement payload, which
   left the BLE matchers with nothing to chew on. A passive `bleak` scan on its
-  own adapter feeds them, and a decoder sorts Apple adverts into
+  own adapter feeds them. One decoder sorts Apple adverts into
   `find_my_separated`, `find_my`, `find_my_paired`, `airpods`, `nearby`, or
-  `apple_unknown`. Payload bytes are read inside the scan callback and dropped
+  `apple_unknown`. A second does the same for Samsung SmartTags, Google Find Hub
+  tags and tags on the shared Apple and Google standard, and names Tile and
+  Chipolo. Where a tag says it is away from its owner, a shipped rule alerts on
+  it; [docs/RULES.md](docs/RULES.md#ble_device_class) lists every class. Payload bytes are read inside the scan callback and dropped
   there. Only the label survives, and a regression test fails the build if
   anyone starts buffering the raw bytes. Read
-  [the enablement notes](docs/CONFIGURATION.md#ble_bridge--passive-ble-capture-bridge)
+  [the enablement notes](docs/CONFIGURATION.md#ble_bridge-passive-ble-capture-bridge)
   before switching it on: it needs an adapter Kismet isn't holding, and it
   needs the optional scan library, which a default install does not ship
-  (`pip install 'lynceus-warden[ble]'`). The setup wizard and `/settings` both check
-  every known way an enabled bridge silently does nothing: adapter contention,
-  a source filter that drops its own observations, a missing scan library, a
-  BlueZ without passive-scan support, a rule so broad it alerts on every Apple
-  device, and no enabled rule consuming what it decodes. Both print the fix.
+  (`pip install 'lynceus-warden[ble]'`). The setup wizard checks the known ways
+  an enabled bridge silently does nothing that it can see before you choose any
+  rules: adapter contention, a source filter that drops its own observations, a
+  missing scan library, and a BlueZ without passive-scan support. `/settings`
+  checks those and your rules as well: one so broad it alerts on every Apple
+  device, none that reads what the bridge decodes, or some tracker networks left
+  out. Both print the fix.
 - **Ergonomic CLI tooling.** A wizard (`lynceus-setup`, with a browser-based
   `--web` flow for headless boxes), a Kismet bootstrapper, a config validator
   with migration rollback, a config exporter for backup and diffing, and
@@ -328,15 +337,26 @@ These are design commitments, not current limitations:
 
 It will not name the tracker following you.
 
-A Find My device rotates both its BLE address and its identity key every few
-minutes, deliberately, to defeat exactly this kind of passive observation. An
-AirTag and an AirPods case emit the same shape of advert. Apple's own stalking
-alerts work because your iPhone holds owner keys and can ask Apple's servers;
-no third-party listener can reproduce that on any adapter, ever.
+Trackers change their BLE address deliberately, to defeat exactly this kind of
+passive observation. With its owner, an AirTag changes address every 15 minutes.
+Away from its owner it holds one address for about a day, and so does a Google
+or shared-standard tag that says it is separated, so that phones nearby can tell
+the same tag has stayed with someone. A Samsung SmartTag keeps changing every 15
+minutes even when it is lost. An AirTag and an AirPods case emit the same shape
+of advert, and the status bits that tell them apart can be forged. Apple's own
+stalking alerts work because your iPhone holds owner keys and can ask Apple's
+servers; no third-party listener can reproduce that on any adapter, ever.
 
-What Lynceus can honestly tell you is that **an unfamiliar separated Find My
-emitter is in range, correlated within one rotation window.** That's the
-ceiling. Treat any product promising more than that with suspicion.
+What Lynceus can honestly tell you is that **an unfamiliar tracker that says it
+is away from its owner is in range, correlated within one rotation window**: about
+a day for most, 15 minutes for a SmartTag. That's the ceiling. Treat any product
+promising more than that with suspicion.
+
+Nor is silence proof that there is nothing there. A Google tag says it is
+separated only once Google's network asks it to, which takes an Android phone
+passing near it; until then Lynceus lists the tag and does not alert. And a tag
+reports its own state, so one built or modified to lie can say its owner is close
+for ever.
 
 There is a second half to that ceiling, and it is the half worth knowing before
 you quote the rest of this page back at anyone. Lynceus's real advantage over a
@@ -353,10 +373,16 @@ candidates.**
 So the record is real, and it is real for the things this was built to watch:
 ALPR cameras, body cams, gunshot-detection nodes, fixed readers. Surveillance
 infrastructure broadcasts from a stable address, because it is not trying to
-hide. It is **not** a per-tracker history. Lynceus alerts you **per encounter**;
-it will not tell you that the tracker in your bag today is the one that was in it
-last Tuesday. If that ever changes it will be a feature with a version number,
-not an implication left lying around on this page.
+hide. It is **not** a per-tracker history. Lynceus alerts you **per address, not
+per tracker**: a SmartTag that stays near you alerts again at each new address,
+and nothing will tell you that the tracker in your bag today is the one that was
+in it last Tuesday. If that ever changes it will be a feature with a version
+number, not an implication left lying around on this page.
+
+(Tile is the odd one out. A Tile never says whether its owner is near, so no
+shipped tracker rule alerts on one. But researchers who recorded the 2022 and 2024 Tile
+Mate for days found that [each kept one fixed address](https://www.usenix.org/system/files/conference/usenixsecurity26/sec26_prepub_kumar.pdf),
+so if you suspect a Tile, its device page is a real history.)
 
 ⛔ **The bigger version of the same point, and it needs no BLE hardware at
 all.** `argus_oui` and `argus_mac_range` read Wi-Fi identifiers off the ordinary
@@ -378,7 +404,10 @@ heard nothing, which is why `/settings` now says so outright instead of
 leaving you to guess at antennas.
 The drone Remote-ID matcher is likewise correct but unproven in the field:
 no drone has been captured yet to confirm which Kismet field carries the
-serial. Both are tracked openly in [BACKLOG.md](BACKLOG.md).
+serial. The Samsung, Google and shared-standard tracker decoders are in the same
+position: they read the published formats, and frames other people captured from
+a real SmartTag and two real second-generation AirTags, but this project has not
+heard one itself. All of it is tracked openly in [BACKLOG.md](BACKLOG.md).
 
 ## Project status
 
@@ -432,7 +461,7 @@ there would have been nothing to decode.
 
 ```
 ff:1f:9e:91:52:bc   class='find_my_separated'
-alert: apple_find_my / ble_device_class / severity med
+alert: apple_find_my / ble_device_class / severity med   (wording at the time)
        "BLE device class find_my_separated matched:
         Apple Find My tracker away from its owner"
 ```

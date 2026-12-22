@@ -219,6 +219,14 @@
                   <em>enabled</em> rule of this type.
                 {% endif %}
               </small>
+              {% if entry.also_silenced %}
+                <small>
+                  <strong>This also silences</strong>
+                  {% for name in entry.also_silenced %}<code>{{ name }}</code>{% if not loop.last %}, {% endif %}{% endfor %}:
+                  a snooze covers a whole rule type. To quieten this rule alone,
+                  set <code>enabled: false</code> on it in the rules file.
+                </small>
+              {% endif %}
             </form>
           </details>
         {% endif %}

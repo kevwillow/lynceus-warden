@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from .. import paths
 from ..allowlist import Allowlist
 from ..ble_bridge_checks import bridge_source_name
-from ..ble_continuity import classify_manufacturer_data, stronger_class
+from ..ble_classes import classify_advert, stronger_class
 from ..ble_odid import decode_service_data
 from ..config import load_config
 from ..db import Database
@@ -108,9 +108,21 @@ def _or_pattern_specs() -> tuple[tuple[int, int, bytes], ...]:
     Flags 0x00 was the byte traded away; over those windows its removal was not
     detectable, though 40s of one room is not proof it never matters.
 
+    ⭐ Why seven, found 2026-12-21 by reading BlueZ: before 5.88 it keeps the
+    command length in one byte, so eight patterns (273 bytes) wrap to 17 and the
+    kernel refuses the command. Below 5.88 an eighth pattern also overruns a heap
+    buffer inside bluetoothd, so this is not a limit to experiment with.
+    ``BACKLOG.md``, "BlueZ, read at the source", has the lines and the ways round.
+
     Apple still leads the tuple, and ODID trails it, because that is the exact
     ordering arm C measured. Adding an eighth pattern gives you a bridge that
     captures NOTHING and logs no error.
+
+    No tracker in ``ble_trackers`` has a pattern of its own. Google's frame gets
+    through on Flags 0x06, which its specification fixes, and a SmartTag's on
+    0x04, which rests on one published figure. ⛔ The shared standard makes Flags
+    optional, and an advert that leaves it out is NOT delivered.
+    ``tests/test_tracker_alerting.py`` pins all three.
     """
     return (
         ((0, _MFR_DATA_AD_TYPE, _APPLE_COMPANY_BYTES),)
@@ -204,7 +216,7 @@ class _BufferEntry:
 
     A device sends several advert types and a scan response per window, and
     each carries only part of the picture, so fields accumulate rather than
-    the latest packet winning: the highest-priority Continuity class, the
+    the latest packet winning: the highest-ranked device class, the
     union of UUIDs and company ids, and the strongest RSSI (how close the
     device came, not where its last packet was).
     """
@@ -214,7 +226,8 @@ class _BufferEntry:
     rssi: int | None
     manufacturer_ids: tuple[int, ...]
     service_uuids: tuple[str, ...]
-    # Derived Continuity label only — never raw payload bytes.
+    # Derived label only — never raw payload bytes. Apple's come from
+    # ble_continuity, every other tracker network's from ble_trackers.
     device_class: str | None = None
     # Derived Remote-ID serial only, on the same terms: the ODID service-data
     # payload is decoded in ble_odid and dropped there. Never the raw bytes.
@@ -323,8 +336,9 @@ class BleBridge:
         manufacturer_ids = tuple(manufacturer_data or ())
         uuids = tuple(service_uuids or ())
         # Raw payload bytes are read HERE and nowhere else, and only the
-        # derived label is kept — see ble_continuity's module docstring.
-        device_class = classify_manufacturer_data(manufacturer_data)
+        # derived label is kept — see ble_continuity's module docstring, and
+        # ble_trackers' for the networks that use service data instead.
+        device_class = classify_advert(manufacturer_data, service_data, uuids)
         # Same contract for Open Drone ID: the service-data payload is decoded
         # into a serial and the bytes are dropped inside ble_odid. ODID arrives
         # in service data, not manufacturer data, which is why this field has

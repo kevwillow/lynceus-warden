@@ -28,11 +28,12 @@ from .. import __version__, paths
 # ``wiz.subprocess.Popen``, ``wiz.SetupError``, etc. via this module's
 # namespace; pulling the same names back here keeps every test seam
 # pointing at the same objects without editing 200 test imports.
-from ..ble_bridge_checks import collect_bridge_warnings
+from ..ble_bridge_checks import check_tracker_coverage, collect_bridge_warnings
 from ..config import DEFAULT_KISMET_URL, BleBridgeConfig, CaptureConfig, Config
 from ..kismet import KismetClient
 from ..notify import NtfyNotifier
 from ..redact import redact_ntfy_topic, redact_topic_in_url
+from ..rules import load_ruleset
 from ..setup.core import (  # noqa: F401  (test-namespace re-exports)
     _DEFAULT_BLE_ADAPTER,
     BUNDLED_ABSENT_MESSAGE,
@@ -51,6 +52,7 @@ from ..setup.core import (  # noqa: F401  (test-namespace re-exports)
     _previous_heartbeat_enabled,
     _yaml_bool,
     _yaml_str,
+    active_rule_names,
     append_rules_path_to_config,
     apply_config,
     count_watchlist_by_pattern_type,
@@ -749,19 +751,19 @@ def run_enable_alerting_flow(
         default=False,
         input_fn=in_fn,
     ):
-        # ⛔ Declining ARGUS alerting is not declining FIND MY alerting -- they
+        # ⛔ Declining ARGUS alerting is not declining TRACKER alerting -- they
         # are different questions and this gate only ever asked the first. With
         # the passive BLE bridge on we still write the file, carrying the
-        # tracker rule and every delegation entry commented out. Returning here
-        # would drop the Find My rule on the floor for an operator who enabled
-        # the bridge, which is the wired-on-one-path-only defect this rule
-        # exists to fix, reappearing in the wizard that is supposed to fix it.
+        # tracker rules and every delegation entry commented out. Returning here
+        # would drop the tracker rules on the floor for an operator who enabled
+        # the bridge, which is the wired-on-one-path-only defect these rules
+        # exist to fix, reappearing in the wizard that is supposed to fix it.
         if not ble_bridge_enabled:
             return (None, False)
         print()
-        print("  Find My tracker alerting is still enabled, because the")
-        print("  passive BLE bridge is on. Writing rules.yaml with the")
-        print("  apple_find_my rule active and every Argus rule commented out.")
+        print("  The passive BLE bridge is on, so rules.yaml is still needed")
+        print("  for item tracker alerts: the tracker rules active, and every")
+        print("  Argus rule commented out.")
         return _write_rules_yaml(
             scope, set(), ble_bridge_enabled=True, in_fn=in_fn
         )
@@ -792,8 +794,8 @@ def run_enable_alerting_flow(
             print("No rule_types enabled; skipping rules.yaml generation.")
             return (None, False)
         print(
-            "No Argus rule_types enabled, but the passive BLE bridge is on; "
-            "writing rules.yaml with Find My tracker alerting active."
+            "No Argus rule_types enabled, but the passive BLE bridge is on, so "
+            "rules.yaml is still needed for item tracker alerts."
         )
 
     return _write_rules_yaml(
@@ -802,6 +804,28 @@ def run_enable_alerting_flow(
         ble_bridge_enabled=ble_bridge_enabled,
         in_fn=in_fn,
     )
+
+
+def _print_tracker_gap(rules_path: Path) -> None:
+    """Say which trackers a rules file we did not write alerts nobody about.
+
+    An operator who keeps their own file after turning the bridge on, or after
+    an upgrade, would otherwise leave the wizard believing trackers are covered.
+    """
+    try:
+        gap = check_tracker_coverage(load_ruleset(str(rules_path)).rules)
+    except Exception as exc:  # noqa: BLE001 - any unreadable file is the same answer
+        print(f"It could not be read, so its tracker rules were not checked: {exc}")
+        return
+    if gap is None:
+        return
+    print()
+    print(f"  ! {gap.summary}")
+    print(f"    Fix: {gap.remedy}")
+    if gap.snippet:
+        print()
+        print(gap.snippet)
+        print()
 
 
 def _write_rules_yaml(
@@ -837,6 +861,8 @@ def _write_rules_yaml(
             # without ever setting rules_path in lynceus.yaml. This
             # closes the "manually copied, never wired" gap.
             print(f"Leaving {rules_target} untouched.")
+            if ble_bridge_enabled:
+                _print_tracker_gap(rules_target)
             return (rules_target, False)
 
     rules_target.parent.mkdir(parents=True, exist_ok=True)
@@ -844,16 +870,12 @@ def _write_rules_yaml(
         enabled_rule_types, ble_bridge_enabled=ble_bridge_enabled
     )
     _atomic_write(rules_target, content)
-    active_names = sorted(
-        rt for (_n, rt, _pt, _l, _d) in DELEGATION_RULES if rt in enabled_rule_types
+    # ⚠️ Shared with apply_config rather than counted here: a number that does
+    # not match the file is a false statement to the operator at the exact
+    # moment they are deciding whether the wizard did anything.
+    active_names = active_rule_names(
+        enabled_rule_types, ble_bridge_enabled=ble_bridge_enabled
     )
-    # ⚠️ The Find My rule is NOT in DELEGATION_RULES, so it is invisible to the
-    # count above. Reporting "0 active rule(s)" while having just written an
-    # active apple_find_my block would be a false statement to the operator at
-    # the exact moment they are deciding whether the wizard did anything.
-    if ble_bridge_enabled:
-        active_names.append("ble_device_class")
-        active_names.sort()
     print(
         f"Wrote rules.yaml to {rules_target} with "
         f"{len(active_names)} active rule(s): {', '.join(active_names)}."
@@ -1169,11 +1191,11 @@ anywhere except your generated lynceus.yaml.
     _print_section("Passive BLE bridge (optional)")
     _print_context(
         """
-Kismet's Bluetooth datasource hands over no advertisement payload, so
-Lynceus cannot see Apple Find My trackers, AirPods, or BLE service UUIDs
-through Kismet alone. The passive BLE bridge opens its OWN Bluetooth scan
-to get that payload and feeds it through the same matching and alerting
-path as everything else.
+Lynceus reads no advertisement payload from Kismet, so through Kismet
+alone it cannot tell an item tracker (Apple Find My, Samsung SmartTag,
+Google Find Hub, Tile) or AirPods from any other device. The passive BLE
+bridge opens its OWN Bluetooth scan to get that payload and feeds it
+through the same matching and alerting path as everything else.
 
 That makes it a capture path, not a decoder over Kismet's data — so it
 needs a Bluetooth adapter Kismet is NOT already capturing on. It listens
@@ -1184,8 +1206,9 @@ Lynceus default is OFF.
     )
     bridge_adapter = _DEFAULT_BLE_ADAPTER
     # Rule types are not chosen until the enable-alerting flow further down,
-    # so only the config-derivable gates can be evaluated here; the alerting
-    # flow re-checks with the real rule set once it knows it.
+    # so only the gates that need no rules can be evaluated here. /settings
+    # evaluates the rest, and the alerting flow says which trackers a rules
+    # file it was told to keep leaves out.
     bridge_warnings = collect_bridge_warnings(
         adapter=bridge_adapter,
         kismet_sources=kismet_sources,

@@ -12,8 +12,8 @@ against the shipped `default_watchlist.csv` (41,508 rows, schema_version=31):
     ble_manufacturer_id   4684    4 (0.09%)   every Apple, Samsung, Google and
                                               Microsoft device in range
     ble_uuid               140  130 (92.9%)   looks clean, but the 10
-                                              uncategorised rows are Apple
-                                              Find My, Tile, Samsung and Google
+                                              uncategorised rows are Apple,
+                                              Samsung and Google
 
 ⇒ **A ratio is the wrong predicate.** `ble_uuid` is 92.9% categorised and still
 storms, because one row in it is Apple's `fd44`. So this guard is keyed on the
@@ -64,7 +64,7 @@ CONSUMER_PLATFORM_IDENTIFIERS: dict[str, dict[str, str]] = {
         "fd44": "Apple Find My and Nearby. Worn by essentially every Apple device.",
         "fd5a": "Samsung.",
         "fe9f": "Google.",
-        "7dfc9000": "Tile. A consumer tracker, so a match is usually its owner.",
+        "7dfc9000": "Apple. The AirTag sound service, not Tile's as this once said.",
     },
 }
 

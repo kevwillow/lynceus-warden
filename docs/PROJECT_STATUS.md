@@ -30,6 +30,10 @@ tag. Where it names a version, read it as "as of that cycle".
   to the 128-bit base form per Core Spec §3.2.1 through one shared
   function, so an operator who watchlists `fd5a` matches an
   advertisement carrying `fd5a`.
+- With the passive BLE bridge on, recognises item trackers from their
+  advertisements (Apple Find My, Samsung SmartTag, Google Find Hub, the shared
+  Apple and Google standard, Tile, Chipolo) and alerts when one says it is away
+  from its owner.
 - Suppresses allowlisted devices.
 - Deduplicates alerts within a configurable window.
 - Sends ntfy notifications with severity-based priority and emoji tags.

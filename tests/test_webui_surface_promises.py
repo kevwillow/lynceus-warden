@@ -1117,6 +1117,39 @@ def test_an_all_enabled_ruleset_keeps_the_original_wording(tmp_path):
     assert "No rule of this type is enabled" not in prose
 
 
+SHARED_TYPE_RULES = (
+    "rules:\n"
+    "  - {name: tag_a, rule_type: ble_device_class, severity: med, patterns: [find_my_separated]}\n"
+    "  - {name: tag_b, rule_type: ble_device_class, severity: med, patterns: [dult_separated]}\n"
+    "  - {name: tag_off, rule_type: ble_device_class, severity: med, enabled: false,"
+    " patterns: [smarttag_separated]}\n"
+    "  - {name: tag_shadow, rule_type: ble_device_class, severity: med, shadow: true,"
+    " patterns: [find_hub_separated]}\n"
+    "  - {name: alone, rule_type: watchlist_oui, severity: med}\n"
+)
+
+
+@pytest.mark.webui
+def test_a_rules_snooze_form_names_the_other_rules_it_silences(tmp_path):
+    """⛔ The button sits on ONE rule's card and silences every rule of the type.
+
+    With one tracker rule per type that was harmless. With four, snoozing a
+    repeating SmartTag also switches off AirTags for up to 30 days, and nothing
+    on the form said so.
+    """
+    prose = _rules_page(tmp_path, SHARED_TYPE_RULES)
+    said = [
+        re.findall(r"<code>([^<]+)</code>", m)
+        for m in re.findall(r"This also silences(.*?):\s+a snooze covers", prose)
+    ]
+    # tag_a names tag_b and the other way round. The two that cannot alert name
+    # both, and are named by nobody: there is nothing there to silence.
+    assert sorted(map(sorted, said)) == [
+        ["tag_a"], ["tag_a", "tag_b"], ["tag_a", "tag_b"], ["tag_b"]
+    ], said
+    assert prose.count("To quieten this rule alone") == len(said), "no way out is offered"
+
+
 # ---------------------------------------------------------------------------
 # 12. Unknown import freshness has two causes and must name the right one
 # ---------------------------------------------------------------------------

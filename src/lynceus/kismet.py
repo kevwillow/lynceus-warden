@@ -46,6 +46,10 @@ _TYPE_MAP: dict[str, Literal["wifi", "ble", "bt_classic", "remote_id"]] = {
     "Wi-Fi WDS": "wifi",
     "Wi-Fi Ad-Hoc": "wifi",
     "BTLE": "ble",
+    # What Kismet 2026-10-R1 calls a BTLE device whose advert it recognises as an
+    # item tracker. Unmapped, upgrading Kismet made this path lose the trackers
+    # and keep everything else. Read from its phy_btle.cc, not from a live capture.
+    "BTLE Tracker": "ble",
     "Bluetooth": "bt_classic",
     # Kismet's literal device-type string for Bluetooth Classic
     # devices ("Basic Rate / Enhanced Data Rate"). Distinct from the

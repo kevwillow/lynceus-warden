@@ -62,20 +62,25 @@ ignore is worse than one that is occasionally absent.
 from __future__ import annotations
 
 import importlib.util
+import re
 import shutil
 import subprocess
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from .ble_classes import SEPARATED_CLASSES, TRACKER_RULES
+
 CHECK_ADAPTER_CONTENTION = "adapter_contention"
 CHECK_SOURCE_GATE = "source_gate"
 CHECK_NO_DECODED_CLASS_CONSUMER = "no_decoded_class_consumer"
+CHECK_SEPARATED_CLASS_NOT_ALERTING = "separated_class_not_alerting"
+CHECK_MISLABELLED_AIRTAG_RULE = "mislabelled_airtag_rule"
 CHECK_RAW_COMPANY_ID_RULE = "raw_company_id_rule"
 CHECK_BLEAK_MISSING = "bleak_missing"
 CHECK_BLUEZ_NO_ADV_MONITOR = "bluez_no_advertisement_monitor"
 
-# The rule type that consults the Continuity class the bridge decodes.
+# The rule type that consults the class the bridge decodes from an advert.
 _DECODED_CLASS_RULE_TYPE = "ble_device_class"
 
 # The D-Bus interface bleak's passive scan needs. BlueZ publishes it per
@@ -128,11 +133,187 @@ _RAW_COMPANY_ID_RULE_TYPE = "watchlist_ble_manufacturer_id"
 
 @dataclass(frozen=True)
 class BridgeWarning:
-    """One readiness finding. ``remedy`` is what the operator should do."""
+    """One readiness finding. ``remedy`` is what the operator should do.
+
+    ``snippet`` is text to paste, kept apart from the prose so a page can show
+    it with its line breaks.
+    """
 
     code: str
     summary: str
     remedy: str
+    snippet: str | None = None
+
+
+def can_alert(rule) -> bool:
+    """Enabled is not enough: a shadow rule matches, is counted, and never alerts."""
+    return bool(rule.enabled) and not rule.shadow
+
+
+def tracker_coverage(rules) -> tuple[list[str], list[str]]:
+    """``(covered, missing)``: which separated classes some rule can alert on."""
+    named = {
+        pattern
+        for rule in rules
+        if rule.rule_type == _DECODED_CLASS_RULE_TYPE and can_alert(rule)
+        for pattern in rule.patterns
+    }
+    covered = [c for c in SEPARATED_CLASSES if c in named]
+    return covered, [c for c in SEPARATED_CLASSES if c not in named]
+
+
+#: Samsung's 16-bit UUID, expanded. docs/RULES.md shipped it as "Apple AirTag
+#: service UUID" through 1.6.0, inside a rule named `airtag_detected`.
+_SAMSUNG_FD5A = "0000fd5a-0000-1000-8000-00805f9b34fb"
+#: Not inside another word, so `pineapple_van` is left alone. A word can also start
+#: at `_` (`my_airtag`) or at a capital (`MyAirTag`).
+_CLAIMS_TO_BE_APPLES = re.compile(
+    r"(?:(?<![A-Za-z])|(?<=[a-z])(?=[A-Z]))(?i:air[ _-]?tag|find[ _-]?my|apple)"
+)
+_SAYS_SAMSUNG = re.compile(r"samsung|smart[ _-]?tag", re.IGNORECASE)
+
+
+def check_mislabelled_airtag_rules(rules) -> list[BridgeWarning]:
+    """The AirTag rule our own docs told people to paste, which cannot work.
+
+    ⛔ FD5A is registered to Samsung. An AirTag never sends it, so an operator
+    who pasted that rule believes they have an AirTag alert and does not. The
+    daemon and /settings say so as well as ``lynceus-validate``, because nobody
+    runs a validator on account of having upgraded.
+
+    Keyed on the rule calling itself Apple's, because the same UUID in a rule
+    for Samsung tags is correct. The name and the description are judged apart:
+    an alert prints the description, so a rule renamed for Samsung that still
+    describes an AirTag still announces one.
+    """
+    return [
+        BridgeWarning(
+            code=CHECK_MISLABELLED_AIRTAG_RULE,
+            summary=(
+                f"rule {rule.name!r}: service UUID FD5A belongs to Samsung, not "
+                "Apple, so this rule reports Samsung devices and can never see "
+                "an AirTag"
+            ),
+            remedy=(
+                "For AirTags use the apple_find_my rule (rule_type: "
+                "ble_device_class), which docs/RULES.md prints and which "
+                "needs the passive BLE bridge. To keep this one for Samsung "
+                "tags, reword its name and its description to say so."
+            ),
+        )
+        for rule in rules
+        if rule.rule_type == "ble_uuid"
+        and _SAMSUNG_FD5A in rule.patterns
+        and any(
+            _CLAIMS_TO_BE_APPLES.search(text) and not _SAYS_SAMSUNG.search(text)
+            for text in (rule.name, rule.description or "")
+        )
+    ]
+
+
+#: Which file to edit. The daemon's own, not the one a checkout ships.
+_THE_RULES_FILE = (
+    "the rules file this daemon actually loads -- `rules_path` in lynceus.yaml, "
+    "which is not necessarily the config/rules.yaml shipped in the repo"
+)
+
+
+def _switches(rule) -> str:
+    """The settings that keep this rule silent, as they are written in the file."""
+    off = [] if rule.enabled else ["`enabled: false`"]
+    return " and ".join(off + (["`shadow: true`"] if rule.shadow else []))
+
+
+def check_tracker_coverage(rules) -> BridgeWarning | None:
+    """Trackers the bridge can recognise away from their owner and no rule reports.
+
+    The UPGRADE case. An operator's rules file is never rewritten, so when the
+    decoder learns a new tracker network their rules still name only the old
+    ones: the new tags are decoded and counted, and nothing fires. Only classes
+    that SAY "away from the owner" are asked for. Asking for the rest would push
+    operators into alerting on every passer-by's keys.
+
+    ⛔ People do what this says, to the only file that makes the daemon alert, so
+    each step has to leave a file that loads and says nothing new about a tag
+    beside its owner:
+
+    - It hands over whole rules and never says "add this class to a rule you
+      have". An alert is named after the rule that raised it, so that would
+      announce a SmartTag as an Apple tracker.
+    - A silenced rule is woken only if it matches nothing the shipped one does
+      not. A census kept in shadow mode also names AirPods and passing iPhones.
+    - Two rules never end up with one name, because a duplicate stops the daemon
+      loading any of them. A rule holding a shipped name that cannot simply be
+      corrected is asked to give it up.
+    """
+    rules = list(rules)
+    _covered, missing = tracker_coverage(rules)
+    if not missing:
+        return None
+    wanted = set(missing)
+    holder = {r.name: r for r in rules}
+    to_paste: list = []
+    rename: list[str] = []
+    correct: list[str] = []
+    for shipped in TRACKER_RULES:
+        lacking = [p for p in shipped.patterns if p in wanted]
+        if not lacking:
+            continue
+        silenced = next(
+            (
+                r
+                for r in rules
+                if r.rule_type == _DECODED_CLASS_RULE_TYPE
+                and not can_alert(r)
+                and set(lacking) <= set(r.patterns) <= set(shipped.patterns)
+            ),
+            None,
+        )
+        if silenced is not None:
+            correct.append(
+                f"Rule {silenced.name!r} is already there and cannot alert. "
+                f"Remove its {_switches(silenced)}."
+            )
+            continue
+        held = holder.get(shipped.name)
+        if held is not None and held.rule_type == _DECODED_CLASS_RULE_TYPE and can_alert(held):
+            correct.append(
+                f"Rule {held.name!r} is already there: add {', '.join(lacking)} to its `patterns`."
+            )
+            continue
+        if held is not None:
+            rename.append(
+                f"Give your rule {held.name!r} another name first, because two rules "
+                "cannot share one and the rule below needs it."
+            )
+        to_paste.append(shipped)
+
+    steps = list(rename)
+    snippet = "\n".join(line for t in to_paste for line in t.yaml_lines())
+    if to_paste and not rules:
+        snippet = f"rules:\n{snippet}"
+        steps.append(
+            f"Put the text below in {_THE_RULES_FILE}, in place of any `rules:` line it has."
+        )
+    elif to_paste:
+        steps.append(
+            f"Add the rules below to the end of the `rules:` list in {_THE_RULES_FILE}. "
+            "Line each `-` up with the ones already there and change nothing else: an "
+            "alert is named after the rule that raised it, so a Samsung class in an "
+            "Apple rule would announce the wrong tracker."
+        )
+    steps += correct
+    steps.append("Then run `lynceus-validate validate` and restart the daemon.")
+    return BridgeWarning(
+        code=CHECK_SEPARATED_CLASS_NOT_ALERTING,
+        summary=(
+            "The bridge can recognise these trackers when they are away from their "
+            f"owner, and no tracker rule alerts on them: {', '.join(missing)}. "
+            "They are decoded and counted, and no alert will say so."
+        ),
+        remedy=" ".join(steps),
+        snippet=snippet or None,
+    )
 
 
 def bridge_source_name(adapter: str) -> str:
@@ -271,6 +452,7 @@ def collect_bridge_warnings(
     adapter: str,
     kismet_sources: Iterable[str] | None,
     enabled_rule_types: Iterable[str] | None,
+    rules: Iterable | None = None,
 ) -> tuple[BridgeWarning, ...]:
     """Every readiness finding — environment first, then the config gates.
 
@@ -295,6 +477,7 @@ def collect_bridge_warnings(
         adapter=adapter,
         kismet_sources=kismet_sources,
         enabled_rule_types=enabled_rule_types,
+        rules=rules,
     )
     return tuple(w for w in environment if w is not None) + config_gates
 
@@ -304,14 +487,19 @@ def check_bridge_readiness(
     adapter: str,
     kismet_sources: Iterable[str] | None,
     enabled_rule_types: Iterable[str] | None,
+    rules: Iterable | None = None,
 ) -> tuple[BridgeWarning, ...]:
     """Findings that would make an enabled bridge useless or noisy.
+
+    ``rules`` is the loaded ruleset's rules, for checking which trackers they
+    leave out. ``None`` means the caller does not know, and stays silent.
 
     An empty result means nothing known is wrong — not that the bridge is
     proven to work, which only a live capture shows.
     """
     sources = tuple(kismet_sources or ())
     rule_types = tuple(enabled_rule_types or ())
+    rules = None if rules is None else list(rules)
     found: list[BridgeWarning] = []
 
     if adapter in sources:
@@ -350,6 +538,11 @@ def check_bridge_readiness(
             )
         )
 
+    # Before anything else about the rules, because it corrects something the
+    # operator was told and still believes.
+    if rules is not None:
+        found += check_mislabelled_airtag_rules(r for r in rules if can_alert(r))
+
     # Sits AFTER the two gates that presume the bridge is actually feeding
     # observations in (adapter_contention, source_gate): with either of those
     # tripped, no decoded class ever lands, so a "nothing consumes it" warning
@@ -364,25 +557,35 @@ def check_bridge_readiness(
     # alerts at all. Collapsing the two suppresses the warning exactly where it
     # matters most, which is the defect this check was added to fix, reappearing
     # inside its own fix.
+    gap = None if rules is None else check_tracker_coverage(rules)
     if enabled_rule_types is not None and _DECODED_CLASS_RULE_TYPE not in rule_types:
         found.append(
             BridgeWarning(
                 code=CHECK_NO_DECODED_CLASS_CONSUMER,
                 summary=(
-                    "The bridge decodes an Apple Continuity class for every Apple "
-                    "device it hears, including Find My trackers, and no enabled "
+                    "The bridge decodes a device class for the Apple devices and "
+                    "item trackers it recognises, including trackers away from "
+                    "their owner, and no enabled "
                     "rule consults it -- so those adverts are decoded, counted "
                     "and recorded, and raise no alert ON THAT BASIS. Such a device "
                     "can still match your other rules by MAC, vendor or SSID."
                 ),
                 remedy=(
-                    "Add or uncomment an apple_find_my rule (rule_type: "
+                    gap.remedy
+                    if gap is not None
+                    else "Add or uncomment the tracker rules, apple_find_my and the "
+                    "ones after it (rule_type: "
                     "ble_device_class) in the rules file this daemon actually "
                     "loads -- `rules_path` in lynceus.yaml, which is not "
                     "necessarily the config/rules.yaml shipped in the repo."
                 ),
+                snippet=None if gap is None else gap.snippet,
             )
         )
+    elif gap is not None:
+        # `elif`: the finding above already covers every class, and a list that
+        # repeats itself stops being read.
+        found.append(gap)
 
     if _RAW_COMPANY_ID_RULE_TYPE in rule_types:
         found.append(

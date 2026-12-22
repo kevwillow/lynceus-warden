@@ -155,14 +155,25 @@
           <em>none yet</em>
         {% endif %}
       </dd>
-      {# ⛔ Three-valued deliberately. `None` means the ruleset could not be
-         read, and neither ON nor OFF is honest there — see the context
-         builder. Decoding a tracker and never alerting on it is exactly the
-         silence this card exists to break, so the OFF case says so plainly
-         rather than leaving the operator to infer it from the counts. #}
-      <dt>Find My alerting</dt>
+      {# ⛔ Four-valued deliberately. `None` means the ruleset could not be
+         read, and no other answer is honest there — see the context builder.
+         Decoding a tracker and never alerting on it is exactly the silence
+         this card exists to break, so NONE and INCOMPLETE say so plainly
+         rather than leaving the operator to infer it from the counts.
+
+         ⛔ It speaks for the RULES and never says ON. This row used to, with
+         the bridge switched off, or unable to open a scan, one line away. #}
+      <dt>tracker rules</dt>
       <dd>
-        {% if ble_bridge.find_my_rule_enabled is none %}
+        {% set snoozed_until = ble_bridge.tracker_snoozed_until %}
+        {% if snoozed_until %}
+          <strong>SNOOZED</strong> until
+          <time datetime="{{ snoozed_until | unix_to_iso }}">{{ snoozed_until | unix_to_utc_human }}</time>.
+          A snooze on <code>ble_device_class</code> silences every tracker rule
+          at once, whoever made the tracker. Lift it on the
+          <a href="/rules">rules page</a>.
+        {% endif %}
+        {% if ble_bridge.tracker_rules is none %}
           {# Two different situations, and telling an operator the wrong one
              sends them to the wrong file. `rules_unreadable` already
              distinguishes them. #}
@@ -172,17 +183,19 @@
             <em>unknown</em>. No <code>rules_path</code> is configured,
             so no rules are loaded at all.
           {% endif %}
-        {% elif ble_bridge.find_my_rule_enabled %}
-          {# ⛔ Says rule TYPE, not rule NAME. What was actually checked is that
-             some enabled rule has rule_type ble_device_class -- its patterns
-             were never inspected, so a rule matching only `airpods` would land
-             here. Naming apple_find_my would assert something no code
-             verified. #}
-          ON. A <code>ble_device_class</code> rule is enabled.
+        {% elif ble_bridge.tracker_rules == "all" %}
+          {% if snoozed_until %}Apart from that, they{% else %}COMPLETE. They{% endif %}
+          cover every kind of tracker the bridge can tell is away from its owner.
+        {% elif ble_bridge.tracker_rules == "some" %}
+          <strong>INCOMPLETE</strong>. They cover some trackers and not others.
+          The ones that would alert nobody are listed below.
         {% else %}
-          <strong>OFF</strong>. Trackers are decoded and counted here,
-          but <strong>nothing will alert</strong> on them.
-          Enable <code>apple_find_my</code> in <code>{{ rules_file() }}</code>.
+          <strong>NONE</strong>, so <strong>nothing will alert</strong> you that a
+          tracker is away from its owner. What to change is listed below.
+        {% endif %}
+        {% if ble_bridge.tracker_rules is not none %}
+          <small>Read from disk just now. A running daemon picks up an edit when it
+          restarts.</small>
         {% endif %}
       </dd>
     </dl>
@@ -198,8 +211,8 @@
     {% if ble_bridge.warnings %}
       <p>
         <strong>
-          {{ ble_bridge.warnings | length }} thing(s) would stop this working
-          {% if not ble_bridge.enabled %}if you turned it on{% endif %}:
+          {{ ble_bridge.warnings | length }} thing(s) to fix
+          {%- if not ble_bridge.enabled %} before you turn it on{% endif %}:
         </strong>
       </p>
       <ul>
@@ -207,6 +220,7 @@
           <li>
             {{ warning.summary }}
             <br><small><em>Fix:</em> {{ warning.remedy }}</small>
+            {% if warning.snippet %}<pre><code>{{ warning.snippet }}</code></pre>{% endif %}
           </li>
         {% endfor %}
       </ul>
@@ -225,7 +239,7 @@
       <p>
         <small>
           Nothing decoded yet. Nothing in the configuration explains that, so
-          the likely causes are no Apple device in range, or the adapter being
+          the likely causes are no Apple device or item tracker in range, or the adapter being
           unavailable at daemon start. Check the log.
         </small>
       </p>

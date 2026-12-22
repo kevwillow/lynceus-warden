@@ -4053,6 +4053,54 @@ class Database:
         ).fetchone()
         return dict(row) if row else None
 
+    def correct_shipped_watchlist_label(
+        self,
+        *,
+        pattern: str,
+        pattern_type: str,
+        shipped: tuple[str, str],
+        corrected: tuple[str, str],
+    ) -> str | None:
+        """Replace a ``(severity, description)`` this project shipped wrong.
+
+        Returns the severity the row had, or None when there was nothing to
+        correct. ⛔ The description must still be EXACTLY
+        the text we wrote: any other text is the operator's, and it outranks our
+        correction. The severity is judged on its own. If they changed only
+        that, it stays, and our wrong words still go, because turning a noisy
+        row down is not agreeing with what it was called.
+
+        It looks before it writes, because the daemon asks on every start and an
+        UPDATE that matches no row still waits for the write lock. The comparison
+        is in the UPDATE as well, so an edit landing in between is safe. The row
+        keeps its id, because alerts link to it by id.
+        """
+        shipped_severity, shipped_description = shipped
+        severity, description = corrected
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT severity FROM watchlist "
+                "WHERE pattern = ? AND pattern_type = ? AND description = ?",
+                (pattern, pattern_type, shipped_description),
+            ).fetchone()
+        if row is None:
+            return None
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "UPDATE watchlist SET description = ?, "
+                "severity = CASE WHEN severity = ? THEN ? ELSE severity END "
+                "WHERE pattern = ? AND pattern_type = ? AND description = ?",
+                (
+                    description,
+                    shipped_severity,
+                    severity,
+                    pattern,
+                    pattern_type,
+                    shipped_description,
+                ),
+            )
+        return str(row["severity"]) if cur.rowcount > 0 else None
+
     # --- watchlist_metadata (Argus side table) ----------------------------
 
     # ⛔ THE SINGLE SOURCE OF TRUTH for watchlist pattern types. Import this;
