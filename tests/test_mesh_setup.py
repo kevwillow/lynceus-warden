@@ -46,6 +46,12 @@ def test_a_block_it_cannot_edit_safely_is_left_to_the_person(text):
         with_mesh_block(text, {"port": "/dev/b"})
 
 
+def test_two_mesh_blocks_are_refused_rather_than_written_twice():
+    text = "mesh:\n  port: /dev/a\nmesh:\n  port: /dev/b\n"
+    with pytest.raises(SetupError, match="more than one"):
+        with_mesh_block(text, {"port": "/dev/c"})
+
+
 def test_invalid_settings_are_refused_before_writing():
     with pytest.raises(SetupError, match="not valid"):
         with_mesh_block(CONFIG, {"enabled": True})
@@ -76,7 +82,9 @@ def test_only_radio_makers_are_listed_and_by_their_lasting_name(tmp_path):
         NS(device="/dev/ttyACM1", vid=0x303A),
         NS(device="/dev/ttyS0", vid=None),
     ]
-    assert find_ports(lambda: ports, str(by_id)) == ["/dev/ttyACM1", str(by_id / "usb-Radio")]
+    # Sorted, because the temp folder can come before or after /dev/ttyACM1.
+    expected = sorted(["/dev/ttyACM1", str(by_id / "usb-Radio")])
+    assert find_ports(lambda: ports, str(by_id)) == expected
 
 
 def test_names_heard_over_the_air_cannot_drive_the_terminal():

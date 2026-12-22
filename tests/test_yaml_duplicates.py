@@ -329,6 +329,10 @@ _EXEMPT: dict[str, str] = {
     "lynceus/setup/core.py::carry_forward_settings": (
         "parses the renderer's OWN output, which is generated, not hand-edited"
     ),
+    "lynceus/mesh/setup.py::with_mesh_block": (
+        "edits text of the config file that load_config read, and warned "
+        "about, earlier in the same run; two mesh: blocks are refused"
+    ),
 }
 
 

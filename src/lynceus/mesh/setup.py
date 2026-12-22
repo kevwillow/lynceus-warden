@@ -231,6 +231,8 @@ def with_mesh_block(text: str, changes: dict) -> str:
 
     Raises SetupError if the result would not load, or would change anything else.
     """
+    if len(re.findall(r"^mesh\s*:", text, re.M)) > 1:
+        raise SetupError("the file has more than one mesh: block. Keep one, then run this again")
     before = yaml.safe_load(text) or {}
     old = before.get("mesh") or {}
     merged = {**old, **changes}
