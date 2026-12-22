@@ -1,13 +1,17 @@
 [Unit]
 Description=Lynceus RF security monitoring daemon
 Documentation=https://github.com/kevwillow/lynceus-warden
-After=network-online.target
+# Kismet is optional. If it runs on this machine, start after it.
+After=network-online.target kismet.service
 Wants=network-online.target
 
 [Service]
 Type=simple
 User=lynceus
 Group=lynceus
+# No SupplementaryGroups=bluetooth: BlueZ's D-Bus policy lets any local user
+# call it, and systemd refuses to start a unit that names a missing group.
+# See deploy/README.md, "Bluetooth".
 ExecStart=/opt/lynceus/.venv/bin/lynceus --config /etc/lynceus/lynceus.yaml
 Restart=on-failure
 RestartSec=5s

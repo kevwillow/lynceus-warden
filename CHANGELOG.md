@@ -38,6 +38,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **An Argus row and its details are saved together.** If the second save failed,
+  the row stayed without its details and every later import skipped it.
+- **`lynceus-bootstrap-kismet` reports a failure instead of crashing**: a key
+  download that dies partway, a file it cannot write, or a `kismet_site.conf`
+  that is not UTF-8. Ctrl+C no longer leaves a temporary copy behind, and two
+  `--reset-config` runs in the same second no longer lose the first backup.
+- **Web setup keeps your heartbeat setting.** Setup run again with
+  `--reconfigure` could switch it off: when you declined ntfy, and on the ntfy
+  test page, where the box started unticked. A config file that is not UTF-8,
+  or has an impossible date in it, no longer stops web setup with a 500.
+- **Both sets of service files now have the same sandbox settings.** The ones in
+  `deploy/` lacked six. The installed daemon also starts after Kismet now, when
+  Kismet runs on the same machine. `deploy/README.md` lists what still differs.
+- **The allowlist module can be imported on Windows**, for development. Saving is
+  refused there, because the file cannot be locked.
 - **A CSV download no longer freezes the web UI.** While `/alerts.csv` or
   `/watchlist.csv` was downloading, pages could miss new alerts and every change
   (acknowledge, snooze, watchlist) could fail with an error. Each download now

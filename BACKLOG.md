@@ -1592,16 +1592,17 @@ the leaks, the bypasses, the lost-alert retry and the other higher items; these 
   pattern types** (glm 11.1), which maps detection blind spots. `app.py` around line 2250.
 - **The soft-allowlist override path re-runs every rule** (opus), so `new_non_randomized_device`
   also fires for a device whose soft match was overridden. `poller.py` around line 830.
-- **The web wizard's `POST /apply` builds the config without `previous_heartbeat`** (glm 9.2),
+- ~~**The web wizard's `POST /apply` builds the config without `previous_heartbeat`** (glm 9.2),
   unlike review and preview: `setup/web/review.py:204`. On `--web --reconfigure` it can write
-  `heartbeat_enabled: false` over `true`. Items 9.1, 9.3 and 9.4 are not checked.
-- **The Argus import commits twice per row** (glm 13.1), watchlist then metadata, so it is slow
-  on SD cards and not atomic per row.
-- **`import fcntl` at the top level of `allowlist.py`** (glm 14) breaks Windows dev, which
-  `docs/WINDOWS_DEV.md` documents.
+  `heartbeat_enabled: false` over `true`.~~ Done 2026-12-22, with the step 9 box. Items 9.1, 9.3 and 9.4 are not checked.
+- ~~**The Argus import commits twice per row** (glm 13.1), watchlist then metadata, so it is slow
+  on SD cards and not atomic per row.~~ Done 2026-12-22: one transaction per row.
+- ~~**`import fcntl` at the top level of `allowlist.py`** (glm 14) breaks Windows dev, which
+  `docs/WINDOWS_DEV.md` documents.~~ Done 2026-12-22; not run on Windows.
 - **`--purge` leaves `/var/log/lynceus` and the `/opt/lynceus` directory** (glm 12.3).
-- **`systemd/lynceus.service` has no `SupplementaryGroups=bluetooth`** (glm 12.5). Plausible
-  D-Bus denial for the BLE bridge under system scope. Not run. Matters for home presence.
+- ~~**`systemd/lynceus.service` has no `SupplementaryGroups=bluetooth`** (glm 12.5). Plausible
+  D-Bus denial for the BLE bridge under system scope.~~ Decided 2026-12-22: not added, see
+  `deploy/README.md`, "Bluetooth". Not run on a Pi.
 - **Migrations:** the column-loss check runs after `executescript` has committed, and the two
   daemons can migrate concurrently on upgrade (glm 5.3, 5.4).
 - **The CSRF cookie parser doesn't strip quotes like the session parser does** (opus). It
@@ -1637,7 +1638,8 @@ Not checked, so not claimed either way: glm 2 (`redact.py:199` skips non-`lynceu
 glm 10 (unlocked reads on the shared connection; blocking calls in async handlers and the BLE
 loop), glm 11 (connection state after a failed migration rollback), glm 12 (shadow-counter
 read-modify-write, `allowlist_ui.yaml` re-parse per tick, case-file N+1, missing composite
-indexes), and the `deploy/` versus `systemd/` unit drift.
+indexes). The `deploy/` versus `systemd/` unit drift is fixed (2026-12-22), except the memory
+and CPU limits below.
 
 ## Cold review 2026-12-12, third pass (glm-cold): not fixed
 
