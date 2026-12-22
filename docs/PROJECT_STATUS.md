@@ -110,7 +110,7 @@ The headlines:
 
 ## Test coverage at a glance
 
-Several thousand tests, growing with each cycle. Deliberately not pinned to an exact number here. The count went stale every release and a stale count is worse than none. Coverage spans the daemon, the UI (read-only dashboard + web setup wizard), the rules engine, the notifier, the database layer, the watchlist + Argus import path, the setup core + CLI + web frontends, install.sh, and packaging.
+Several thousand tests, growing with each cycle. Deliberately not pinned to an exact number here. The count went stale every release and a stale count is worse than none. Coverage spans the daemon, the UI (dashboard + web setup wizard), the rules engine, the notifier, the database layer, the watchlist + Argus import path, the setup core + CLI + web frontends, install.sh, and packaging.
 
 **The suite is maintained outside this repository** and is not part of a clone. See [TESTING.md](TESTING.md) for what that means and why.
 

@@ -6,7 +6,7 @@ it. What this file measures therefore changed, and the change is deliberate
 rather than a relaxation:
 
   * **With NO credentials file** — the default loopback install — the surface is
-    exactly what it was: 29 POST routes, 26 of which change persistent state for
+    exactly what it was: 31 POST routes, 28 of which change persistent state for
     a caller with no credential. That is still true, still measured here, and
     still the shipped default. Authentication is opt-in on loopback and
     MANDATORY off it (``webui/server.remote_bind_refusal``).
@@ -52,6 +52,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 MUTATES_WITHOUT_CREDENTIALS = frozenset(
     {
         "/alerts/ack-all-visible",
+        "/settings/sighting-gps",
+        "/settings/sighting-gps/clear",
         "/alerts/bulk-ack",
         "/alerts/{alert_id}/ack",
         "/alerts/{alert_id}/allowlist",
@@ -138,7 +140,7 @@ def test_every_post_route_is_classified(app):
     live = _post_routes(app)
     # Presence floor: an app that failed to register its routes would make the
     # set comparison below vacuously true.
-    assert len(live) >= 23, (
+    assert len(live) >= 25, (
         f"only {len(live)} POST routes found; the app did not build its routing "
         f"table properly and this guard is measuring nothing: {sorted(live)}"
     )
@@ -146,7 +148,7 @@ def test_every_post_route_is_classified(app):
         f"unclassified POST route(s): {sorted(live - CLASSIFIED)}; "
         f"classified but no longer present: {sorted(CLASSIFIED - live)}.\n"
         "Web UI authentication is an OPEN decision (docs/AUDIT_REGISTER.md, "
-        "'Reserved for Kev' item 5) and 26 of 29 POST routes currently change "
+        "'Reserved for Kev' item 5) and 28 of 31 POST routes currently change "
         "persistent state for a caller with no credential. Measure the new route "
         "the same way, add it to the right set here, and update the count in the "
         "register — do not just append it."
@@ -157,11 +159,11 @@ def test_the_two_classes_do_not_overlap():
     """A route counted in both sets would let the totals in the register be
     satisfied by a list that is internally inconsistent."""
     assert not (MUTATES_WITHOUT_CREDENTIALS & REFUSES_ON_DOMAIN_PRECONDITION)
-    assert len(MUTATES_WITHOUT_CREDENTIALS) == 26, (
-        f"the register records 26 mutating routes, this list has "
+    assert len(MUTATES_WITHOUT_CREDENTIALS) == 28, (
+        f"the register records 28 mutating routes, this list has "
         f"{len(MUTATES_WITHOUT_CREDENTIALS)}"
     )
-    assert len(CLASSIFIED) == 29
+    assert len(CLASSIFIED) == 31
 
 
 def test_the_register_claim_is_still_true(app_and_db):
@@ -215,7 +217,7 @@ def test_the_register_claim_is_still_true(app_and_db):
         f"create a rule_type_snoozes row for an unauthenticated caller. If "
         f"authentication was implemented — note a login redirect is also a 303, "
         f"which is why this asserts the row and not the status — the register's "
-        f"'26 of 29' evidence is now stale. Update item 5 rather than deleting this."
+        f"'28 of 31' evidence is now stale. Update item 5 rather than deleting this."
     )
 
 

@@ -14,7 +14,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import __version__, paths, presence
+from . import __version__, gps_setting, paths, presence
 from .allowlist import (
     Allowlist,
     AllowlistParseError,
@@ -766,12 +766,18 @@ def process_observation(
             now_ts,
         )
         observed_at = now_ts
+    gps = (obs.gps_lat, obs.gps_lon, obs.gps_alt)
+    # Asked again here: this fetch may have started before the operator turned
+    # GPS off and deleted the stored positions.
+    if obs.gps_lat is not None and not gps_setting.is_enabled(db):
+        gps = (None, None, None)
     db.insert_sighting(
         mac=obs.mac,
         ts=observed_at,
         rssi=obs.rssi,
         ssid=obs.ssid,
         location_id=effective_location_id,
+        gps=gps,
     )
     processed_counter[0] += 1
     admitted_counter[0] += 1
@@ -2286,6 +2292,7 @@ def poll_once(
         capture_probe_ssids=config.capture.probe_ssids,
         capture_ble_name=config.capture.ble_friendly_names,
         evidence_capture_enabled=config.evidence_capture_enabled,
+        capture_gps=gps_setting.is_enabled(db),
         capture_associated_bssid=presence.wants_associated_bssid(db),
         unparseable_counter=unparseable_counter,
     )

@@ -17,6 +17,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   mark each household device. Off by default. The access point a phone joined
   is read from Kismet only while home networks are listed. See `docs/RULES.md`
   "`home_presence`" for calibration and limits.
+- **GPS with every sighting.** Off by default; turn it on in the web UI's
+  settings page. Each Kismet sighting then stores where the scanner was (its own
+  position, not the device's), but only a fresh, real fix: not Kismet's 0,0 "no
+  fix", and not one more than 120 seconds from the sighting. It is a log of your
+  own movements, so the same card shows how many sightings have a position and
+  can delete those positions. While off, the location block is not read at all.
+- **Positions in the case file.** A device's case file now carries the position
+  of each sighting it lists (the newest 1,000 at most) in `data/sightings.csv`,
+  and a "GPS positions" table that groups them to about 11 metres with first and
+  last seen. Each position opens in your own map app; the file contacts no map
+  service.
+- **Full export.** A new export page downloads every device, sighting
+  and alert as CSV in one zip, with a README and a SHA-256 manifest, optionally
+  for a date range. `lynceus-export-all` writes the same files to a folder
+  on disk, with no size cap. It holds every device heard, bystanders included,
+  and leaves out alert evidence. A device's case file has a reduced copy of
+  that: at most 1,000 alerts, some fields left out, and nothing you marked do
+  not publish. It is not a backup.
 - **Trackers outside Apple's network.** The passive BLE bridge recognised
   trackers on Apple's network and no others: a Samsung SmartTag, a Google Find
   Hub tag or a Tile left in someone's car was stored with no class, and no
@@ -47,6 +65,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **CSV exports wrote negative numbers as text.** The formula guard put a `'` in
+  front of every negative value, so signal strengths in a case file read `'-50`
+  to anything but a spreadsheet. Real numbers are now written as numbers; text
+  cells are still guarded.
 - ⛔ **The AirTag rule in `docs/RULES.md` could never see an AirTag.** The page told
   you to match service UUID `FD5A` and called it Apple's. It is registered to
   Samsung and no AirTag sends it. **If you pasted the `airtag_detected` rule you

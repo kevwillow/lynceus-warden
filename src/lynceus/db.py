@@ -519,6 +519,67 @@ def _contains_pattern(text: str) -> str:
     return f"%{escaped}%"
 
 
+# What the full export (lynceus.export_all) reads, and nothing else.
+# {w} is the time window on ts. A window picks the devices sighted or
+# alerted inside it, and exported_* counts only what is in this export.
+_EXPORT_SQL = {
+    "devices": (
+        "SELECT d.mac, d.device_type, d.first_seen, d.last_seen, d.sighting_count,"
+        " COALESCE(s.n, 0) AS exported_sightings, s.first_ts AS exported_first,"
+        " s.last_ts AS exported_last, d.oui_vendor, d.is_randomized, d.ble_name,"
+        " d.ble_device_class, d.probe_ssids, d.notes"
+        " FROM devices d LEFT JOIN (SELECT mac, COUNT(*) AS n, MIN(ts) AS first_ts,"
+        " MAX(ts) AS last_ts FROM sightings WHERE {w} GROUP BY mac) s ON s.mac = d.mac"
+        " WHERE :all OR s.mac IS NOT NULL"
+        " OR d.mac IN (SELECT mac FROM alerts WHERE {w} AND mac IS NOT NULL)"
+        " ORDER BY d.first_seen, d.mac"
+    ),
+    "sightings": (
+        "SELECT id, mac, ts, rssi, ssid, location_id, gps_lat, gps_lon, gps_alt"
+        " FROM sightings WHERE {w} ORDER BY ts, id"
+    ),
+    "alerts": (
+        "SELECT id, ts, rule_name, rule_type, mac, severity, message, acknowledged,"
+        " note, note_updated_at, matched_watchlist_id, notified_at,"
+        " EXISTS (SELECT 1 FROM evidence_snapshots e WHERE e.alert_id = alerts.id)"
+        " AS has_evidence FROM alerts WHERE {w} ORDER BY ts, id"
+    ),
+    "locations": "SELECT id, label FROM locations ORDER BY id",
+}
+
+
+def is_lynceus_database(path: str | Path) -> bool:
+    """True when ``path`` holds a Lynceus database. Never changes the file.
+
+    SQLite may leave empty ``-wal`` and ``-shm`` files beside it.
+
+    ``Database()`` runs migrations, so opening an empty file or another
+    program's database would turn it into one of ours.
+    """
+    conn = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        # Other tools call their table schema_migrations too, so ask for ours as well.
+        conn.execute("SELECT applied_at FROM schema_migrations LIMIT 1")
+        conn.execute("SELECT mac FROM devices LIMIT 1")
+        conn.execute("SELECT mac FROM sightings LIMIT 1")
+        return True
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc) or "no such column" in str(exc):
+            return False
+        raise
+    finally:
+        conn.close()
+
+
+def export_query(table: str, since_ts: int | None, until_ts: int | None) -> tuple[str, dict]:
+    """SQL and parameters for one exported table, to run on a unit's connection."""
+    sql = _EXPORT_SQL[table].replace(
+        "{w}", "(:since IS NULL OR ts >= :since) AND (:until IS NULL OR ts <= :until)"
+    )
+    everything = since_ts is None and until_ts is None
+    return sql, {"since": since_ts, "until": until_ts, "all": everything}
+
+
 class Database:
     def __init__(self, path: str) -> None:
         # sqlite3.connect with a nested non-existent path fails with the
@@ -1606,13 +1667,58 @@ class Database:
         rssi: int | None,
         ssid: str | None,
         location_id: str,
+        gps: tuple[float | None, float | None, float | None] = (None, None, None),
     ) -> int:
+        """``gps`` is the receiver's (lat, lon, alt) fix, or Nones without one."""
         with self._lock, self._conn:
             cur = self._conn.execute(
-                "INSERT INTO sightings(mac, ts, rssi, ssid, location_id) VALUES (?, ?, ?, ?, ?)",
-                (mac, ts, rssi, ssid, location_id),
+                "INSERT INTO sightings(mac, ts, rssi, ssid, location_id, gps_lat, gps_lon, gps_alt)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (mac, ts, rssi, ssid, location_id, *gps),
             )
             return cur.lastrowid
+
+    def sighting_gps_summary(self) -> dict:
+        """How many sightings carry a stored position, and the newest one's ts."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS n, MAX(ts) AS last_ts FROM sightings WHERE gps_lat IS NOT NULL"
+            ).fetchone()
+        return {"count": int(row["n"]), "last_ts": row["last_ts"]}
+
+    def evidence_gps_count(self) -> int:
+        """Alert evidence rows holding a position (``evidence_store_gps``)."""
+        return self._conn.execute(
+            "SELECT COUNT(*) FROM evidence_snapshots WHERE gps_lat IS NOT NULL"
+        ).fetchone()[0]
+
+    def clear_sighting_gps(self) -> tuple[int, bool]:
+        """Blank every sighting's position and scrub the old values from disk.
+
+        A plain UPDATE leaves the old coordinates in freed page space and in
+        the write-ahead log. ``secure_delete`` zeroes the first and the
+        TRUNCATE checkpoint empties the second. Returns the rows that had a fix,
+        and False when a busy reader kept the log from being emptied.
+        """
+        with self._lock:
+            # Some SQLite builds already default to on: restore, never just turn off.
+            previous = int(self._conn.execute("PRAGMA secure_delete").fetchone()[0])
+            self._conn.execute("PRAGMA secure_delete = ON")
+            try:
+                with self._conn:
+                    cur = self._conn.execute(
+                        "UPDATE sightings SET gps_lat = NULL, gps_lon = NULL, gps_alt = NULL"
+                        " WHERE gps_lat IS NOT NULL OR gps_lon IS NOT NULL OR gps_alt IS NOT NULL"
+                    )
+                busy = self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+            finally:
+                self._conn.execute(f"PRAGMA secure_delete = {previous}")
+        if busy:
+            logger.warning(
+                "positions were deleted, but another process was using the database, so the "
+                "old values stay in its write-ahead log until every Lynceus service is restarted"
+            )
+        return cur.rowcount, not busy
 
     def ensure_location(self, location_id: str, label: str) -> None:
         with self._lock, self._conn:
@@ -3825,11 +3931,57 @@ class Database:
             params.append(int(until_ts))
         params.append(limit)
         rows = self._conn.execute(
-            "SELECT id, ts, rssi, ssid, location_id FROM sightings "
+            "SELECT id, ts, rssi, ssid, location_id, gps_lat, gps_lon, gps_alt FROM sightings "
             f"WHERE {' AND '.join(clauses)} ORDER BY ts DESC, id DESC LIMIT ?",
             params,
         ).fetchall()
         return [dict(r) for r in rows]
+
+    def gps_places_for_mac(
+        self,
+        mac: str,
+        *,
+        since_ts: int | None = None,
+        until_ts: int | None = None,
+        limit: int = 500,
+    ) -> dict:
+        """Every stored position for one device in a window, grouped by place.
+
+        A place is the position rounded to 4 decimal places (about 11 m).
+        Grouped in SQL over the whole window, so the case file's 1000-row
+        sighting cap does not hide where the device was seen. Returns
+        ``places`` (oldest first, at most ``limit``), ``total_places`` and
+        ``without_position`` (sightings in the window with no fix).
+        """
+        clauses = ["mac = ?"]
+        params: list = [mac]
+        if since_ts is not None:
+            clauses.append("ts >= ?")
+            params.append(int(since_ts))
+        if until_ts is not None:
+            clauses.append("ts <= ?")
+            params.append(int(until_ts))
+        where = " AND ".join(clauses)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT ROUND(gps_lat, 4) AS lat, ROUND(gps_lon, 4) AS lon,"
+                " COUNT(*) AS sightings, MIN(ts) AS first_seen, MAX(ts) AS last_seen"
+                f" FROM sightings WHERE {where} AND gps_lat IS NOT NULL AND gps_lon IS NOT NULL"
+                " GROUP BY ROUND(gps_lat, 4), ROUND(gps_lon, 4)"
+                " ORDER BY first_seen, lat, lon",
+                params,
+            ).fetchall()
+            missing = self._conn.execute(
+                f"SELECT COUNT(*) FROM sightings WHERE {where}"
+                " AND (gps_lat IS NULL OR gps_lon IS NULL)",
+                params,
+            ).fetchone()[0]
+        places = [dict(r) for r in rows]
+        return {
+            "places": places[:limit],
+            "total_places": len(places),
+            "without_position": int(missing),
+        }
 
     def summarize_sightings_for_mac(
         self, mac: str, *, since_ts: int | None = None, until_ts: int | None = None

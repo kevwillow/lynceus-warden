@@ -4571,13 +4571,14 @@ The superseded recommendation, kept because the register's rule is to argue a th
 
    ✅ **DECIDED AND IMPLEMENTED 2026-08-25. Kev chose (b).** See BACKLOG.md, "RESOLVED
    2026-08-25". The measurement above is **still exactly true for the default install**, which is
-   why it is preserved rather than rewritten: with no credentials file, 26 of 29 POST routes still
+   why it is preserved rather than rewritten: with no credentials file, 28 of 31 POST routes still
    change persistent state for a caller with no credential, and that is the shipped default on a
    loopback bind. What changed is that a password now exists, and that a **non-loopback bind
    refuses to start without one** — so the configuration this measurement was frightening about is
    no longer reachable. (Counts updated 2026-12-20 when home presence added six POST routes under
    `/presence`: four mutate outright, `/presence/arm` and `/presence/disarm` refuse until it has
-   been set up once. Was 22 of 23.)
+   been set up once; and on 2026-12-21 when GPS with every sighting added two under
+   `/settings/sighting-gps`, both of which change state. Was 22 of 23.)
 
    ⭐ **The register's own claim is now pinned in BOTH directions**, which it was not before:
    `test_the_register_claim_is_still_true` measures the no-credential install, and

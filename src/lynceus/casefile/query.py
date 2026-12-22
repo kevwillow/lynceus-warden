@@ -28,6 +28,8 @@ MAX_SIGHTINGS = 1000
 #: pagination to 1000. Both are existing bounds, quoted rather than invented.
 MAX_CO_OBSERVERS = 200
 MAX_ALERTS = 1000
+#: Distinct ~11 m places listed in a case file; the rest are counted, not dropped silently.
+MAX_GPS_PLACES = 500
 
 #: ``list_co_observation_pairs`` clamps to [1, 500], but 500 is not the
 #: right number here and 100 is: it matches ``webui/app.py``'s existing
@@ -99,6 +101,8 @@ class CaseFile:
     window: dict
     locations: list[dict] = field(default_factory=list)
     sightings: list[dict] = field(default_factory=list)
+    #: Positions where the SCANNER was, grouped to ~11 m, over the whole window.
+    gps_places: list[dict] = field(default_factory=list)
     alerts: list[dict] = field(default_factory=list)
     evidence: list[dict] = field(default_factory=list)
     co_observers_named: list[dict] = field(default_factory=list)
@@ -153,6 +157,22 @@ def build_case_file(
     reads as "it was not there", which is a stronger claim than the
     record supports.
     """
+    # One moment for every query: the daemon writes while this runs, and a
+    # position with no matching sighting, or counts that do not add up, would
+    # go out under a manifest that vouches for them.
+    with db.unit(readonly=True):
+        return _build_case_file(
+            db,
+            mac,
+            now_ts=now_ts,
+            since_ts=since_ts,
+            until_ts=until_ts,
+            sighting_limit=sighting_limit,
+            config=config,
+        )
+
+
+def _build_case_file(db, mac, *, now_ts, since_ts, until_ts, sighting_limit, config):
     # Rule 0: normalise first. The MAC is the only user-controlled input
     # on both paths, and the output filename is derived from the
     # normalised value, so a MAC-shaped path traversal never reaches the
@@ -180,6 +200,9 @@ def build_case_file(
         norm, since_ts=since_ts, until_ts=until_ts, limit=sighting_limit
     )
     excluded["sightings_over_cap"] = max(0, summary["total"] - len(sightings))
+    gps = db.gps_places_for_mac(norm, since_ts=since_ts, until_ts=until_ts, limit=MAX_GPS_PLACES)
+    excluded["gps_places_over_cap"] = gps["total_places"] - len(gps["places"])
+    excluded["sightings_without_position"] = gps["without_position"]
 
     # Rule 2: alerts by EXACT mac. `q` is a substring match across
     # mac + message + vendor, and proximity messages quote other
@@ -269,6 +292,11 @@ def build_case_file(
         "last_sightings_prune_ts": int(last_prune) if last_prune else None,
         "schema_version": db.healthcheck()["schema_version"],
         "generated_at_ts": now_ts,
+        # Only a wrong clock dates a record later than the file that holds it.
+        # The five minutes are for rows the daemon writes while this runs.
+        "dated_after_export": sum(
+            r["ts"] > now_ts + 300 for r in [*sightings, *alerts]
+        ),
     }
 
     return CaseFile(
@@ -276,6 +304,7 @@ def build_case_file(
         window=window,
         locations=summary["locations"],
         sightings=sightings,
+        gps_places=gps["places"],
         alerts=alerts,
         evidence=evidence,
         co_observers_named=named,

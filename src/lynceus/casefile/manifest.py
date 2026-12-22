@@ -40,6 +40,15 @@ def build_manifest(artifacts: dict[str, bytes]) -> dict:
             "bytes": len(payload),
         }
 
+    return manifest_from_hashes(files)
+
+
+def manifest_from_hashes(files: dict[str, dict]) -> dict:
+    """The manifest for files already hashed, as ``{name: {sha256, bytes}}``.
+
+    For an export streamed to disk, whose files are never whole in memory.
+    """
+    files = {name: files[name] for name in sorted(files)}
     # A length-prefixed, sorted encoding. The prefixes keep the name and
     # the digest from running together, so no pair of differing inputs
     # can produce the same byte stream.

@@ -185,20 +185,23 @@ These are design commitments, not current limitations:
 - **The UI never edits your config files.** `lynceus.yaml`, `rules.yaml` and
   `severity_overrides.yaml` change only out of band, through `lynceus-setup`,
   `lynceus-reset-config`, or your editor. Nothing you click can rewrite them,
-  and nothing you click can change the bind address, the capture settings or
-  the password. Measured 2026-08-27 at `3ebba56`: the only file the web
-  process writes is the daemon-managed `allowlist_ui.yaml`, and `app.py`
-  imports `load_credentials` without ever importing the writer.
+  and nothing you click can change the bind address, the password or the
+  `capture:` settings in `lynceus.yaml`. Measured 2026-08-27 at `3ebba56`: the
+  only file the web process writes is the daemon-managed `allowlist_ui.yaml`,
+  and `app.py` imports `load_credentials` without ever importing the writer.
 
-  **What it does write is your triage.** Of 45 routes, 25 are POSTs:
+  **What it does write is your triage, plus two features you set up there.** Of
+  57 routes, 33 are POSTs (with a password set; 31 of 54 without). Two switch GPS
+  with every sighting on or off and delete its positions, and six set up and arm
+  home presence. Both features are off until you turn them on. The rest are
   acknowledgements, notes, per-alert and per-device and per-rule-type snoozes,
   the watchful lifecycle, allowlist entries, and adding a MAC to the watchlist
   with a severity. That last one changes what alerts, so it is a detection
   decision rather than triage and it is listed here rather than buried.
 
   ⭐ **The boundary is the config file, not the database.** Everything the UI
-  changes is state the daemon owns and can rebuild. Everything it refuses to
-  touch is a file you wrote.
+  changes lives in the database or in `allowlist_ui.yaml`, which the daemon
+  manages. Everything it refuses to touch is a file you wrote.
 
   (Whether that line should move is an open design question, argued in
   [docs/UI_CONFIGURATION_DESIGN.md](docs/UI_CONFIGURATION_DESIGN.md). It has
@@ -324,7 +327,7 @@ These are design commitments, not current limitations:
 - **Deployment that expects to be left alone.** Hardened systemd units
   (`NoNewPrivileges`, `ProtectSystem=strict`, restricted namespaces), an
   installer that fetches no code or data of its own, an opt-in weekly
-  watchlist refresh timer, and a read-only `/settings` page that tells you
+  watchlist refresh timer, and a `/settings` page that tells you
   what's actually running: capture state, Kismet and ntfy reachability, BLE
   bridge status and what it has decoded, watchlist origin and freshness.
   Secrets redacted server-side.
@@ -645,8 +648,9 @@ Config lives at XDG-aware paths: `~/.config/lynceus/lynceus.yaml` for
 tuning lives alongside it in `severity_overrides.yaml`.
 
 To inspect the running configuration without touching files, open `/settings`.
-That page really is read-only: it serves a `GET` and nothing else. To change
-something, re-run the wizard. To get back to a known state after breaking a
+It changes one thing: GPS with every sighting, which you can turn on or off and
+whose stored positions you can delete there. To change anything else, re-run the
+wizard. To get back to a known state after breaking a
 config the daemon can no longer load, run `lynceus-reset-config`, which
 previews by default and backs up rather than deletes.
 
@@ -702,7 +706,7 @@ browser auto-launch, clean Ctrl+C shutdown. Not for unattended use.
 | Command | Purpose |
 | --- | --- |
 | `lynceus` | Poller daemon. |
-| `lynceus-ui` | Read-only web UI. |
+| `lynceus-ui` | Web UI: view, triage and export. Never transmits. |
 | `lynceus-quickstart` | Foreground dev/demo launcher. |
 | `lynceus-setup` | Configuration wizard. `--web` for the browser flow. |
 | `lynceus-seed-watchlist` | Add watchlist entries from YAML. |
@@ -711,15 +715,20 @@ browser auto-launch, clean Ctrl+C shutdown. Not for unattended use.
 | `lynceus-bootstrap-kismet` | Configure Kismet capture + group; `--install` adds the apt repo. |
 | `lynceus-export-config` | Bundle config + rules + allowlist into one YAML for backup or diffing. |
 | `lynceus-export-case` | Export one device's recorded history as a case file bundle. |
+| `lynceus-export-all` | Export every device, sighting and alert as CSV with a SHA-256 manifest (not a backup: evidence is left out). No size cap; the web UI's `/export` stops at 200,000 rows or 64 MB. |
 | `lynceus-reset-config` | Recovery path for a broken `lynceus.yaml` or `severity_overrides.yaml`. Moves the file aside to `<name>.bak-<UTC>` rather than deleting it. Default is a preview; pass `--yes` to perform the reset. Works when the daemon will not start, because it imports only `lynceus.paths` (no config parsing, no DB, no rules engine). `--what tuning` (default) targets only the severity overrides; `--what all` also resets the main config; `--config PATH` targets a specific file. Without `--yes` on a non-tty stdin, refuses and exits non-zero rather than prompting into the void. |
 
 ## Privacy / threat model
 
 - **The UI is read-only about the *world*, not about your own decisions.** It
-  never transmits, never reconfigures capture, and never edits `rules.yaml` or
-  `lynceus.yaml`, which stay operator config on disk. It does let you act on
-  what you are shown: acknowledge, note, snooze, allowlist, watch, and add a
-  MAC to the watchlist. Every one of those is a POST carrying a CSRF token
+  never transmits, and never edits `rules.yaml` or `lynceus.yaml`, which stay
+  operator config on disk. Two things you set there change what is recorded or
+  read: GPS with every sighting stores the scanner's position, and listing home
+  networks for home presence reads which access point each phone joined. You can
+  also arm and disarm home presence. Anyone who can use the UI can do all of
+  that, so set a password before opening the UI beyond this machine. It does let
+  you act on what you are shown: acknowledge, note, snooze, allowlist, watch, and
+  add a MAC to the watchlist. Every one of those is a POST carrying a CSRF token
   behind a confirmation prompt, and every allowlisting is written to the audit
   log, because suppressing an alert is exactly the action an attacker would
   want.
@@ -753,6 +762,10 @@ browser auto-launch, clean Ctrl+C shutdown. Not for unattended use.
   observed device's. Persisting it builds a high-resolution log of your own
   movements. `evidence_store_gps` is opt-in and independent of evidence
   capture itself.
+- **GPS with every sighting is OFF by default, and it also records YOUR
+  location.** Turned on from `/settings`, it stores the scanner's position with
+  each sighting so a case file can show where a device was near you. It is kept
+  as long as the sightings, and the same card can delete the positions.
 - **Secrets are redacted server-side.** The Kismet API token and the ntfy
   topic never reach rendered HTML. The ntfy topic is a shared secret on public
   brokers, so anyone holding it can both read your alerts and forge them.

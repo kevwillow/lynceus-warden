@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="lynceus-ui", description="Lynceus read-only web UI server."
+        prog="lynceus-ui", description="Lynceus web UI server."
     )
     parser.add_argument("--config", help="Path to lynceus.yaml config file.")
     parser.add_argument(
