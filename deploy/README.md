@@ -32,6 +32,8 @@ A Linux host (Raspberry Pi OS or any systemd-based distro), Python 3.11+, and a 
    ```
 
    Then check that the settings in it are the ones you want.
+
+   Then start it again: `sudo systemctl start lynceus lynceus-ui`
 3. `sudo pip install /path/to/lynceus-*.whl` (installs `/usr/local/bin/lynceus`)
 4. `sudo install -m 0640 -o root -g lynceus config/lynceus.example.yaml /etc/lynceus/lynceus.yaml` and edit it
 5. `sudo install -m 0644 deploy/lynceus.env.example /etc/lynceus/lynceus.env` (optional; uncomment as needed)
