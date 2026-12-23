@@ -52,6 +52,8 @@ USER_BIN_DIR="$HOME/.local/bin"
 USER_CONFIG_DIR="$HOME/.config/lynceus"
 USER_DATA_DIR="$HOME/.local/share/lynceus"
 USER_STATE_DIR="$HOME/.local/state/lynceus"
+# Root's own home, from the account list: neither HOME nor the environment.
+ROOT_HOME=~root
 SYSTEM_PREFIX="/opt/lynceus"
 SYSTEM_VENV="$SYSTEM_PREFIX/.venv"
 SYSTEM_BIN_DIR="/usr/local/bin"
@@ -122,9 +124,8 @@ Only one install or uninstall of a scope runs at a time. A second one says
 so, changes nothing and exits non-zero. A dry run is not held up. An uninstall
 that cannot make its lock says so and goes on.
 
-A --user uninstall works on your own account's files only, also as root. Where
-the home, or a folder or link on the way, is another account's, it stops and
-prints what to run instead.
+Root removes a --user install from its own home only. With another HOME it
+stops, removes nothing and says how to run it as that account.
 
 Options:
   --dry-run     Print every command that would have run, without
@@ -377,131 +378,33 @@ with_lock() {
     } 9<>"$lock"
 }
 
-# --- whose folders a --user uninstall may touch ------------------------------
-#
-# It removes files by name. A folder or link of another account on the way can
-# lead anywhere, so only the account's own are walked, root's account included.
-
-# The uid that owns $1 itself, not what a link points at.
-owner_of() { stat -c %u -- "$1" 2>/dev/null || echo unknown; }
-
-system_or_mine() {
-    local uid
-    uid="$(owner_of "$1")"
-    [[ "$uid" == "$EUID" || "$uid" == 0 ]]
-}
-
-# Follows the link $1. Each link on the way must be root's or this account's,
-# and so must each folder above where it ends.
-link_is_sound() {
-    local hop="$1" target hops=0
-    while [[ -L "$hop" ]]; do
-        system_or_mine "$hop" && (( ++hops < 40 )) || return 1
-        target="$(readlink -- "$hop")" || return 1
-        [[ "$target" == /* ]] || target="${hop%/*}/$target"
-        hop="$target"
-    done
-    [[ -e "$hop" ]] || return 0  # it leads nowhere, so nothing is reached
-    hop="$(readlink -f -- "$hop")" || return 1
-    while hop="${hop%/*}"; [[ -n "$hop" ]]; do
-        system_or_mine "$hop" || return 1
-    done
-}
-
-# Walks $1 from / down. Returns 0 and sets NOT_MINE at the first folder or link
-# that may not be walked. From the home $2 downward each must be this account's.
-# The home itself may be reached by root's links, and above it root's folders
-# are the system's own.
-found_on_the_way() {
-    local rest="$1" home="$2" seen="" part
-    while [[ -n "$rest" ]]; do
-        part="${rest%%/*}"
-        rest="${rest#"$part"}"
-        rest="${rest#/}"
-        [[ -n "$part" && "$part" != . ]] || continue
-        seen+="/$part"
-        [[ -e "$seen" || -L "$seen" ]] || return 1
-        NOT_MINE="$seen"
-        if [[ "$seen" == "$home"/* ]]; then
-            [[ "$(owner_of "$seen")" == "$EUID" ]] || return 0
-            if [[ -L "$seen" ]]; then
-                link_is_sound "$seen" || return 0
-                [[ ! -e "$seen" || -O "$seen" ]] || return 0
-            fi
-        elif [[ -L "$seen" ]]; then
-            link_is_sound "$seen" || return 0
-        else
-            system_or_mine "$seen" || return 0
-        fi
-        if [[ "$seen" == "$home" && ! -O "$seen" ]]; then
-            return 0
-        fi
-    done
-    return 1
-}
-
-# Stops a --user uninstall before anything is made, opened or removed.
-refuse_other_accounts() {
-    local home="${HOME:-/}" own="" rest part path script
-    [[ "$home" == /* ]] || home="$PWD/$home"
-    # The home as the walk writes it.
-    rest="$home"
-    while [[ -n "$rest" ]]; do
-        part="${rest%%/*}"
-        rest="${rest#"$part"}"
-        rest="${rest#/}"
-        [[ -z "$part" || "$part" == . ]] || own+="/$part"
-    done
-
-    local walk=("$home" "${USER_LOCK%/*}") removed=("$USER_VENV")
-    if [[ "$PURGE" -eq 1 ]]; then
-        removed+=("$USER_CONFIG_DIR" "$USER_DATA_DIR" "$USER_STATE_DIR")
+# Only root can remove what the account that asked for it could not, so root
+# removes a --user install from its own home alone. Other accounts are not
+# checked: what they may remove is what they may remove by hand.
+refuse_another_home() {
+    if [[ "$EUID" -ne 0 || "$HOME" -ef "$ROOT_HOME" ]]; then
+        return 0
     fi
-    for path in "${removed[@]}"; do
-        # A link is removed by itself, so only the way to it counts.
-        if [[ -L "$path" ]]; then
-            walk+=("${path%/*}")
-        elif [[ -e "$path" ]]; then
-            walk+=("$path")
-        fi
-    done
-    for script in "${CONSOLE_SCRIPTS[@]}"; do
-        if [[ -L "$USER_BIN_DIR/$script" || -e "$USER_BIN_DIR/$script" ]]; then
-            walk+=("$USER_BIN_DIR")
-            break
-        fi
-    done
-
-    for path in "${walk[@]}"; do
-        [[ "$path" == /* ]] || path="$PWD/$path"
-        if found_on_the_way "$path" "$own"; then
-            refuse_as_another_account
-        fi
-    done
-}
-
-refuse_as_another_account() {
-    local home="${HOME:-/}" uid name again
-    if [[ -e "$home" && ! -O "$home" ]]; then
-        uid="$(stat -L -c %u -- "$home")"
-        name="$(stat -L -c %U -- "$home")"
-        if [[ "$name" == UNKNOWN ]]; then
-            # A number with no account. sudo -u refuses those.
-            again=(sudo setpriv --reuid="$uid" --regid="$(stat -L -c %g -- "$home")" --clear-groups)
-        else
-            again=(sudo -u "$name" -H)
-        fi
-        again+=(env "HOME=$HOME" "$SCRIPT_DIR/install.sh" --uninstall --user)
-        [[ "$PURGE" -eq 0 ]] || again+=(--purge)
-        [[ "$DRY_RUN" -eq 0 ]] || again+=(--dry-run)
-        err "Nothing was removed: $(quoted "$home") belongs to another account. Run this as that account:"
-        printf ' ' >&2
-        printf ' %q' "${again[@]}" >&2
-        printf '\n' >&2
+    local uid name again
+    uid="$(stat -L -c %u -- "$HOME" 2>/dev/null)" || uid=0
+    if [[ "$uid" -eq 0 ]]; then
+        err "Nothing was removed: $(quoted "$HOME") is not root's own home. Run this as the account that installed it."
+        exit 2
+    fi
+    name="$(stat -L -c %U -- "$HOME")"
+    if [[ "$name" == UNKNOWN ]]; then
+        # A number with no account. sudo -u refuses those.
+        again=(sudo setpriv --reuid="$uid" --regid="$(stat -L -c %g -- "$HOME")" --clear-groups)
     else
-        name="$(stat -c %U -- "$NOT_MINE" 2>/dev/null)" || name="?"
-        err "Nothing was removed: $(quoted "$NOT_MINE") belongs to another account ($name), or leads through its folders. Remove it or make it yours, then run this again."
+        again=(sudo -u "$name" -H)
     fi
+    again+=(env "HOME=$HOME" "$SCRIPT_DIR/install.sh" --uninstall --user)
+    [[ "$PURGE" -eq 0 ]] || again+=(--purge)
+    [[ "$DRY_RUN" -eq 0 ]] || again+=(--dry-run)
+    err "Nothing was removed: $(quoted "$HOME") belongs to another account. Run this as that account:"
+    printf ' ' >&2
+    printf ' %q' "${again[@]}" >&2
+    printf '\n' >&2
     exit 2
 }
 
@@ -1135,7 +1038,7 @@ case "$ACTION:$SCOPE" in
     install:user)     with_lock install_user ;;
     install:system)   with_lock install_system ;;
     uninstall:user)
-        refuse_other_accounts
+        refuse_another_home
         # With nothing to remove, and no lock file that another run could hold,
         # no folder and no file is made.
         if user_install_found || [[ -e "$USER_LOCK" ]]; then

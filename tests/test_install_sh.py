@@ -1058,6 +1058,11 @@ class _Sandbox:
         for name in ("install.sh", "uninstall.sh"):
             text = (REPO_ROOT / name).read_text()
             text = re.sub(pattern, lambda m: f"{self.root}{m.group(1)}", text)
+            if name == "install.sh":
+                # Root's home is the account list's. Here it is the sandbox's
+                # HOME, unless a test names another with roots_home().
+                assert text.count("\nROOT_HOME=~root\n") == 1
+                text = text.replace("\nROOT_HOME=~root\n", f"\nROOT_HOME={tmp_path}/home\n")
             # A path the rewrite missed would reach the real machine.
             assert not re.search(pattern, text)
             (repo / name).write_text(text)
@@ -1073,6 +1078,12 @@ class _Sandbox:
         self.pgrep()
         self.user()
         self.fail_on()
+
+    def roots_home(self, path: Path) -> None:
+        text = self.install_sh.read_text()
+        old = f"\nROOT_HOME={self.tmp}/home\n"
+        assert text.count(old) == 1
+        self.install_sh.write_text(text.replace(old, f"\nROOT_HOME={path}\n"))
 
     def systemctl(self, state: str = "inactive", failing: tuple[str, ...] = ()) -> None:
         """Every unit is in ``state``, and enabled when it is active."""

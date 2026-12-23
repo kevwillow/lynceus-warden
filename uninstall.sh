@@ -65,9 +65,8 @@ to pass --user or --system explicitly. If neither is present, prints
 where it looked and points at `./install.sh --uninstall --user|--system`
 for non-standard installs.
 
-A --user uninstall works on your own account's files only, also as root. Where
-the home, or a folder or link on the way, is another account's, it stops and
-prints what to run instead.
+Root removes a --user install from its own home only. With another HOME it
+stops, removes nothing and says how to run it as that account.
 
 Options:
   --user        Force the per-user uninstall path.
