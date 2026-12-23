@@ -633,3 +633,12 @@ def test_an_old_bundle_that_cannot_be_removed_is_reported(exported, monkeypatch,
 
     (aside,) = (p for p in out.iterdir() if p.name.endswith("-previous"))
     assert str(aside) in caplog.text
+
+
+def test_without_force_the_refusal_comes_before_anything_is_built(exported, monkeypatch):
+    """A full disk must not hide the plain answer, that the bundle is already there."""
+    case, out, _ = exported
+    _while_building(monkeypatch, lambda: pytest.fail("built a bundle it was going to refuse"))
+    with pytest.raises(BundleExists) as exc:
+        write_directory(case, out)
+    assert exc.value.ours
