@@ -281,3 +281,18 @@ def test_send_test_reports_a_hung_radio_instead_of_crashing(tmp_path, monkeypatc
     check = doctor._run_send_test(Config(mesh=MeshConfig(**mesh, key_path=str(key))))
     assert check.status == BROKEN
     assert "did not answer" in check.detail
+
+
+def test_an_outpost_never_heard_is_named_even_when_others_are_heard(box):
+    store = Store(box.mesh.collector.db_path)
+    try:
+        data = encode_heartbeat(
+            node="o1", install_id=b"install1", q=1, t=T, oq=0, ox=0, ir=None, key=KEY
+        )
+        c = Collector(store, box.mesh, {"o1": KEY}, RadioLink(lambda: None), clock=lambda: T)
+        c.handle(Packet(data, OUTPOST, True))
+        store.add_never_heard("o2")
+        check = _run(box, outpost=False)["outposts"]
+    finally:
+        store.close()
+    assert check.status == DEGRADED and check.detail == "never heard: o2"

@@ -58,6 +58,10 @@ _QUIET_TEXT = (
     "unknown / unreachable, its heartbeats stopped. "
     "This does not mean nothing was detected there."
 )
+_NEVER_HEARD_TEXT = (
+    "unknown / unreachable, no heartbeat has arrived yet. "
+    "This does not mean nothing was detected there."
+)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS mesh_events (
@@ -182,7 +186,7 @@ class Store:
             if cur.rowcount != 1:
                 return None
             row = self._events_db.execute(
-                "SELECT state FROM mesh_nodes WHERE node = ?", (msg["n"],)
+                "SELECT state, last_hb_ts FROM mesh_nodes WHERE node = ?", (msg["n"],)
             ).fetchone()
             self._events_db.execute(
                 "INSERT INTO mesh_nodes (node, last_hb_ts, state, queued, expired)"
@@ -191,7 +195,17 @@ class Store:
                 " queued = excluded.queued, expired = excluded.expired",
                 (msg["n"], now, msg["oq"], msg["ox"]),
             )
-        return "new" if row is None else row["state"]
+        return "new" if row is None or not row["last_hb_ts"] else row["state"]
+
+    def add_never_heard(self, node: str) -> bool:
+        """List a node no heartbeat has come from, as quiet. False when it is listed."""
+        with self._events_db:
+            cur = self._events_db.execute(
+                "INSERT OR IGNORE INTO mesh_nodes (node, last_hb_ts, state, queued, expired)"
+                " VALUES (?, 0, 'quiet', 0, 0)",
+                (node,),
+            )
+        return cur.rowcount == 1
 
     def mark_quiet(self, *, before_ts: int) -> list[str]:
         """Flip nodes last heard before ``before_ts`` to quiet; return those that changed."""
@@ -213,13 +227,15 @@ class Store:
             text = f"{row['node']}: {row['rt']} {row['s']}"
             return Push(row["s"], text, event_id=row["id"], received_ts=row["received_ts"])
         row = self._events_db.execute(
-            "SELECT node, state FROM mesh_nodes WHERE state != told ORDER BY node LIMIT 1"
+            "SELECT node, state, last_hb_ts FROM mesh_nodes WHERE state != told"
+            " ORDER BY node LIMIT 1"
         ).fetchone()
         if row is None:
             return None
         if row["state"] == "ok":
             return Push("low", f"{row['node']}: reachable again", node=row["node"], state="ok")
-        return Push("med", f"{row['node']}: {_QUIET_TEXT}", node=row["node"], state="quiet")
+        text = _QUIET_TEXT if row["last_hb_ts"] else _NEVER_HEARD_TEXT
+        return Push("med", f"{row['node']}: {text}", node=row["node"], state="quiet")
 
     def mark_pushed(self, push: Push) -> None:
         with self._events_db:
@@ -400,6 +416,13 @@ class Collector:
             return
         for node in self.store.mark_quiet(before_ts=int(self._clock()) - silence):
             logger.warning("mesh: %s: no heartbeat for %d minutes", node, silence // 60)
+        listed = {row["node"] for row in self.store.nodes()}
+        for node in sorted(self.keys.keys() - listed):
+            if self.store.add_never_heard(node):
+                logger.warning(
+                    "mesh: %s: no heartbeat has arrived yet, after listening for %d minutes",
+                    node, silence // 60,
+                )
 
     def step(self) -> None:
         try:
@@ -461,6 +484,9 @@ def print_list(store: Store, *, since: int) -> None:
     nodes = store.nodes()
     print("Nodes" if nodes else "Nodes: none heard yet")
     for n in nodes:
+        if not n["last_hb_ts"]:
+            print(f"  {n['node']}: never heard, no heartbeat has arrived")
+            continue
         state = "ok" if n["state"] == "ok" else "unknown / unreachable"
         print(
             f"  {n['node']}: {state}, last heartbeat {_utc(n['last_hb_ts'])}, "

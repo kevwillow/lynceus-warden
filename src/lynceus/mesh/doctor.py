@@ -213,10 +213,16 @@ def check_nodes(db_path: str, *, interval_s: int, now: int) -> Check:
         conn.close()
     if not rows:
         return Check("outposts", DEGRADED, "none heard yet", "Start the outpost's bridge")
-    quiet = [node for node, ts in rows if now - ts > QUIET_AFTER_INTERVALS * interval_s]
-    if quiet:
+    never = [node for node, ts in rows if not ts]
+    quiet = [node for node, ts in rows if ts and now - ts > QUIET_AFTER_INTERVALS * interval_s]
+    wrong = [
+        f"{what}: {', '.join(nodes)}"
+        for what, nodes in (("unknown / unreachable", quiet), ("never heard", never))
+        if nodes
+    ]
+    if wrong:
         return Check(
-            "outposts", DEGRADED, f"unknown / unreachable: {', '.join(quiet)}",
+            "outposts", DEGRADED, "; ".join(wrong),
             "Check their power and radio. It does not mean nothing was detected there",
         )
     return Check("outposts", OK, f"{len(rows)} heard on time")

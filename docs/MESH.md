@@ -189,7 +189,7 @@ sudo journalctl -u lynceus-mesh-bridge -n 50
 | The unit fails with status `216/GROUP` | Your system has no `dialout` group. Run `sudo systemctl edit lynceus-mesh-bridge` and set `SupplementaryGroups=` to the group that owns the port. |
 | `cannot use the key` | The message says which file and why. The service reads it as the `lynceus` user. |
 | The service stopped and did not restart | It exited with status 2: something in the setup needs fixing. The last log line says what. |
-| The collector lists an outpost as unknown / unreachable | Its heartbeats stopped: none for 3.5 intervals, which is 1 h 45 min unless you changed `hb_interval_s`. It does not mean nothing was detected there. If every outpost goes quiet at once, suspect the collector's own radio: a radio that hangs while idle looks the same. Unplug it and plug it back in. |
+| The collector lists an outpost as unknown / unreachable | Its heartbeats stopped: none for 3.5 intervals, which is 1 h 45 min unless you changed `hb_interval_s`. It does not mean nothing was detected there. An outpost that has a key file and has never been heard is reported once, after the collector has listened that long, and `--list` shows it as never heard. If every outpost goes quiet at once, suspect the collector's own radio: a radio that hangs while idle looks the same. Unplug it and plug it back in. |
 | `time unverified` beside an alert | The outpost's clock was not synchronised when it sent the alert. |
 
 If the collector is off or out of range, the outpost keeps trying for 24 hours, a little longer if its bridge restarts. The alert always

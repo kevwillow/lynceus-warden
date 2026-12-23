@@ -119,10 +119,10 @@ def _bridge(db, clock, radio, **cfg):
     return b
 
 
-def _collector(store, clock, radio=None, notifier=None, **cfg):
+def _collector(store, clock, radio=None, notifier=None, keys=None, **cfg):
     link = RadioLink(lambda: radio, monotonic=clock)
     return Collector(
-        store, _cfg(**cfg), {"o1": KEY, "o2": OTHER_KEY}, link,
+        store, _cfg(**cfg), keys or {"o1": KEY, "o2": OTHER_KEY}, link,
         notifier=notifier, clock=clock, monotonic=clock,
     )
 
@@ -411,7 +411,7 @@ def _run_until(c, clock, seconds):
 def test_a_silent_node_is_reported_once_as_unreachable_then_as_back(store, clock):
     radio, notifier = FakeRadio(), _Now()
     radio.inbox = ExpiringInbox(clock)
-    c = _collector(store, clock, radio, notifier, hb_interval_s=60)
+    c = _collector(store, clock, radio, notifier, keys={"o1": KEY}, hb_interval_s=60)
     radio.inbox.put(_hb(1))
     _run_until(c, clock, 170)
     assert notifier.texts == []
@@ -1102,3 +1102,76 @@ def test_two_missed_heartbeats_are_not_reported_and_three_are(store, clock, inte
     # Three lost.
     _run_until(c, clock, heard + 4 * period - clock.now)
     assert _states(store)["o1"] == "quiet"
+
+
+# --- an outpost that was never heard ------------------------------------------
+
+NEVER = (
+    "o2: unknown / unreachable, no heartbeat has arrived yet. "
+    "This does not mean nothing was detected there."
+)
+
+
+def _settle(c):
+    """Send and record what is owed."""
+    for _ in range(4):
+        c.push_pending()
+        if c._push_thread:
+            c._push_thread.join(5)
+
+
+def test_an_outpost_never_heard_is_reported_once(store, clock, caplog):
+    c, radio, notifier = _listening(store, clock)
+    radio.inbox.put(_hb(1))
+    _run_until(c, clock, 200)
+    assert _states(store) == {"o1": "ok"}
+    _run_until(c, clock, 400)
+    _settle(c)
+    assert _states(store) == {"o1": "quiet", "o2": "quiet"}
+    assert [t for t in notifier.texts if t.startswith("o2")] == [NEVER]
+    assert caplog.text.count("o2: no heartbeat has arrived yet") == 1
+    assert "o2: no heartbeat for" not in caplog.text
+
+
+def test_never_heard_is_not_reported_again_after_a_restart(store, clock):
+    c, radio, notifier = _listening(store, clock, keys={"o2": OTHER_KEY})
+    _run_until(c, clock, 100)  # restarted before the report
+    c, radio, notifier = _listening(store, clock, keys={"o2": OTHER_KEY})
+    _run_until(c, clock, 200)
+    _settle(c)
+    assert store.nodes() == [] and notifier.texts == []
+    _run_until(c, clock, 30)
+    _settle(c)
+    assert notifier.texts == [NEVER]
+    c, radio, notifier = _listening(store, clock, keys={"o2": OTHER_KEY})
+    _run_until(c, clock, 1000)
+    _settle(c)
+    assert notifier.texts == []
+
+
+def test_a_first_heartbeat_days_later_clears_never_heard(store, clock, caplog):
+    caplog.set_level(logging.INFO)
+    keys = {"o1": KEY}
+    c, radio, notifier = _listening(store, clock, keys=keys)
+    _run_until(c, clock, 300)
+    _settle(c)
+    clock.now += 3 * 86400
+    radio.inbox.put(_hb(1))
+    c.step()
+    _settle(c)
+    assert _states(store) == {"o1": "ok"}
+    assert notifier.texts == [NEVER.replace("o2", "o1"), "o1: reachable again"]
+    assert "first heartbeat from o1" in caplog.text
+
+
+def test_collector_list_says_never_heard(tmp_path, capsys, clock):
+    path = _yaml(tmp_path, f"mesh: {{collector: {{db_path: {tmp_path}/hq.db}}}}\n")
+    store = Store(tmp_path / "hq.db")
+    c, _, _ = _listening(store, clock)
+    c.handle(_hb(1))
+    _run_until(c, clock, 300)
+    store.close()
+    assert collector_mod.main(["--config", path, "--list"]) == 0
+    out = capsys.readouterr().out
+    assert "o2: never heard, no heartbeat has arrived\n" in out
+    assert "1970" not in out.split("Alerts")[0]
