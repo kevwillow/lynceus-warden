@@ -93,6 +93,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tried again on the next flush. A locked database costs it nothing; after three
   other failures it is given up. A hanging ntfy no longer costs devices at stop:
   no push starts more than 3 seconds after the bridge is told to stop.
+- A Kismet device reply over 64 MiB (after decompression) is now refused: the
+  poll fails and is retried from the same point, instead of using up memory. If
+  it keeps happening, restart Kismet or clear its device list.
+- The "Kismet reachable again" and "allowlist failed to load" notices are tried
+  again when ntfy doesn't take them: once per poll, 4 times in all. After that
+  the log says you were not told.
+- A Kismet reply over the size limit now sends one notice, which says to restart
+  Kismet or clear its device list.
+- Shadow rule counts no longer lose hits when the poller and the Bluetooth bridge
+  count at the same time.
+- The GPS switch is now checked in the same step as the write.
 
 ### Changed
 

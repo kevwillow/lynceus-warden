@@ -28,6 +28,9 @@ logger = logging.getLogger(__name__)
 #: through ``process_observation``.
 FIRST_SEEN_OWED_PREFIX = "first_seen_owed:"
 
+#: poller_state key of the GPS switch (see ``gps_setting``).
+SIGHTING_GPS_KEY = "sighting_gps"
+
 
 def insert_evidence_row(conn: sqlite3.Connection, alert_id: int, row: tuple) -> int:
     """The bare evidence INSERT, inside the caller's transaction. ``row`` is
@@ -1797,12 +1800,22 @@ class Database:
         location_id: str,
         gps: tuple[float | None, float | None, float | None] = (None, None, None),
     ) -> int:
-        """``gps`` is the receiver's (lat, lon, alt) fix, or Nones without one."""
+        """``gps`` is the receiver's (lat, lon, alt) fix, or Nones without one.
+
+        It is stored only while the GPS switch is on. The switch is checked in
+        the same step as the write.
+        """
+        lat, lon, alt = gps
+        # One CASE per value: the value if the switch is exactly "1", else NULL.
+        if_on = "CASE WHEN (SELECT value FROM poller_state WHERE key = ?) = '1' THEN ? END"
         with self._lock, self._conn:
             cur = self._conn.execute(
                 "INSERT INTO sightings(mac, ts, rssi, ssid, location_id, gps_lat, gps_lon, gps_alt)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (mac, ts, rssi, ssid, location_id, *gps),
+                f" VALUES (?, ?, ?, ?, ?, {if_on}, {if_on}, {if_on})",
+                (
+                    mac, ts, rssi, ssid, location_id,
+                    SIGHTING_GPS_KEY, lat, SIGHTING_GPS_KEY, lon, SIGHTING_GPS_KEY, alt,
+                ),
             )
             return cur.lastrowid
 
