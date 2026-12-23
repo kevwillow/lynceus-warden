@@ -749,6 +749,16 @@ def test_root_uninstalls_from_its_own_home_as_before(box):
     assert not any(path.exists() for path in mine)
 
 
+@pytest.mark.parametrize("script", ["install.sh", "uninstall.sh"])
+def test_help_says_a_user_uninstall_is_for_your_own_account(script):
+    out = subprocess.run(
+        ["bash", str(REPO_ROOT / script), "--help"],
+        capture_output=True, text=True, timeout=15, check=True,
+    ).stdout
+    said = " ".join(out.split())
+    assert "A --user uninstall works on your own account's files only, also as root." in said
+
+
 def test_the_wrapper_does_not_advise_another_home(box):
     box.file("etc/lynceus/lynceus.yaml")
     r = box.run(script=box.uninstall_sh)

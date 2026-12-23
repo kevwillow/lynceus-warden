@@ -122,6 +122,10 @@ Only one install or uninstall of a scope runs at a time. A second one says
 so, changes nothing and exits non-zero. A dry run is not held up. An uninstall
 that cannot make its lock says so and goes on.
 
+A --user uninstall works on your own account's files only, also as root. Where
+the home, or a folder or link on the way, is another account's, it stops and
+prints what to run instead.
+
 Options:
   --dry-run     Print every command that would have run, without
                 running it. --system in dry-run does NOT require root,
