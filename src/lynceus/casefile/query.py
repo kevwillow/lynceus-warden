@@ -98,9 +98,6 @@ class BadValue(Exception):
         )
 
 
-_IN_WINDOW = "(:since IS NULL OR ts >= :since) AND (:until IS NULL OR ts <= :until)"
-
-
 def check_times(conn, table: str, where: str = "1", params: dict | None = None) -> None:
     """Raise ``BadValue`` for a ``ts`` that is text, a blob or infinity.
 
@@ -117,21 +114,16 @@ def check_times(conn, table: str, where: str = "1", params: dict | None = None) 
             raise BadValue(table, bad[0], "ts")
 
 #: Every number column a case file reads: table, the column that names a row,
-#: the columns, and which rows.
+#: the columns, and which rows. ``{w}`` is the date window.
 _NUMBER_COLUMNS = (
     ("devices", "mac", ("first_seen", "last_seen", "sighting_count"), "mac = :mac"),
-    (
-        "sightings",
-        "id",
-        ("ts", "rssi", "gps_lat", "gps_lon", "gps_alt"),
-        f"mac = :mac AND {_IN_WINDOW}",
-    ),
-    ("alerts", "id", ("ts", "matched_watchlist_id"), f"mac = :mac AND {_IN_WINDOW}"),
+    ("sightings", "id", ("ts", "rssi", "gps_lat", "gps_lon", "gps_alt"), "mac = :mac AND {w}"),
+    ("alerts", "id", ("ts", "matched_watchlist_id"), "mac = :mac AND {w}"),
     (
         "evidence_snapshots",
         "id",
         ("captured_at", "gps_lat", "gps_lon", "gps_alt", "gps_captured_at"),
-        f"alert_id IN (SELECT id FROM alerts WHERE mac = :mac AND {_IN_WINDOW})"
+        "alert_id IN (SELECT id FROM alerts WHERE mac = :mac AND {w})"
         " AND NOT COALESCE(do_not_publish, 0)",
     ),
 )
@@ -146,15 +138,20 @@ def _check_numbers(conn, mac: str, since_ts, until_ts) -> None:
     params = {"mac": mac, "since": since_ts, "until": until_ts}
     for table in ("sightings", "alerts"):
         check_times(conn, table, "mac = :mac", params)
+    # Only the bounds that were asked for, so a short window reads by the index.
+    bounds = [("ts >= :since", since_ts), ("ts <= :until", until_ts)]
+    window = " AND ".join(sql for sql, value in bounds if value is not None) or "1"
     for table, key, columns, where in _NUMBER_COLUMNS:
-        for column in columns:
-            bad = conn.execute(
-                f"SELECT {key} FROM {table} WHERE ({where}) AND "
-                f"(typeof({column}) IN ('text', 'blob') OR {column} IN (9e999, -9e999)) LIMIT 1",
-                params,
-            ).fetchone()
-            if bad is not None:
-                raise BadValue(table, bad[0], column)
+        # Text and blobs sort above every number, so two ranges find all three.
+        bad = [f"({c} >= 9e999 OR {c} <= -9e999)" for c in columns]
+        row = conn.execute(
+            f"SELECT {key}, {', '.join(bad)} FROM {table} "
+            f"WHERE ({where.format(w=window)}) AND ({' OR '.join(bad)}) LIMIT 1",
+            params,
+        ).fetchone()
+        if row is not None:
+            column = next(c for c, hit in zip(columns, tuple(row)[1:], strict=True) if hit)
+            raise BadValue(table, row[0], column)
 
 
 @dataclass
