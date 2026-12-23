@@ -177,10 +177,11 @@ form fieldset.grid > button {
 .flash-success   { border-left: 3px solid var(--lyn-badge-positive-fg, #74c787); padding-left: 0.8em; }
 .argus-footer    { font-family: monospace; font-size: 0.8em; opacity: 0.6; margin-top: 1em; }
 .alert-vendor-subtitle { font-size: 0.8em; opacity: 0.65; }
-/* One long file path or error message pushed /settings wider than a phone, so
-   the value column may shrink and its words may break. */
-.metadata-grid   { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.25em 1em; }
-.metadata-grid dt { font-weight: 600; }
+/* A long path, error message or shadow rule name must not push /settings wider
+   than a phone. Both columns may break words. The labels stop at half the width,
+   or a long rule name would leave its value no room. */
+.metadata-grid   { display: grid; grid-template-columns: fit-content(50%) minmax(0, 1fr); gap: 0.25em 1em; }
+.metadata-grid dt { font-weight: 600; overflow-wrap: anywhere; }
 .metadata-grid dd { margin: 0; overflow-wrap: anywhere; }
 /* /settings also prints paths inside commands in running text, outside the grid. */
 .settings-card p code { overflow-wrap: anywhere; }

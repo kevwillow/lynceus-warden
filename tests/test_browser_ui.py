@@ -1084,14 +1084,43 @@ def test_the_authenticated_page_actually_rendered_its_data(login_journey):
 #: A common phone's width in CSS pixels.
 PHONE_WIDTH = 390
 
+#: A shadow rule's name is its label on /settings, and it has no length limit.
+LONG_RULE_NAME = "shadow_rule_with_a_very_long_name_and_no_spaces"
+
+#: Every value and code span in a settings card that runs past the screen or
+#: past an ancestor that hides overflow. A page can measure 390px wide and still
+#: have cut its text off, so the width alone is not enough.
+#:
+#: The range is there because text can spill out of a box that is itself inside.
+CUT_OFF_JS = """() => {
+    const screen = document.documentElement.clientWidth;
+    const out = [];
+    for (const el of document.querySelectorAll('.settings-card :is(dd, code)')) {
+        if (!el.checkVisibility()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const right = Math.max(el.getBoundingClientRect().right,
+                               range.getBoundingClientRect().right);
+        let limit = screen;
+        for (let up = el.parentElement; up; up = up.parentElement) {
+            if (['hidden', 'clip'].includes(getComputedStyle(up).overflowX))
+                limit = Math.min(limit, up.getBoundingClientRect().right);
+        }
+        if (right > limit + 0.5)
+            out.push(el.tagName + ' ' + el.textContent.trim().slice(0, 40));
+    }
+    return out;
+}"""
+
 
 @pytest.mark.parametrize("reachable", [False, True], ids=["kismet-down", "kismet-up"])
 def test_settings_does_not_scroll_sideways_on_a_phone(_isolated_home, tmp_path, reachable):
     """Layout, so only a browser can see it.
 
-    The page has two kinds of long unbroken text: file paths, and the error
-    Kismet's card prints when Kismet is down. Either one used to widen the
-    value column of `.metadata-grid` past the screen.
+    The page has three kinds of long unbroken text: file paths, the error
+    Kismet's card prints when Kismet is down, and shadow rule names. The first
+    two are values in `.metadata-grid` and the third is a label, so a fix for
+    one column must not squeeze the other.
     """
     folder = tmp_path / ("long_folder_name_" * 6)
     folder.mkdir()
@@ -1100,7 +1129,15 @@ def test_settings_does_not_scroll_sideways_on_a_phone(_isolated_home, tmp_path, 
         kismet_config = {"kismet_fixture_path": str(fixture)}
     else:
         kismet_config = {"kismet_url": f"http://127.0.0.1:{_free_port()}"}
-    config = Config(db_path=str(folder / "phone.db"), **kismet_config)
+    rules = tmp_path / "rules.yaml"
+    rules.write_text(
+        "rules:\n"
+        f"  - name: {LONG_RULE_NAME}\n"
+        "    rule_type: watchlist_ble_manufacturer_id\n"
+        "    severity: low\n"
+        "    shadow: true\n"
+    )
+    config = Config(db_path=str(folder / "phone.db"), rules_path=str(rules), **kismet_config)
     db = Database(config.db_path)
     sync_playwright = _sync_playwright()
     try:
@@ -1110,6 +1147,9 @@ def test_settings_does_not_scroll_sideways_on_a_phone(_isolated_home, tmp_path, 
             page.goto(base + "/settings", wait_until="networkidle", timeout=15000)
             text = page.inner_text("body")
             width = page.evaluate("document.documentElement.scrollWidth")
+            cut_off = page.evaluate(CUT_OFF_JS)
+            label = page.locator("dt", has_text=LONG_RULE_NAME)
+            value_width = label.locator("xpath=following-sibling::dd[1]").bounding_box()["width"]
             browser.close()
     finally:
         db.close()
@@ -1117,4 +1157,7 @@ def test_settings_does_not_scroll_sideways_on_a_phone(_isolated_home, tmp_path, 
     # Without these the page could fit because the long text never rendered.
     assert config.db_path in text
     assert ("unreachable" not in text) == reachable
+    assert "could not have fired" in text
     assert width <= PHONE_WIDTH, f"/settings is {width}px wide on a {PHONE_WIDTH}px screen"
+    assert not cut_off, f"text runs off the screen or is clipped: {cut_off}"
+    assert value_width >= 100, f"the long label left its value {value_width}px"
