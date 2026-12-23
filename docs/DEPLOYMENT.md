@@ -458,10 +458,22 @@ prior user-install can leave residual `0600 root:root` bits.
 **Fix:**
 
 ```sh
+sudo systemctl stop lynceus-refresh.timer    # only if you turned on the weekly refresh
+sudo systemctl stop lynceus lynceus-ui
+pgrep -u lynceus
+```
+
+That stops Lynceus before changing its files. The pgrep command must print
+nothing. A "not loaded" message for a unit you don't have is fine. Then:
+
+```sh
 sudo chown -R root:lynceus /etc/lynceus
-sudo chmod -R 0640 /etc/lynceus
+sudo chmod 0750 /etc/lynceus
+sudo find /etc/lynceus -type d -exec chmod 0750 {} +
+sudo find /etc/lynceus -type f -exec chmod 0640 {} +
 sudo chown -R lynceus:lynceus /var/lib/lynceus /var/log/lynceus
 sudo systemctl restart lynceus lynceus-ui
+sudo systemctl start lynceus-refresh.timer    # only if you turned on the weekly refresh
 ```
 
 If the residual is more tangled, `sudo ./install.sh --uninstall

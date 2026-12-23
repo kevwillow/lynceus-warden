@@ -109,6 +109,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   or fail to start. Now one upgrades and the others wait.
 - The web page and `lynceus-seed-watchlist` adding the same watchlist pattern at
   once now store one row.
+- **`--system --purge` removes the logs and `/opt/lynceus`.** It now deletes
+  `/var/log/lynceus`, and `/opt/lynceus` when nothing is left in it. The system
+  uninstall no longer follows a link, and removes only the command links that
+  point into its venv. Names are printed quoted.
+- **`sudo ./uninstall.sh` after a half-done system uninstall** no longer picks
+  a user install. While `/opt/lynceus` or a unit file is left it finishes the
+  system uninstall; when only data folders are left it asks for `--system`.
+  With a user install there too, it asks for `--user` or `--system`.
+- **The system uninstall stops if Lynceus is still running**, because a running
+  Lynceus writes in the folders it deletes. A removal or `systemctl` command
+  that fails is named at the end, with exit code 1. A masked unit is removed.
+- **`useradd` in `install.sh` and the manual steps** now always makes the
+  `lynceus` group.
+- **The permissions fix in `docs/DEPLOYMENT.md`** no longer locks the service
+  out of `/etc/lynceus`.
+- **Manual install.** The manual steps use the same owner and mode as
+  install.sh, and stop Lynceus before changing its files. For an existing manual
+  install, see step 2 of `deploy/README.md`.
 
 ### Changed
 

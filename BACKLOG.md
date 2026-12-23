@@ -1583,7 +1583,8 @@ the leaks, the bypasses, the lost-alert retry and the other higher items; these 
   on SD cards and not atomic per row.~~ Done 2026-12-22: one transaction per row.
 - ~~**`import fcntl` at the top level of `allowlist.py`** (glm 14) breaks Windows dev, which
   `docs/WINDOWS_DEV.md` documents.~~ Done 2026-12-22; not run on Windows.
-- **`--purge` leaves `/var/log/lynceus` and the `/opt/lynceus` directory** (glm 12.3).
+- ~~**`--purge` leaves `/var/log/lynceus` and the `/opt/lynceus` directory** (glm 12.3).~~ Done
+  2026-12-22: purge removes both; `/opt/lynceus` stays if it holds other files.
 - ~~**`systemd/lynceus.service` has no `SupplementaryGroups=bluetooth`** (glm 12.5). Plausible
   D-Bus denial for the BLE bridge under system scope.~~ Decided 2026-12-22: not added, see
   `deploy/README.md`, "Bluetooth". Not run on a Pi.
@@ -1736,6 +1737,15 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
   every later start. Each one says so once and then waits. It could repeat the line every minute.
 - **The watchlist has no UNIQUE constraint on (pattern, pattern_type)**, and databases already damaged
   or duplicated by the old race are not repaired.
+
+## Uninstall (2026-12-22)
+
+- **A dry run by an ordinary user can differ from the real run** (X8 6) when `/opt/lynceus` is closed
+  to others: it cannot see inside.
+- **An exported shell function named `rm` replaces the program** (X8 9) in the uninstall, which then
+  reports success. Needs a root shell; sudo drops such functions.
+- **`install.sh --system` and an uninstall can run at once** (X8 11), and both report success. There is
+  no lock.
 
 ## Full export and GPS with every sighting (2026-12-21)
 
