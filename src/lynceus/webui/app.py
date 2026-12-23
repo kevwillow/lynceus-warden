@@ -11,6 +11,7 @@ import io
 import json
 import logging
 import math
+import re
 import sqlite3
 import time
 import unicodedata
@@ -19,7 +20,7 @@ from typing import Annotated, Any
 from typing import get_args as _typing_get_args
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, Form, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
 from fastapi import Path as PathParam
 from fastapi.responses import (
     HTMLResponse,
@@ -572,6 +573,55 @@ def _entry_status_label(entry, now_ts: int) -> str:
     return "expired"
 
 
+#: Characters a checkbox value cannot carry as they are: a browser rewrites line
+#: breaks and NUL, and a lone surrogate cannot be sent in a page. "%" is the
+#: escape itself.
+_ENTRY_KEY_UNSAFE = re.compile("[%\r\n\x00\ud800-\udfff]")
+
+
+def _encode_entry_pattern(pattern: str) -> str:
+    return _ENTRY_KEY_UNSAFE.sub(lambda m: f"%{ord(m[0]):04x}", pattern)
+
+
+def _decode_entry_pattern(value: str) -> str:
+    return re.sub("%([0-9a-f]{4})", lambda m: chr(int(m[1], 16)), value)
+
+
+def _printable(text: str) -> str:
+    """``text`` with anything a UTF-8 page cannot hold replaced by "?"."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+#: Form fields whose route answers for text that is not valid UTF-8 itself.
+_TEXT_CHECKED_BY_ROUTE = {
+    "/login": frozenset({"password", "next"}),
+    "/allowlist/add": frozenset({"pattern", "pattern_type", "note", "expires_at"}),
+}
+
+
+async def _refuse_unencodable_form(request: Request) -> None:
+    """400 for a form field that is not valid UTF-8 text.
+
+    A multipart form names its own charset, and some (utf-7) can produce a lone
+    surrogate, which fails later wherever it is written out. Runs for every
+    route, so a new one is covered without being listed.
+    """
+    if request.method != "POST":
+        return
+    checked_by_route = _TEXT_CHECKED_BY_ROUTE.get(request.scope["path"], frozenset())
+    try:
+        form = await request.form()
+        for key, value in form.multi_items():
+            if not isinstance(value, str):
+                value = value.filename or ""
+            elif key in checked_by_route:
+                continue
+            value.encode("utf-8")
+    except UnicodeError:
+        # Also raised by the parser for a charset that cannot decode the form.
+        raise HTTPException(status_code=400, detail="form text is not valid UTF-8") from None
+
+
 def _filter_allowlist_entries(
     tagged: list,
     *,
@@ -605,15 +655,17 @@ def _filter_allowlist_entries(
                 continue
         rows.append(
             {
-                "pattern": entry.pattern,
+                "pattern": _printable(entry.pattern),
                 "pattern_type": entry.pattern_type,
-                "note": entry.note or "",
+                "note": _printable(entry.note or ""),
                 "expires_at": entry.expires_at,
                 "added_at": entry.added_at,
                 "source": src,
                 "status": status_label,
                 "composite_key": (
-                    f"{entry.pattern_type}:{entry.pattern}" if src == "ui" else None
+                    f"{entry.pattern_type}:{_encode_entry_pattern(entry.pattern)}"
+                    if src == "ui"
+                    else None
                 ),
             }
         )
@@ -2561,6 +2613,7 @@ def create_app(
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        dependencies=[Depends(_refuse_unencodable_form)],
     )
 
     app.state.db = db
@@ -6909,9 +6962,15 @@ def create_app(
             # `load_allowlist_with_source` merges primary and UI entries, and
             # the discriminator is only valid within the UI file's own append
             # order. A merged list is not that order.
-            clock_disagreements = find_impossible_ui_entries(
-                app.state.config.resolved_ui_allowlist_path(), render_now_ts
-            )
+            clock_disagreements = [
+                d._replace(
+                    pattern=_printable(d.pattern),
+                    preceded_by_pattern=_printable(d.preceded_by_pattern),
+                )
+                for d in find_impossible_ui_entries(
+                    app.state.config.resolved_ui_allowlist_path(), render_now_ts
+                )
+            ]
 
         # Pagination is applied in Python on the already-filtered list
         # rather than via SQL because the allowlist sits in YAML on
@@ -7148,7 +7207,7 @@ def create_app(
                     status_code=400,
                     detail=f"malformed entry_key: {ek!r}",
                 )
-            keys.append((pat, ptype))
+            keys.append((_decode_entry_pattern(pat), ptype))
         try:
             tagged = load_allowlist_with_source(
                 app.state.config.allowlist_path,
