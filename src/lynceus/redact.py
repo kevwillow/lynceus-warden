@@ -41,10 +41,23 @@ def url_without_password(url: str) -> str:
     return re.sub(r"^\s*((?:[A-Za-z][A-Za-z0-9+.-]*:)?//)?.*@", r"\1", url)
 
 
-def submitted_url(typed: str, stored: str) -> str:
+def login_notes(stored: str, typed: str = "") -> dict[str, bool]:
+    """What a form says about logins it does not show. ``typed`` is a refused entry."""
+    stored_login = url_without_password(stored) != stored
+    typed_login = url_without_password(typed) != typed
+    return {
+        "login_note": stored_login or typed_login,
+        "stored_login": stored_login,
+        "retype_login": typed_login,
+    }
+
+
+def submitted_url(typed: str, stored: str, *, remove_login: bool = False) -> str:
     """The address a form means, when its box was filled with ``stored`` shown
     without the login: submitted unchanged, the stored address stays.
     """
+    if remove_login:
+        return url_without_password(typed)
     return stored if typed == url_without_password(stored) else typed
 
 

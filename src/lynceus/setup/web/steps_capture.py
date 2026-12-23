@@ -31,7 +31,12 @@ from lynceus.cli.setup import (
     DEFAULT_RSSI_THRESHOLD,
     probe_ntfy,
 )
-from lynceus.redact import redact_topic_in_url, submitted_url, url_without_password
+from lynceus.redact import (
+    login_notes,
+    redact_topic_in_url,
+    submitted_url,
+    url_without_password,
+)
 from lynceus.setup.core import _DEFAULT_BLE_ADAPTER, _previous_heartbeat_enabled
 from lynceus.setup.prompts import _is_valid_url, _looks_like_ntfy_topic
 
@@ -130,6 +135,7 @@ async def ntfy_url_get(request: Request) -> HTMLResponse:
         "ntfy_url.html",
         step_index=7,
         ntfy_url=url_without_password(session.answers.get("ntfy_url", "")),
+        **login_notes(session.answers.get("ntfy_url", "")),
         default_broker=DEFAULT_NTFY_BROKER,
         error=None,
     )
@@ -139,7 +145,8 @@ async def ntfy_url_post(request: Request) -> HTMLResponse:
     session = _session(request)
     form = await request.form()
     ntfy_url = (form.get("ntfy_url") or "").strip()
-    ntfy_url = submitted_url(ntfy_url, session.answers.get("ntfy_url", ""))
+    stored = session.answers.get("ntfy_url", "")
+    ntfy_url = submitted_url(ntfy_url, stored, remove_login="remove_login" in form)
     if not ntfy_url:
         # Skip ntfy entirely. Clear topic too so a stale value from a
         # prior visit doesn't sneak into the final Config.
@@ -152,6 +159,7 @@ async def ntfy_url_post(request: Request) -> HTMLResponse:
             "ntfy_url.html",
             step_index=7,
             ntfy_url=url_without_password(ntfy_url),
+            **login_notes(stored, ntfy_url),
             default_broker=DEFAULT_NTFY_BROKER,
             error="URL must include scheme (http:// or https://) and a host.",
         )
