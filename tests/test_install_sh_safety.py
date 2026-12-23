@@ -764,6 +764,7 @@ def test_an_account_is_stopped_at_a_folder_that_is_not_its_own(open_box):
     assert f"{home / '.local/bin'} belongs to another account" in r.stderr
 
 
+@_needs_root
 def test_an_account_is_stopped_at_a_home_of_roots(open_box):
     box = open_box
     box.user_install()
