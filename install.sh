@@ -334,8 +334,10 @@ remove_symlinks() {
 #
 # These run as root, so none of them follows a link.
 
-# Paths that could not be removed. uninstall_system lists them at the end.
+# Paths that could not be removed, and systemctl commands that failed.
+# uninstall_system lists both at the end.
 LEFT=()
+FAILED=()
 
 # try_remove <command...> <path>: like run, but a failure is remembered
 # instead of ending the script halfway.
@@ -343,8 +345,49 @@ try_remove() {
     run "$@" || LEFT+=("${!#}")
 }
 
+try_systemctl() {
+    run systemctl "$@" || FAILED+=("systemctl $*")
+}
+
+report_problems() {
+    if [[ ${#FAILED[@]} -gt 0 ]]; then
+        err "These commands failed:"
+        printf '  %s\n' "${FAILED[@]}" >&2
+    fi
+    if [[ ${#LEFT[@]} -gt 0 ]]; then
+        err "Could not remove:"
+        printf '  %s\n' "${LEFT[@]}" >&2
+    fi
+}
+
+# A running Lynceus writes in the folders we delete, so nothing is removed
+# while a process of its account is left.
+require_stopped() {
+    id -u lynceus >/dev/null 2>&1 || return 0
+    if ! command -v pgrep >/dev/null 2>&1; then
+        log "pgrep is not installed, so it was not checked whether Lynceus is still running."
+        return 0
+    fi
+    local pids status=0 found
+    pids="$(pgrep -u lynceus)" || status=$?
+    case "$status" in
+        0) found="Lynceus is still running (PIDs: ${pids//$'\n'/ })." ;;
+        1) return 0 ;;  # no such process
+        *) found="Could not check whether Lynceus is still running (pgrep failed)." ;;
+    esac
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        log "Note: $found A real run stops here if that is still so after it stops the services."
+        return 0
+    fi
+    report_problems
+    err "$found"
+    err "Nothing more was removed."
+    err "Lynceus is still running. Stop it, then run this again."
+    exit 1
+}
+
 remove_link() {
-    log "$1 is a link to $(readlink -m -- "$1"). Removing the link, not what it points at."
+    log "$1 is a link to $(readlink -- "$1"). Removing the link, not what it points at."
     try_remove rm -f "$1"
 }
 
@@ -353,7 +396,8 @@ remove_tree() {
     if [[ -L "$1" ]]; then
         remove_link "$1"
     elif [[ -d "$1" ]]; then
-        # --one-file-system: never empty something mounted inside the folder.
+        # --one-file-system skips another filesystem mounted inside the folder.
+        # It does not stop at a bind mount from the same disk.
         try_remove rm -rf --one-file-system "$1"
     elif [[ -e "$1" ]]; then
         log "$1 is not a folder, so the installer did not make it. Leaving it."
@@ -609,25 +653,38 @@ uninstall_system() {
 
     log "Uninstalling Lynceus systemd integration"
 
-    for unit in lynceus.service lynceus-ui.service lynceus-refresh.timer lynceus-refresh.service; do
+    local unit state
+    local units=(lynceus.service lynceus-ui.service lynceus-refresh.timer lynceus-refresh.service)
+    for unit in "${units[@]}"; do
         if systemctl is-enabled "$unit" >/dev/null 2>&1; then
-            run systemctl disable "$unit" || true
+            try_systemctl disable "$unit"
         fi
-        if systemctl is-active "$unit" >/dev/null 2>&1; then
-            run systemctl stop "$unit" || true
-        fi
-        if [[ -f "$SYSTEMD_DEST_DIR/$unit" ]]; then
-            try_remove rm -f "$SYSTEMD_DEST_DIR/$unit"
+        # "activating" is a unit waiting to restart: stop that too.
+        state="$(systemctl is-active "$unit" 2>/dev/null)" || true
+        if [[ "$state" == active || "$state" == reloading || "$state" == activating ]]; then
+            try_systemctl stop "$unit"
         fi
     done
-    run systemctl daemon-reload
+
+    require_stopped
+
+    local file
+    for unit in "${units[@]}"; do
+        file="$SYSTEMD_DEST_DIR/$unit"
+        if [[ -L "$file" ]]; then
+            remove_link "$file"  # a masked unit is a link to /dev/null
+        elif [[ -f "$file" ]]; then
+            try_remove rm -f "$file"
+        fi
+    done
+    try_systemctl daemon-reload
 
     remove_symlinks "$SYSTEM_BIN_DIR" try_remove
 
     log "Removing venv at $SYSTEM_VENV (if present)."
     if [[ -L "$SYSTEM_PREFIX" ]]; then
         # The path to the venv goes through the link, so leave it there.
-        log "$SYSTEM_PREFIX is a link to $(readlink -m -- "$SYSTEM_PREFIX"). The venv there is not removed."
+        log "$SYSTEM_PREFIX is a link to $(readlink -- "$SYSTEM_PREFIX"). The venv there is not removed."
     else
         remove_tree "$SYSTEM_VENV"
     fi
@@ -642,10 +699,10 @@ uninstall_system() {
         log "Leaving /etc/lynceus, /var/lib/lynceus and /var/log/lynceus in place. Pass --purge to remove them."
     fi
 
-    if [[ ${#LEFT[@]} -gt 0 ]]; then
+    if [[ ${#LEFT[@]} -gt 0 || ${#FAILED[@]} -gt 0 ]]; then
         err ""
-        err "Uninstall incomplete. Could not remove:"
-        printf '  %s\n' "${LEFT[@]}" >&2
+        err "Uninstall incomplete."
+        report_problems
         exit 1
     fi
 
