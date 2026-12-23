@@ -142,7 +142,7 @@ def _check_numbers(conn, mac: str, since_ts, until_ts) -> None:
         for column in columns:
             bad = conn.execute(
                 f"SELECT {key} FROM {table} WHERE ({where}) AND "
-                f"(typeof({column}) IN ('text', 'blob') OR abs({column}) = 9e999) LIMIT 1",
+                f"(typeof({column}) IN ('text', 'blob') OR {column} IN (9e999, -9e999)) LIMIT 1",
                 params,
             ).fetchone()
             if bad is not None:

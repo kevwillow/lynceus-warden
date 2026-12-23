@@ -312,3 +312,9 @@ def test_a_bad_value_outside_the_dates_asked_for_does_not_block(seeded, tmp_path
     _spoil(seeded, "sightings", "gps_lat", "north")
     args = [*_args(seeded, tmp_path), "--since", "2100-01-01"]
     assert main(args) == 0, capsys.readouterr().err
+
+
+def test_the_smallest_integer_is_still_a_number(seeded, tmp_path, capsys):
+    """SQLite's abs() overflows on it."""
+    _spoil(seeded, "sightings", "rssi", -(2**63))
+    assert main(_args(seeded, tmp_path)) == 0, capsys.readouterr().err
