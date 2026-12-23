@@ -1618,7 +1618,7 @@ links, the RSSI history order and the co-observer `over_cap` count.
 
 - **The BLE bridge skips `min_rssi` and the `kismet_sources` filter** (glm 7). Both run only in
   `poll_once` (`poller.py` around line 2243); the bridge calls `process_observation` directly
-  (`bridges/ble.py` around line 448). `ble_bridge_checks.py` warns that `kismet_sources` will drop
+  (`bridges/ble.py` around line 508). `ble_bridge_checks.py` warns that `kismet_sources` will drop
   bridge observations, which it does not. Turning the source gate on changes live BLE behaviour
   for anyone relying on the skip, and home presence needs an RSSI floor on this same path, so
   design them together.
@@ -1714,6 +1714,12 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
   150%). Long setting names in the "severity overrides" list are `code` in an `li`, and the wrapping
   rule covers only `p code`. Possible fix, not tried: `.settings-card :is(p, li) code`.
 
+## Bluetooth bridge at stop (2026-12-22)
+
+- **BLE bridge at stop.** A watchful escalation held back is sent only when the device is seen again.
+  A held-back send uses an attempt, so an alert with 3 failed attempts is never pushed. A long
+  database lock can lose devices with no log line.
+
 ## Full export and GPS with every sighting (2026-12-21)
 
 - **Does Kismet ever put the device's own position in `kismet.common.location.last`?** A drone that
@@ -1721,8 +1727,16 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
   scanner's. Unmeasured; check on a rig with a Remote ID drone before relying on one of those rows.
 - **`/export.zip` holds the web UI's database lock while it builds.** 4 to 9 seconds at the row cap on
   a desktop, unmeasured on a Pi. Other pages wait; the daemon does not.
-- **`lynceus-export-case` on a database it cannot write ends in a traceback**, and its `--force` still
-  replaces any folder of the same name that holds a `manifest.json`. `lynceus-export-all` handles both.
+- **`lynceus-export-all --force`: if the new export cannot be moved into place and the old one cannot
+  be moved back, the cleanup deletes the old one.** This also happens when another process takes the
+  name mid-swap (`export_all.write_directory`).
+- **`lynceus-export-all --force`: an empty folder added inside an export is not noticed**, and is
+  deleted with it (`export_all._is_our_bundle`).
+- **`lynceus-export-all` ends in a traceback** on a database with a damaged schema page
+  (`UnicodeDecodeError`) and on one in a folder the user cannot enter (`PermissionError`)
+  (`cli/export_all.py`).
+- **`lynceus-export-case`: a wrong kind of value in a healthy database**, such as text in `alerts.ts`
+  or infinity in `sightings.ts`, still ends in a traceback (`casefile/query.py`, `db.py`).
 - **The settings page shows a future-dated position as the newest** without the clock warning that the
   exports give.
 

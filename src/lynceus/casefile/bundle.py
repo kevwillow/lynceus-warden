@@ -13,9 +13,14 @@ would certify a bundle it never saw.
 from __future__ import annotations
 
 import csv
+import errno
 import io
 import json
+import logging
+import os
 import re
+import shutil
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -50,6 +55,8 @@ def _short(value):
         return [_short(v) for v in value]
     return value
 
+log = logging.getLogger(__name__)
+
 #: What replaces an address the document is not allowed to disclose.
 REDACTED_ADDRESS = "[address withheld]"
 
@@ -57,6 +64,20 @@ REDACTED_ADDRESS = "[address withheld]"
 HTML_NAME = "case-file.html"
 MANIFEST_NAME = "manifest.json"
 README_NAME = "README.txt"
+
+#: The files every bundle holds beside the manifest, and the only other ones
+#: it may hold. ``--force`` deletes a folder only if it matches.
+_FIXED_NAMES = frozenset(
+    {
+        HTML_NAME,
+        README_NAME,
+        "data/sightings.csv",
+        "data/alerts.csv",
+        "data/co-observation.csv",
+        "data/co-observation-pairs.csv",
+    }
+)
+_EVIDENCE_NAME = re.compile(r"evidence/[0-9]+\.json")
 
 #: A fixed timestamp for every zip entry. Two exports of the same record
 #: must produce the same bytes, and a wall-clock mtime would make the zip
@@ -437,10 +458,12 @@ def build_artifacts(case) -> dict[str, bytes]:
             render_html(case).encode("utf-8"), approved
         )
 
-    artifacts[MANIFEST_NAME] = json.dumps(
-        build_manifest(artifacts), indent=2, sort_keys=True
-    ).encode("utf-8")
+    artifacts[MANIFEST_NAME] = _manifest_bytes(artifacts)
     return artifacts
+
+
+def _manifest_bytes(artifacts: dict[str, bytes]) -> bytes:
+    return json.dumps(build_manifest(artifacts), indent=2, sort_keys=True).encode("utf-8")
 
 
 def bundle_name(case) -> str:
@@ -460,44 +483,102 @@ def bundle_name(case) -> str:
 
 
 class BundleExists(Exception):
-    """A bundle directory of this name is already there."""
+    """The bundle's name is taken. ``ours`` says it is an unedited case bundle."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, ours: bool) -> None:
         super().__init__(f"{root} already exists")
         self.root = root
+        self.ours = ours
+
+
+def _is_our_bundle(root: Path) -> bool:
+    """True only when ``root`` holds exactly what a case export wrote, unedited."""
+    if root.is_symlink():
+        return False
+    try:
+        entries = list(root.rglob("*"))
+        if any(p.is_symlink() or not (p.is_file() or p.is_dir()) for p in entries):
+            return False
+        files = {p.relative_to(root).as_posix(): p for p in entries if p.is_file()}
+        # A folder that holds none of the files is not one the export made.
+        if {p for p in entries if p.is_dir()} - {p.parent for p in files.values()}:
+            return False
+        manifest = files.pop(MANIFEST_NAME, None)
+        if manifest is None or not _FIXED_NAMES <= files.keys():
+            return False
+        if not all(_EVIDENCE_NAME.fullmatch(name) for name in files.keys() - _FIXED_NAMES):
+            return False
+        return manifest.read_bytes() == _manifest_bytes(
+            {name: path.read_bytes() for name, path in files.items()}
+        )
+    except OSError:
+        return False
+
+
+def _is_free(root: Path) -> bool:
+    """True for an empty folder, which there is nothing to lose by replacing."""
+    return not root.is_symlink() and root.is_dir() and not any(root.iterdir())
 
 
 def write_directory(case, out_dir, *, overwrite: bool = False) -> Path:
     """Write the bundle under ``out_dir`` and return the directory made.
 
-    ⛔ Refuses an existing bundle directory rather than writing over it.
-    The name is derived from the MAC and the date, so a second export of
-    the same device on the same day collides, and merging into it leaves
-    files from the FIRST export in place. That is not untidiness: an
-    evidence snapshot the operator has since marked do_not_publish would
-    still be sitting in the directory they hand over, while the new
-    manifest and the new document both say it was withheld. The bundle
-    would then contain a file the manifest does not cover, which also
-    falsifies README.txt's claim to hash every file in it.
+    ⛔ An existing bundle is never merged into. The name is derived from the
+    MAC and the date, so a second export of the same device on the same day
+    collides, and files left from the FIRST export, such as evidence since
+    marked do_not_publish, would be handed over while the new manifest
+    disclaims them.
+
+    ``overwrite`` replaces an unedited case bundle and nothing else. The new
+    one is built beside it and swapped in, so a failed write leaves the old one
+    whole. A process killed during the swap leaves the old one beside it, in a
+    folder ending ``-previous``.
     """
     root = Path(out_dir) / bundle_name(case)
-    if root.exists() and any(root.iterdir()):
-        if not overwrite:
-            raise BundleExists(root)
-        # Only ever removes files inside a directory this function named
-        # and that looks like one of its own bundles.
-        if not (root / MANIFEST_NAME).exists():
-            raise BundleExists(root)
-        for existing in sorted(root.rglob("*"), key=lambda q: len(q.parts), reverse=True):
-            if existing.is_file():
-                existing.unlink()
-            elif existing.is_dir():
-                existing.rmdir()
-    root.mkdir(parents=True, exist_ok=True)
-    for name, payload in build_artifacts(case).items():
-        target = root / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(payload)
+    if os.path.lexists(root) and not _is_free(root):
+        ours = _is_our_bundle(root)
+        if not (overwrite and ours):
+            raise BundleExists(root, ours=ours)
+    root.parent.mkdir(parents=True, exist_ok=True)
+    # mkdtemp makes it 0700: this is personal data.
+    work = Path(tempfile.mkdtemp(prefix=f".{root.name}-", dir=root.parent))
+    # Not hidden, and outside ``work``: if we die mid-swap the operator must see it.
+    old = root.with_name(work.name[1:] + "-previous")
+    try:
+        for name, payload in build_artifacts(case).items():
+            target = work / name
+            target.parent.mkdir(exist_ok=True)
+            target.write_bytes(payload)
+        try:
+            if overwrite and os.path.lexists(root):
+                root.rename(old)
+                # Look again: it may have changed while the new one was built.
+                if not (_is_free(old) or _is_our_bundle(old)):
+                    raise BundleExists(root, ours=False)
+            # Fails if a file or a folder with anything in it is there.
+            work.rename(root)
+        except BaseException as exc:  # Ctrl-C too
+            if os.path.lexists(old):
+                try:
+                    old.rename(root)
+                except OSError as back:
+                    raise OSError(f"{back}. The earlier bundle is now at {old}") from exc
+            if getattr(exc, "errno", None) in (errno.ENOTEMPTY, errno.EEXIST):
+                raise BundleExists(root, ours=_is_our_bundle(root)) from exc
+            raise
+        try:
+            shutil.rmtree(old, ignore_errors=True)
+        except BaseException:  # a signal during the delete: finish it first
+            shutil.rmtree(old, ignore_errors=True)
+            raise
+        if os.path.lexists(old):
+            log.warning("could not delete the replaced bundle at %s", old)
+    finally:
+        try:
+            shutil.rmtree(work, ignore_errors=True)
+        except BaseException:
+            shutil.rmtree(work, ignore_errors=True)
+            raise
     return root
 
 

@@ -82,6 +82,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `lynceus-bootstrap-kismet`: a `--reset-config` dry run now previews the fresh
   file, and the Kismet signing key is checked before it is used; with
   `--install`, an unusable installed key is fetched again.
+- `lynceus-export-case` reports a locked, read-only or damaged database in one
+  line instead of a traceback.
+- `lynceus-export-case --force` replaces only an unedited case bundle. Before,
+  it emptied any folder of that name that held a `manifest.json`. An edited
+  bundle, or one with added or missing files, is now refused. The new bundle is
+  built first, so a failed write keeps the old one. New bundle folders are
+  private (0700).
+- **The Bluetooth bridge keeps what it heard.** A device that cannot be stored is
+  tried again on the next flush. A locked database costs it nothing; after three
+  other failures it is given up. A hanging ntfy no longer costs devices at stop:
+  no push starts more than 3 seconds after the bridge is told to stop.
 
 ### Changed
 
