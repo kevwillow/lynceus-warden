@@ -31,6 +31,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -1085,10 +1086,14 @@ class _Sandbox:
             f'echo "pgrep $*" >> "{self.calls}"\nprintf "{output}"\nexit {status}\n',
         )
 
-    def process(self, pid: str, name: str = "lynceus", state: str = "S (sleeping)") -> None:
+    def process(
+        self, pid: str, name: str = "lynceus", state: str = "S (sleeping)", threads: int = 1
+    ) -> None:
         folder = self.root / "proc" / pid
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "status").write_text(f"Name:\t{name}\nUmask:\t0022\nState:\t{state}\n")
+        (folder / "status").write_text(
+            f"Name:\t{name}\nUmask:\t0022\nState:\t{state}\nThreads:\t{threads}\n"
+        )
 
     def user(self, exists: bool = True, uid: int = 0) -> None:
         """``id -u`` says ``uid``; ``id -u lynceus`` says whether there is one."""
@@ -1538,6 +1543,47 @@ def test_system_uninstall_skips_a_zombie(sandbox):
     assert not sandbox.exists("var/lib/lynceus")
 
 
+def test_system_uninstall_counts_a_zombie_with_other_threads(sandbox):
+    sandbox.install()
+    sandbox.pgrep("4242\\n", 0)
+    sandbox.process("4242", state="Z (zombie)", threads=2)
+    r = sandbox.run("--purge")
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "still running: 4242 (lynceus)." in r.stderr
+    assert sandbox.exists("var/lib/lynceus")
+
+
+def test_system_uninstall_skips_a_process_that_ends_while_it_is_read(sandbox):
+    """A pipe stands in for the status file, so the process can end mid-read."""
+    sandbox.install()
+    sandbox.pgrep("4242\\n", 0)
+    folder = sandbox.root / "proc/4242"
+    (folder / "status").unlink()
+    os.mkfifo(folder / "status")
+
+    def end_the_process():
+        with open(folder / "status", "w") as status:  # waits for the reader
+            status.write("Name:\tlynceus\n")
+            (folder / "status").unlink()
+            folder.rmdir()
+
+    threading.Thread(target=end_the_process, daemon=True).start()
+    r = sandbox.run("--purge")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not sandbox.exists("var/lib/lynceus")
+
+
+def test_system_uninstall_prints_no_error_when_a_status_cannot_be_read(sandbox):
+    sandbox.install()
+    sandbox.pgrep("4242\\n", 0)
+    status = sandbox.root / "proc/4242/status"
+    status.unlink()
+    status.mkdir()  # reading a folder fails, as reading an ended process does
+    r = sandbox.run("--purge")
+    assert "read error" not in r.stderr, r.stderr
+    assert r.returncode == 1, r.stdout + r.stderr  # it is still there, so it counts
+
+
 def test_system_uninstall_skips_a_process_that_has_ended(sandbox):
     sandbox.install()
     sandbox.pgrep("4242\\n", 0)
@@ -1651,19 +1697,23 @@ def test_system_install_makes_the_lynceus_group(sandbox):
     assert "DRY-RUN: useradd --system --user-group " in r.stdout
 
 
+@pytest.mark.parametrize("document", ["deploy/README.md", "docs/DEPLOYMENT.md"])
+def test_manual_steps_say_that_nothing_must_be_running(document):
+    text = (REPO_ROOT / document).read_text(encoding="utf-8")
+    assert "must print nothing" in " ".join(text.split())
+
+
 def test_manual_useradd_makes_the_lynceus_group():
     (command,) = [w for w in _shell_commands("deploy/README.md") if w[0] == "useradd"]
     assert "--user-group" in command
 
 
-_SYSTEM_TRACES = (
+_INSTALL_TRACES = (
     "opt/lynceus/.venv",
     "opt/lynceus",
     *(f"etc/systemd/system/{unit}" for unit in _UNITS),
-    "etc/lynceus",
-    "var/lib/lynceus",
-    "var/log/lynceus",
 )
+_SYSTEM_TRACES = (*_INSTALL_TRACES, *_DATA_FOLDERS)
 
 
 def _make_trace(sandbox, trace: str) -> None:
@@ -1686,7 +1736,32 @@ def test_wrapper_as_root_asks_which_install_when_both_are_there(sandbox, trace):
     assert all(path.exists() for path in mine)
 
 
-@pytest.mark.parametrize("trace", _SYSTEM_TRACES)
+@pytest.mark.parametrize(
+    "flags",
+    [[], ["--purge"], ["--dry-run"], ["--purge", "--dry-run"]],
+    ids=["plain", "purge", "dry", "dry-purge"],
+)
+@pytest.mark.parametrize("folder", _DATA_FOLDERS)
+def test_wrapper_as_root_asks_for_system_when_only_data_is_left(sandbox, folder, flags):
+    sandbox.file(f"{folder}/kept")
+    before = sandbox.snapshot()
+    r = sandbox.run(*flags, script=sandbox.uninstall_sh)
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert f"  {sandbox.root / folder}\n" in r.stderr
+    assert "--system" in r.stderr and "--user" in r.stderr
+    assert sandbox.snapshot() == before
+    assert not sandbox.removals.exists()
+
+
+def test_wrapper_names_every_data_folder_it_found(sandbox):
+    for folder in _DATA_FOLDERS:
+        sandbox.file(f"{folder}/kept")
+    r = sandbox.run("--purge", script=sandbox.uninstall_sh)
+    for folder in _DATA_FOLDERS:
+        assert f"  {sandbox.root / folder}\n" in r.stderr, folder
+
+
+@pytest.mark.parametrize("trace", _INSTALL_TRACES)
 def test_wrapper_as_root_finishes_a_system_uninstall(sandbox, trace):
     _make_trace(sandbox, trace)
     r = sandbox.run("--purge", script=sandbox.uninstall_sh)
