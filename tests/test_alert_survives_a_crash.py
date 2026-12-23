@@ -23,8 +23,8 @@ from pathlib import Path
 import pytest
 
 MAC = "ac:de:48:11:22:33"
-MAC2 = "ac:de:48:11:22:44"
-MAC3 = "ac:de:48:11:22:55"
+MAC2 = "ac:de:48:11:22:01"
+MAC3 = "ac:de:48:11:22:02"
 EXIT_KILLED = 42
 
 
