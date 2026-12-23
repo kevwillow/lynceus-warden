@@ -991,13 +991,15 @@ class KismetClient:
         # A name and password in the URL become the session's login, so that no
         # request URL, and so no error or log line, holds them. requests sends
         # the same Authorization header either way.
-        auth = get_auth_from_url(self.base_url)
-        if any(auth):
-            self._session.auth = auth
         head, sep, rest = self.base_url.partition("://")
         netloc, slash, path = rest.partition("/")
         if "@" in netloc:
-            self.base_url = head + sep + netloc.rpartition("@")[2] + slash + path
+            login, _, host = netloc.rpartition("@")
+            # Only the login is parsed here: a bad host is the request's error.
+            auth = get_auth_from_url(f"http://{login}@host")
+            if any(auth):
+                self._session.auth = auth
+            self.base_url = head + sep + host + slash + path
         self._stuck: list[threading.Thread] = []
         # ⛔ No redirects. The API key rides in a per-request cookie, and
         # requests re-sends those to a redirect target on another host. Kismet

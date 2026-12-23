@@ -99,6 +99,7 @@ def test_the_login_is_still_sent():
         f"http://watcher:{PASSWORD}/x@127.0.0.1:2501",
         f"http://watcher:{PASSWORD}#x@127.0.0.1:2501",
         f"watcher:{PASSWORD}@127.0.0.1:2501",
+        f"http://watcher:{PASSWORD}@[bad",
     ],
 )
 def test_an_address_requests_cannot_split_keeps_the_password_out(url, caplog):
