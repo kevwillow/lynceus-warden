@@ -212,6 +212,11 @@ def test_that_refusal_keeps_the_stored_ntfy_topic():
 CHANGED = "The address has changed since this page was opened."
 
 
+def _box(html: str, field: str) -> str:
+    """What the visible address box holds."""
+    return re.search(rf'name="{field}"\s+value="([^"]*)"', html)[1]
+
+
 @pytest.mark.parametrize("name", PAGES)
 @pytest.mark.parametrize("first", [STORED, SHOWN, None], ids=["login", "no-login", "nothing"])
 @pytest.mark.parametrize("submit", ["unchanged", "typed", "remove", "empty"])
@@ -227,7 +232,7 @@ def test_a_form_showing_an_old_address_stores_nothing(name, first, submit):
         extra = {"remove_login": "on"} if submit == "remove" else {}
         resp = page.post(url, shown_url=old, **extra)
         assert resp.status_code == 200 and CHANGED in resp.text
-        assert 'value="http://other.invalid:2501"' in resp.text
+        assert _box(resp.text, PAGES[name][1]) == "http://other.invalid:2501"
         assert PASSWORD not in resp.text
         assert page.stored() == newer
         # The page just shown is up to date, so it can be submitted.
