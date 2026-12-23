@@ -192,7 +192,8 @@ sudo journalctl -u lynceus-mesh-bridge -n 50
 | The collector lists an outpost as unknown / unreachable | Its heartbeats stopped: none for 3.5 intervals of listening, which is 1 h 45 min unless you changed `hb_interval_s`. If the collector's radio comes and goes, the report takes longer, and it cannot come at all while the radio never stays for one interval and a sixth. It does not mean nothing was detected there. An outpost that has a key file and has never been heard is reported once, after the collector has listened that long, and `--list` shows it as never heard. If every outpost goes quiet at once, suspect the collector's own radio: a radio that hangs while idle looks the same. Unplug it and plug it back in. |
 | `time unverified` beside an alert | The outpost's clock was not synchronised when it sent the alert. |
 
-If the collector is off or out of range, the outpost keeps trying for 24 hours, a little longer if its bridge restarts. The alert always
+If the collector is off or out of range, the outpost keeps trying for 24 hours, counted
+again from each restart of its bridge; `mesh.max_attempts` tries end it in any case. The alert always
 stays in the outpost's own database.
 
 ## What it gives away
