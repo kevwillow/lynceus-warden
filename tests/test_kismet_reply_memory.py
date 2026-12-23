@@ -35,6 +35,10 @@ CASES = {
         _reply(_head("200 OK", f"Content-Length: {2 * len(BODY)}"), BODY, then_trickle=True),
         64 * MIB,
     ),
+    "not-json": (
+        _reply(_head("200 OK", f"Content-Length: {len(BODY)}"), BODY[:-1] + b"x"),
+        64 * MIB,
+    ),
     # Shut down mid-body, a reply with no length reads as one that ended.
     "cut-off-no-length": (_reply(_head(), BODY, then_trickle=True), 64 * MIB),
 }

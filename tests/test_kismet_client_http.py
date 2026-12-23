@@ -711,26 +711,18 @@ def test_good_polls_reuse_one_connection() -> None:
     ["application/json", "application/json; charset=utf-8", "application/octet-stream"],
 )
 @pytest.mark.parametrize(
-    "prefix_and_name",
-    [(b"", "caf\u00e9".encode()), (b"\xef\xbb\xbf", b"plain"), (b"", b"caf\xe9\xff")],
+    ("prefix", "name", "ssid"),
+    [
+        (b"", "caf\u00e9".encode(), "caf\u00e9"),
+        (b"\xef\xbb\xbf", b"plain", "plain"),
+        (b"", b"caf\xe9\xff", "caf\ufffd\ufffd"),
+    ],
     ids=["utf-8", "bom", "broken-utf-8"],
 )
-def test_body_is_decoded_as_requests_would(content_type, prefix_and_name) -> None:
-    prefix, name = prefix_and_name
+def test_body_is_decoded_the_same_whatever_type_is_named(content_type, prefix, name, ssid) -> None:
     body = prefix + json.dumps([_GOOD_DEVICE]).encode().replace(b"test-ssid", name)
-
-    def outcome(call):
-        try:
-            return ("ok", call())
-        except ValueError as e:
-            return ("error", type(e))
-
     with _raw_server(_body(body, Content_Type=content_type)) as server:
-        plain = outcome(
-            lambda: [d["kismet.device.base.name"] for d in requests.get(server.url).json()]
-        )
-        ours = outcome(lambda: [o.ssid for o in _client(server.url).get_devices_since(0)])
-    assert ours == plain
+        assert [o.ssid for o in _client(server.url).get_devices_since(0)] == [ssid]
 
 
 def test_5000_full_size_records_parse() -> None:

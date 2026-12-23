@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -141,3 +142,62 @@ def test_the_fixture_client_has_the_same_limit(tmp_path, caplog):
     path.write_text(json.dumps([{"kismet.device.base.last_time": 5}] * 25))
     kismet.FakeKismetClient(str(path)).get_devices_since(0)
     assert len(_drop_lines(caplog)) == 11
+
+
+def _sources(name: bytes) -> bytes:
+    return (
+        b'[{"kismet.datasource.name": "' + name + b'", "kismet.datasource.running": true}]'
+    )
+
+
+@pytest.mark.parametrize(
+    "header",
+    ["application/json; charset=punycode", "application/json; charset=latin-1", "text/plain"],
+)
+def test_the_charset_the_server_names_plays_no_part(header):
+    body = _sources("caf\u00e9".encode())
+    outcome = _ask("sources", body, f"Content-Type: {header}")
+    assert outcome["value"][0]["name"] == "caf\u00e9"
+
+
+def test_a_slow_charset_does_not_hold_the_caller():
+    body = b"a" * 600_000 + b"-" + b"9" * 600_000
+    started = time.monotonic()
+    outcome = _ask("sources", body, "Content-Type: application/json; charset=punycode")
+    assert time.monotonic() - started < 5
+    assert isinstance(outcome["error"], requests.JSONDecodeError)
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "utf-16-le", "utf-32-be"])
+def test_the_unicode_encodings_are_still_told_apart(encoding):
+    body = _sources("caf\u00e9".encode()).decode().encode(encoding)
+    assert _ask("sources", body)["value"][0]["name"] == "caf\u00e9"
+
+
+def test_a_name_that_is_not_utf_8_does_not_fail_the_poll():
+    record = (
+        b'{"kismet.device.base.macaddr": "02:00:00:00:00:01", '
+        b'"kismet.device.base.type": "Wi-Fi AP", "kismet.device.base.first_time": 1, '
+        b'"kismet.device.base.last_time": 2, "kismet.device.base.name": "bad\xff\xfename"}'
+    )
+    (device,) = _ask("devices", b"[" + record + b"]")["value"]
+    assert device.ssid == "bad\ufffd\ufffdname"
+
+
+@pytest.mark.parametrize("name", CALLS)
+@pytest.mark.parametrize(
+    "body", [b"[" * 100_000, b'{"a":' * 100_000, b"not json", b""],
+    ids=["lists", "maps", "not-json", "empty"],
+)
+def test_a_bad_reply_is_the_usual_error(name, body):
+    outcome = _ask(name, body)
+    if name == "status":
+        assert outcome["value"]["reachable"] is False
+        assert outcome["value"]["status_code"] is None
+    else:
+        assert type(outcome["error"]) is requests.JSONDecodeError
+
+
+def test_a_deeply_nested_reply_says_so():
+    outcome = _ask("devices", b"[" * 100_000)
+    assert "nested too deeply" in str(outcome["error"])

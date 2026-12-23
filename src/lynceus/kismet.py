@@ -14,7 +14,7 @@ from typing import Any, Literal
 import requests
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 from requests.adapters import HTTPAdapter
-from requests.utils import get_auth_from_url
+from requests.utils import get_auth_from_url, guess_json_utf
 from urllib3.util.retry import Retry
 
 from .redact import url_without_password
@@ -1039,6 +1039,25 @@ def _read_limited(response: requests.Response, limit: int) -> bytearray:
     return body
 
 
+def _parse_reply(response: requests.Response) -> Any:
+    """The JSON of a reply already read.
+
+    Only UTF-8, UTF-16 and UTF-32 are told apart, from the first bytes, as JSON
+    allows no others. The charset the server names plays no part: some codecs
+    take hours on a few MiB. Bytes that do not decode, such as in a network
+    name, are replaced. Raises what ``response.json()`` raised.
+    """
+    body = response.content
+    text = body.decode(guess_json_utf(bytes(body[:4])) or "utf-8", "replace")
+    body.clear()  # the text is enough; do not hold both while parsing
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as e:
+        raise requests.JSONDecodeError(e.msg, e.doc, e.pos) from None
+    except RecursionError:
+        raise requests.JSONDecodeError("reply is nested too deeply", "", 0) from None
+
+
 class KismetClient:
     def __init__(self, base_url: str, api_key: str | None = None, timeout: float = 10.0) -> None:
         self.base_url = base_url.rstrip("/")
@@ -1103,7 +1122,7 @@ class KismetClient:
         response = self._get(
             url, kwargs, KISMET_REPLY_MAX_BYTES, KISMET_DEVICE_DEADLINE_SECONDS, 6
         )
-        data = response.json()
+        data = _parse_reply(response)
         if not isinstance(data, list):
             raise ValueError(f"expected list response, got {type(data).__name__}")
         results: list[DeviceObservation] = []
@@ -1163,8 +1182,7 @@ class KismetClient:
                     url, stream=True, hooks={"response": _on_response}, **kwargs
                 ) as response:
                     response.raise_for_status()
-                    # Hand the bytes back to requests, so json() picks the encoding
-                    # and raises the same errors as for a reply it read itself.
+                    # Kept on the reply, for the caller to parse.
                     response._content = _read_limited(response, limit)
                     # The reply refers back to ``outcome`` through its hook, so
                     # nothing may stay there that the caller will not take out.
@@ -1212,7 +1230,7 @@ class KismetClient:
             response = self._get(
                 url, kwargs, KISMET_SMALL_REPLY_MAX_BYTES, KISMET_SMALL_DEADLINE_SECONDS, 3
             )
-            data = response.json()
+            data = _parse_reply(response)
         except requests.RequestException as e:
             # status_code is the HTTP status when Kismet actually answered
             # (e.g. 401/403 — an auth rejection retrying can't fix) and None
@@ -1267,7 +1285,7 @@ class KismetClient:
         response = self._get(
             url, kwargs, KISMET_SMALL_REPLY_MAX_BYTES, KISMET_SMALL_DEADLINE_SECONDS, 3
         )
-        data = response.json()
+        data = _parse_reply(response)
         if not isinstance(data, list):
             raise ValueError(f"expected list response, got {type(data).__name__}")
         sources: list[dict[str, Any]] = []
