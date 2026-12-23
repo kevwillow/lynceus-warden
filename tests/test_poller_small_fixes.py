@@ -15,6 +15,8 @@ from lynceus.kismet import KismetReplyTooLarge
 from lynceus.notify import NullNotifier, RecordingNotifier
 from lynceus.poller import NOTIFY_MAX_ATTEMPTS, RUNTIME_KISMET_LOSS_THRESHOLD, Poller
 
+pytestmark = pytest.mark.usefixtures("restore_signal_handlers")
+
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "kismet_devices.json"
 
 DOWN = "Lynceus: Kismet unreachable"
