@@ -24,6 +24,7 @@ Pins:
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -1252,7 +1253,9 @@ def test_new_apply_routes_require_token(path, method):
 
 
 @pytest.mark.webui
-def test_apply_stream_reports_a_cancelled_apply_instead_of_going_silent(tmp_path):
+def test_apply_stream_reports_a_cancelled_apply_instead_of_going_silent(
+    tmp_path, monkeypatch
+):
     """A CANCELLED apply must still say so on the stream, not just in the report.
 
     ⛔ The regression this pins is a disagreement between two surfaces
@@ -1276,19 +1279,33 @@ def test_apply_stream_reports_a_cancelled_apply_instead_of_going_silent(tmp_path
     refactor that changes how the step is enqueued still has to keep the
     operator-visible promise: a terminal apply says which way it ended.
     """
+    # An apply that is still running when the cancel arrives: it says it has
+    # started, then waits to be let go. The long timeouts only stop a broken
+    # run from hanging.
+    started, release = threading.Event(), threading.Event()
+
+    def held_apply(*_args, **_kwargs):
+        started.set()
+        release.wait(60)
+
+    monkeypatch.setattr(review_mod, "apply_config", held_apply)
     app = _make_app(tmp_path)
     session = app.state.session_store.get_or_create(TOKEN)
     session.answers.update(_valid_answers())
     with _client(app) as c:
-        csrf = _csrf_get(c, "/review")
-        c.post(f"/apply?token={TOKEN}", data={"_csrf": csrf})
-        task = session.apply_task
-        assert task is not None, "precondition: the apply task must exist to be cancelled"
-        task.get_loop().call_soon_threadsafe(task.cancel)
-        _wait_for_state(session, ("completed", "failed"), timeout=5.0)
-        with c.stream("GET", f"/apply-stream?token={TOKEN}") as resp:
-            assert resp.status_code == 200
-            chunks = list(resp.iter_text())
+        try:
+            csrf = _csrf_get(c, "/review")
+            c.post(f"/apply?token={TOKEN}", data={"_csrf": csrf})
+            task = session.apply_task
+            assert task is not None, "precondition: the apply task must exist to be cancelled"
+            assert started.wait(60), "precondition: the apply never started"
+            task.get_loop().call_soon_threadsafe(task.cancel)
+            _wait_for_state(session, ("completed", "failed"), timeout=60)
+            with c.stream("GET", f"/apply-stream?token={TOKEN}") as resp:
+                assert resp.status_code == 200
+                chunks = list(resp.iter_text())
+        finally:
+            release.set()
     payload = "".join(chunks)
 
     assert session.apply_state == "failed", (
