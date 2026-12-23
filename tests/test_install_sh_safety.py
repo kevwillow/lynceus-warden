@@ -459,6 +459,7 @@ def test_a_dry_run_install_says_it_cannot_see_the_venv(closed_prefix):
     assert r.returncode == 0, r.stdout + r.stderr
     assert "not known whether this is an update" in r.stdout
     assert "A real run reuses a venv that is there" in r.stdout
+    assert "Only if none is there, it runs:\nDRY-RUN: python3 -m venv " in r.stdout
     assert "Installing fresh" not in r.stdout
     assert "Creating venv" not in r.stdout
 

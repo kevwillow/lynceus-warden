@@ -360,7 +360,8 @@ create_or_update_venv() {
     # install makes /opt/lynceus self-contained and independent of $HOME.
     local editable="${2:-0}"
     if cannot_see_into "${venv%/*}" || cannot_see_into "$venv" || cannot_see_into "$venv/bin"; then
-        log "Cannot see inside $venv or the folder it is in. A real run reuses a venv that is there, creates one otherwise, and removes an old 'lynceus' distribution from it."
+        log "Cannot see inside $venv or the folder it is in. A real run reuses a venv that is there, and removes an old 'lynceus' distribution from it. Only if none is there, it runs:"
+        run python3 -m venv "$venv"
     elif [[ -d "$venv" && -x "$venv/bin/pip" ]]; then
         log "Reusing existing venv at $venv"
     else
