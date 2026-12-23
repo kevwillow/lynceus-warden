@@ -31,7 +31,15 @@ from lynceus.cli.setup import (
     DEFAULT_RSSI_THRESHOLD,
     probe_ntfy,
 )
-from lynceus.redact import redact_topic_in_url
+from lynceus.redact import (
+    ADDRESS_CHANGED,
+    address_problem,
+    form_is_old,
+    login_notes,
+    redact_topic_in_url,
+    submitted_url,
+    url_without_password,
+)
 from lynceus.setup.core import _DEFAULT_BLE_ADAPTER, _previous_heartbeat_enabled
 from lynceus.setup.prompts import _is_valid_url, _looks_like_ntfy_topic
 
@@ -129,7 +137,8 @@ async def ntfy_url_get(request: Request) -> HTMLResponse:
         request,
         "ntfy_url.html",
         step_index=7,
-        ntfy_url=session.answers.get("ntfy_url", ""),
+        ntfy_url=url_without_password(session.answers.get("ntfy_url", "")),
+        **login_notes(session.answers.get("ntfy_url", "")),
         default_broker=DEFAULT_NTFY_BROKER,
         error=None,
     )
@@ -139,6 +148,19 @@ async def ntfy_url_post(request: Request) -> HTMLResponse:
     session = _session(request)
     form = await request.form()
     ntfy_url = (form.get("ntfy_url") or "").strip()
+    stored = session.answers.get("ntfy_url", "")
+    if form_is_old(form.get("shown_url"), stored):
+        return _render(
+            request,
+            "ntfy_url.html",
+            step_index=7,
+            ntfy_url=url_without_password(stored),
+            **login_notes(stored),
+            default_broker=DEFAULT_NTFY_BROKER,
+            error=ADDRESS_CHANGED,
+        )
+    ticked = "remove_login" in form
+    ntfy_url = submitted_url(ntfy_url, stored, remove_login=ticked)
     if not ntfy_url:
         # Skip ntfy entirely. Clear topic too so a stale value from a
         # prior visit doesn't sneak into the final Config.
@@ -146,13 +168,20 @@ async def ntfy_url_post(request: Request) -> HTMLResponse:
         session.answers["ntfy_topic"] = ""
         return _redirect(request, "/step/10")
     if not _is_valid_url(ntfy_url):
+        error = "URL must include scheme (http:// or https://) and a host."
+        box = url_without_password(ntfy_url)
+        problem = address_problem(ntfy_url)
+        if problem:
+            # Show none of it: the box goes back to the stored address.
+            error, box = f"URL {problem}", url_without_password(stored)
         return _render(
             request,
             "ntfy_url.html",
             step_index=7,
-            ntfy_url=ntfy_url,
+            ntfy_url=box,
+            **login_notes(stored, ntfy_url, box=box, ticked=ticked),
             default_broker=DEFAULT_NTFY_BROKER,
-            error="URL must include scheme (http:// or https://) and a host.",
+            error=error,
         )
     session.answers["ntfy_url"] = ntfy_url
     return _redirect(request, "/step/8")

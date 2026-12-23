@@ -6,13 +6,19 @@ import json
 import logging
 import math
 import re
+import threading
 import time
+from collections.abc import Callable
+from http.cookiejar import DefaultCookiePolicy
 from typing import Any, Literal
 
 import requests
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 from requests.adapters import HTTPAdapter
+from requests.utils import get_auth_from_url, guess_json_utf
 from urllib3.util.retry import Retry
+
+from .redact import url_without_password
 
 logger = logging.getLogger(__name__)
 
@@ -613,6 +619,29 @@ def _extract_receiver_gps(
     return (lat, lon, _finite(last.get(_LOCATION_ALT_FIELD)))
 
 
+#: Most lines one poll writes about records it drops.
+KISMET_DROP_LINES_PER_POLL = 10
+
+
+class _DropLog:
+    """Logs the first few dropped records of a poll, then counts the rest."""
+
+    def __init__(self) -> None:
+        self._seen = 0
+
+    def __call__(self, level: int, msg: str, *args: Any, **kwargs: Any) -> None:
+        if not logger.isEnabledFor(level):
+            return
+        self._seen += 1
+        if self._seen <= KISMET_DROP_LINES_PER_POLL:
+            logger.log(level, msg, *args, **kwargs)
+
+    def finish(self) -> None:
+        rest = self._seen - KISMET_DROP_LINES_PER_POLL
+        if rest > 0:
+            logger.warning("%d more dropped kismet devices were not logged one by one", rest)
+
+
 def parse_kismet_device(
     raw: dict,
     *,
@@ -621,6 +650,7 @@ def parse_kismet_device(
     evidence_capture_enabled: bool = False,
     capture_gps: bool = False,
     capture_associated_bssid: bool = False,
+    drop_log: _DropLog | None = None,
 ) -> DeviceObservation | None:
     """Parse one Kismet device record, or None if it cannot be understood.
 
@@ -646,6 +676,7 @@ def parse_kismet_device(
     field — which parse correctly today — into silent drops, and the product
     would stop seeing devices Kismet reported perfectly well.
     """
+    log = drop_log or logger.log
     try:
         return _parse_kismet_device(
             raw,
@@ -654,6 +685,7 @@ def parse_kismet_device(
             evidence_capture_enabled=evidence_capture_enabled,
             capture_gps=capture_gps,
             capture_associated_bssid=capture_associated_bssid,
+            log=log,
         )
     except Exception:
         # ⚠️ The record's SHAPE, not any value out of it.
@@ -671,7 +703,8 @@ def parse_kismet_device(
             shape_hint = f"{len(raw)} keys, first: {keys}" if keys else "<unreadable>"
         except Exception:
             shape_hint = "<unreadable>"
-        logger.error(
+        log(
+            logging.ERROR,
             "dropping kismet device, parser raised on an unhandled record "
             "shape (%s) — this is a defect in the parser or a change in "
             "Kismet's output, not a normal drop",
@@ -689,6 +722,7 @@ def _parse_kismet_device(
     evidence_capture_enabled: bool = False,
     capture_gps: bool = False,
     capture_associated_bssid: bool = False,
+    log: Callable[..., None],
 ) -> DeviceObservation | None:
     raw_mac = raw.get("kismet.device.base.macaddr")
     kismet_type = raw.get("kismet.device.base.type")
@@ -709,7 +743,11 @@ def _parse_kismet_device(
             )
             if value is None
         ]
-        logger.warning("dropping kismet device, missing required field(s): %s", ", ".join(missing))
+        log(
+            logging.WARNING,
+            "dropping kismet device, missing required field(s): %s",
+            ", ".join(missing),
+        )
         return None
 
     # ⛔ isinstance BEFORE the dict lookup. Kismet is not the only writer of
@@ -721,13 +759,14 @@ def _parse_kismet_device(
     if not isinstance(kismet_type, str):
         # The TYPE is the diagnostic here; the MAC is not, and is not logged
         # by any of these drop lines.
-        logger.warning(
+        log(
+            logging.WARNING,
             "dropping kismet device, non-string type: type=%r", kismet_type
         )
         return None
     device_type = _TYPE_MAP.get(kismet_type)
     if device_type is None:
-        logger.debug("dropping kismet device, unrecognized type: type=%r", kismet_type)
+        log(logging.DEBUG, "dropping kismet device, unrecognized type: type=%r", kismet_type)
         return None
 
     # The radio family this record ARRIVED on, captured before the
@@ -765,7 +804,7 @@ def _parse_kismet_device(
     try:
         mac = normalize_mac(raw_mac)
     except (ValueError, TypeError, AttributeError):
-        logger.warning("dropping kismet device, malformed mac: %r", raw_mac)
+        log(logging.WARNING, "dropping kismet device, malformed mac: %r", raw_mac)
         return None
 
     signal = raw.get("kismet.device.base.signal")
@@ -906,7 +945,8 @@ def _parse_kismet_device(
             raw_record=raw if evidence_capture_enabled else None,
         )
     except ValidationError as e:
-        logger.warning(
+        log(
+            logging.WARNING,
             "dropping kismet device, failed validation: mac=%r: %s", raw_mac, e
         )
         return None
@@ -917,14 +957,84 @@ def _parse_kismet_device(
 KISMET_REPLY_MAX_BYTES = 64 * 1024 * 1024
 
 
-class KismetReplyTooLarge(requests.RequestException):
-    """The device reply is over KISMET_REPLY_MAX_BYTES, so the poll fails."""
+#: The same for system status and the datasource list, which are a few KiB each.
+KISMET_SMALL_REPLY_MAX_BYTES = 4 * 1024 * 1024
 
-    def __init__(self, read: int) -> None:
+#: Limits on what parsing a reply makes, counted in the body before it is parsed,
+#: as a few hundred bytes of compressed reply could otherwise become gigabytes.
+#: 64 MiB of whole device records, with their vectors and channel lists, holds
+#: about 8 million ``{``, ``[`` and ``,``, most before small numbers, and under
+#: 300,000 ``{`` and ``[``. A map or list costs far more than a number, so those
+#: have the lower limit.
+KISMET_REPLY_MAX_ITEMS = 16_000_000
+KISMET_REPLY_MAX_CONTAINERS = 1_500_000
+
+# Total time for one request: every retry, the backoff and the whole body.
+# ``timeout`` only limits each wait, so without this a reply that trickles never
+# ends. The device reply gets long enough for a full 64 MiB at under 0.5 MB/s,
+# which covers a slow Pi building it or a weak Wi-Fi link carrying it. The small
+# replies are answered from memory, so 30 s is already generous. A larger
+# configured ``timeout`` stretches both.
+KISMET_DEVICE_DEADLINE_SECONDS = 180.0
+KISMET_SMALL_DEADLINE_SECONDS = 30.0
+
+#: A request given up at its deadline can leave its thread waiting on the server.
+#: Past this many, a client refuses to start another.
+KISMET_MAX_STUCK_REQUESTS = 4
+
+
+#: Longest error or urllib3 log line passed on. Either can quote what the server
+#: sent, up to 64 KiB of it.
+KISMET_ERROR_MAX_CHARS = 200
+
+
+def _cut(text: str) -> str:
+    """``text`` within the limit, keeping both ends: the cause is often last."""
+    if len(text) <= KISMET_ERROR_MAX_CHARS:
+        return text
+    return f"{text[:130]} ... {text[-(KISMET_ERROR_MAX_CHARS - 135) :]}"
+
+
+def _cut_log_line(record: logging.LogRecord) -> bool:
+    text = record.getMessage()
+    if len(text) > KISMET_ERROR_MAX_CHARS or record.exc_info:
+        # A traceback would quote the same text again.
+        record.msg, record.args, record.exc_info = _cut(text), (), None
+    return True
+
+
+# The two that warn about a reply: retries, and headers that do not parse.
+for _name in ("urllib3.connectionpool", "urllib3.connection"):
+    logging.getLogger(_name).addFilter(_cut_log_line)
+
+
+class KismetReplyTooLarge(requests.RequestException):
+    """A reply is over its size limit, so the request fails."""
+
+    def __init__(self, read: int, limit: int | None = None, *, message: str = "") -> None:
+        limit = KISMET_REPLY_MAX_BYTES if limit is None else limit
         super().__init__(
-            f"Kismet reply is over the {KISMET_REPLY_MAX_BYTES} byte limit "
-            f"(stopped after reading {read} bytes)"
+            message
+            or f"Kismet reply is over the {limit} byte limit (stopped after reading {read} bytes)"
         )
+
+
+class KismetDeadlinePassed(requests.ReadTimeout):
+    """A request is given up at its total deadline."""
+
+    def __init__(self, seconds: float) -> None:
+        super().__init__(f"Kismet request passed its {seconds:g}s total deadline")
+        self.seconds = seconds
+
+
+class _Retry(Retry):
+    """urllib3 reads an error reply to its end before retrying. Close it first."""
+
+    def increment(self, *args: Any, **kwargs: Any) -> Retry:
+        response = kwargs.get("response")
+        if response is not None:
+            response.close()
+        return super().increment(*args, **kwargs)
 
 
 def _refuse_redirect(response: requests.Response, **_: Any) -> None:
@@ -935,17 +1045,51 @@ def _refuse_redirect(response: requests.Response, **_: Any) -> None:
         raise requests.TooManyRedirects("Exceeded 0 redirects.", response=response)
 
 
-def _read_limited(response: requests.Response) -> bytearray:
+def _read_limited(response: requests.Response, limit: int) -> bytearray:
     # length_remaining is urllib3's reading of Content-Length. It counts the bytes
     # on the wire, so it can only refuse early. The count below decides.
-    if (response.raw.length_remaining or 0) > KISMET_REPLY_MAX_BYTES:
-        raise KismetReplyTooLarge(0)
+    if (response.raw.length_remaining or 0) > limit:
+        raise KismetReplyTooLarge(0, limit)
     body = bytearray()
-    for chunk in response.iter_content(64 * 1024):
-        body += chunk
-        if len(body) > KISMET_REPLY_MAX_BYTES:
-            raise KismetReplyTooLarge(len(body))
+    try:
+        for chunk in response.iter_content(64 * 1024):
+            body += chunk
+            if len(body) > limit:
+                raise KismetReplyTooLarge(len(body), limit)
+        containers = body.count(b"{") + body.count(b"[")
+        too_many = ""
+        if containers > KISMET_REPLY_MAX_CONTAINERS:
+            too_many = f"{KISMET_REPLY_MAX_CONTAINERS} maps and lists"
+        elif containers + body.count(b",") > KISMET_REPLY_MAX_ITEMS:
+            too_many = f"{KISMET_REPLY_MAX_ITEMS} values"
+        if too_many:
+            raise KismetReplyTooLarge(
+                len(body), message=f"Kismet reply holds more than {too_many}"
+            )
+    except BaseException:
+        # The error's traceback keeps this frame, so empty the body now.
+        body.clear()
+        raise
     return body
+
+
+def _parse_reply(response: requests.Response) -> Any:
+    """The JSON of a reply already read.
+
+    Only UTF-8, UTF-16 and UTF-32 are told apart, from the first bytes, as JSON
+    allows no others. The charset the server names plays no part: some codecs
+    take hours on a few MiB. Bytes that do not decode, such as in a network
+    name, are replaced. Raises what ``response.json()`` raised.
+    """
+    body = response.content
+    text = body.decode(guess_json_utf(bytes(body[:4])) or "utf-8", "replace")
+    body.clear()  # the text is enough; do not hold both while parsing
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as e:
+        raise requests.JSONDecodeError(e.msg, e.doc, e.pos) from None
+    except RecursionError:
+        raise requests.JSONDecodeError("reply is nested too deeply", "", 0) from None
 
 
 class KismetClient:
@@ -958,18 +1102,40 @@ class KismetClient:
         # tick. Auth (4xx) failures are caller's problem — retrying won't
         # change the answer — so they are NOT in status_forcelist.
         self._session = requests.Session()
+        # Cookies a reply sets are not kept, so none is ever sent back. The API
+        # key cookie is passed with each request.
+        self._session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        # A name and password in the URL become the session's login, so that no
+        # request URL, and so no error or log line, holds them. requests sends
+        # the same Authorization header either way.
+        head, sep, rest = self.base_url.partition("://")
+        # requests ends the host part at any of these, so an "@" later on is
+        # no login.
+        netloc = re.split(r"[/?#\\]", rest, maxsplit=1)[0]
+        if "@" in netloc:
+            login, _, host = netloc.rpartition("@")
+            # Only the login is parsed here: a bad host is the request's error.
+            # A bare bracket there reads as part of an IPv6 address.
+            login = login.replace("[", "%5B").replace("]", "%5D")
+            auth = get_auth_from_url(f"http://{login}@host")
+            if any(auth):
+                self._session.auth = auth
+            self.base_url = head + sep + host + rest[len(netloc) :]
+        self._stuck: list[threading.Thread] = []
         # ⛔ No redirects. The API key rides in a per-request cookie, and
         # requests re-sends those to a redirect target on another host. Kismet
         # does not redirect its API, so a redirect is a misconfiguration or an
         # attack; TooManyRedirects surfaces it as a failed fetch (audit
         # 2026-12-12).
         self._session.max_redirects = 0
-        retry = Retry(
+        retry = _Retry(
             total=3,
             backoff_factor=0.5,
             status_forcelist=(502, 503, 504),
             allowed_methods=("GET",),
             raise_on_status=False,
+            # urllib3 would sleep for as long as the server's Retry-After says.
+            respect_retry_after_header=False,
         )
         adapter = HTTPAdapter(max_retries=retry)
         self._session.mount("http://", adapter)
@@ -990,10 +1156,14 @@ class KismetClient:
         kwargs: dict[str, Any] = {"timeout": self.timeout}
         if self.api_key:
             kwargs["cookies"] = {"KISMET": self.api_key}
-        data = self._get_limited_json(url, kwargs)
+        response = self._get(
+            url, kwargs, KISMET_REPLY_MAX_BYTES, KISMET_DEVICE_DEADLINE_SECONDS, 6
+        )
+        data = _parse_reply(response)
         if not isinstance(data, list):
             raise ValueError(f"expected list response, got {type(data).__name__}")
         results: list[DeviceObservation] = []
+        drop_log = _DropLog()
         for raw in data:
             obs = parse_kismet_device(
                 raw,
@@ -1002,22 +1172,97 @@ class KismetClient:
                 evidence_capture_enabled=evidence_capture_enabled,
                 capture_gps=capture_gps,
                 capture_associated_bssid=capture_associated_bssid,
+                drop_log=drop_log,
             )
             if obs is None:
                 if unparseable_counter is not None:
                     unparseable_counter[0] += 1
                 continue
             results.append(obs)
+        drop_log.finish()
         return results
 
-    def _get_limited_json(self, url: str, kwargs: dict[str, Any]) -> Any:
-        hooks = {"response": _refuse_redirect}
-        with self._session.get(url, stream=True, hooks=hooks, **kwargs) as response:
-            response.raise_for_status()
-            # Hand the bytes back to requests, so json() picks the encoding and
-            # raises the same errors as for a reply it read itself.
-            response._content = _read_limited(response)
-            return response.json()
+    def _get(
+        self,
+        url: str,
+        kwargs: dict[str, Any],
+        limit: int,
+        floor_seconds: float,
+        waits: int,
+    ) -> requests.Response:
+        """GET ``url`` and its body, within ``limit`` bytes and a total deadline.
+
+        The deadline is ``floor_seconds``, or ``waits`` times ``timeout`` if that
+        is longer. As in notify.py, the request runs on its own thread so the
+        caller can stop waiting; here the socket is also shut down, which ends a
+        body read at once.
+        """
+        deadline = max(floor_seconds, waits * self.timeout)
+        self._stuck = [t for t in self._stuck if t.is_alive()]
+        if len(self._stuck) >= KISMET_MAX_STUCK_REQUESTS:
+            raise requests.ConnectionError(
+                f"{len(self._stuck)} earlier Kismet requests are still running"
+            )
+        outcome: dict[str, Any] = {}
+        given_up = threading.Event()
+
+        def _on_response(response: requests.Response, **_: Any) -> None:
+            _refuse_redirect(response)
+            outcome["raw"] = response.raw
+            if given_up.is_set():
+                response.close()
+                raise requests.ReadTimeout("given up")
+
+        def _run() -> None:
+            try:
+                with self._session.get(
+                    url, stream=True, hooks={"response": _on_response}, **kwargs
+                ) as response:
+                    response.raise_for_status()
+                    # Kept on the reply, for the caller to parse.
+                    response._content = _read_limited(response, limit)
+                    # The reply refers back to ``outcome`` through its hook, so
+                    # nothing may stay there that the caller will not take out.
+                    if not given_up.is_set():
+                        outcome["response"] = response
+            except BaseException as e:  # handed to the caller below
+                outcome["error"] = e
+
+        thread = threading.Thread(target=_run, name="kismet-get", daemon=True)
+        try:
+            thread.start()
+        except RuntimeError:
+            raise requests.ConnectionError("could not start a thread for the request") from None
+        thread.join(deadline)
+        if thread.is_alive():
+            given_up.set()
+            self._stuck.append(thread)
+            try:
+                outcome["raw"].shutdown()
+            except (KeyError, ValueError, RuntimeError, OSError):
+                pass  # no reply yet, or its connection is already gone
+            raise KismetDeadlinePassed(deadline)
+        error = outcome.pop("error", None)
+        if error is None:
+            return outcome.pop("response")
+        try:
+            # A login still in the address means it did not split cleanly, and
+            # the error text may quote part of a password.
+            left = url_without_password(self.base_url) != self.base_url
+            if left and isinstance(error, requests.RequestException):
+                raise type(error)(
+                    f"{type(error).__name__} for {url_without_password(url)}",
+                    response=error.response,
+                ) from None
+            if isinstance(error, requests.RequestException) and len(str(error)) > (
+                KISMET_ERROR_MAX_CHARS
+            ):
+                raise type(error)(
+                    _cut(str(error)), response=error.response, request=error.request
+                ) from None
+            raise error
+        finally:
+            del error  # its traceback holds this frame
 
     def health_check(self) -> dict:
         url = f"{self.base_url}/system/status.json"
@@ -1025,9 +1270,10 @@ class KismetClient:
         if self.api_key:
             kwargs["cookies"] = {"KISMET": self.api_key}
         try:
-            response = self._session.get(url, **kwargs)
-            response.raise_for_status()
-            data = response.json()
+            response = self._get(
+                url, kwargs, KISMET_SMALL_REPLY_MAX_BYTES, KISMET_SMALL_DEADLINE_SECONDS, 3
+            )
+            data = _parse_reply(response)
         except requests.RequestException as e:
             # status_code is the HTTP status when Kismet actually answered
             # (e.g. 401/403 — an auth rejection retrying can't fix) and None
@@ -1079,9 +1325,10 @@ class KismetClient:
         kwargs: dict[str, Any] = {"timeout": self.timeout}
         if self.api_key:
             kwargs["cookies"] = {"KISMET": self.api_key}
-        response = self._session.get(url, **kwargs)
-        response.raise_for_status()
-        data = response.json()
+        response = self._get(
+            url, kwargs, KISMET_SMALL_REPLY_MAX_BYTES, KISMET_SMALL_DEADLINE_SECONDS, 3
+        )
+        data = _parse_reply(response)
         if not isinstance(data, list):
             raise ValueError(f"expected list response, got {type(data).__name__}")
         sources: list[dict[str, Any]] = []
@@ -1188,6 +1435,7 @@ class FakeKismetClient(KismetClient):
         unparseable_counter: list[int] | None = None,
     ) -> list[DeviceObservation]:
         results: list[DeviceObservation] = []
+        drop_log = _DropLog()
         for raw in self._fixture:
             if raw.get("kismet.device.base.last_time", 0) >= since_ts:
                 obs = parse_kismet_device(
@@ -1197,12 +1445,14 @@ class FakeKismetClient(KismetClient):
                     evidence_capture_enabled=evidence_capture_enabled,
                     capture_gps=capture_gps,
                     capture_associated_bssid=capture_associated_bssid,
+                    drop_log=drop_log,
                 )
                 if obs is None:
                     if unparseable_counter is not None:
                         unparseable_counter[0] += 1
                     continue
                 results.append(obs)
+        drop_log.finish()
         return results
 
     def health_check(self) -> dict:

@@ -41,6 +41,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A reply that never ends no longer stops polling**, and neither does an
+  error page that never ends.
+- **A small reply can no longer use gigabytes of memory** or fill the log: a
+  poll writes at most 10 lines about records it drops.
+- **A reply nested too deeply is an ordinary failed poll**, also at start.
+- **A device list that does not arrive in time sends one notification** that
+  says what to do. Error text from the server is cut to 200 characters.
+- **Passwords written in `kismet_url` or `ntfy_url` are no longer shown** in
+  logs, errors, notifications or web pages, and a malformed `ntfy_url` no
+  longer puts the topic in the log. The setup wizard says when a login is
+  stored, can remove it, and stores nothing from a page showing an address
+  that has since changed.
+- **Errors about `lynceus.yaml` give the line and column without showing the
+  line**, and a refused setting is no longer quoted back.
+- **An IPv6 `kismet_url` with `[` or `]` in its password no longer stops the
+  daemon at start.**
 - **A database upgrade survives being stopped.** If Lynceus was killed, lost
   power or ran out of disk during an upgrade, no later start could open the
   database. Each migration now happens completely or not at all, and the next
@@ -178,6 +194,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   install instead of running in it. The weekly drift check still resolves
   fresh, on purpose.
 - The build now requires `setuptools>=84.1.0`.
+- **Requests to Kismet have limits.** The device list may be at most 64 MiB and
+  the other replies 4 MiB, and no reply may hold more than 1.5 million maps and
+  lists or 16 million values (counted as brackets and commas). A device list that takes more than 180
+  seconds, or another request more than 30, is given up; raising
+  `kismet_timeout_seconds` raises both. A `Retry-After` from the server is no
+  longer waited for, and a 413 or 429 is tried once.
+- **Replies are read as UTF-8, UTF-16 or UTF-32**, whatever charset the server
+  names. A byte that does not decode, as in a network name, is replaced.
+  Cookies from a reply are not kept or sent back.
+- **Some addresses are now refused.** `kismet_url` and `ntfy_url` may not have
+  an `@` after the host part, or hold a tab or a line break (which rules out
+  writing them as a YAML `|` block). In a name or password, write `/` as `%2F`
+  and `@` as `%40`.
+- **A login written in `kismet_url` now wins over `.netrc`.** Before, `.netrc`
+  did.
+- **`urllib3` 2.6.0 or later is required.**
 
 ## [1.6.0] - 2026-12-15
 

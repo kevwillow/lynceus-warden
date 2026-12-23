@@ -37,6 +37,14 @@ from lynceus.cli.setup import (
     probe_kismet_sources,
 )
 from lynceus.config import DEFAULT_KISMET_URL
+from lynceus.redact import (
+    ADDRESS_CHANGED,
+    address_problem,
+    form_is_old,
+    login_notes,
+    submitted_url,
+    url_without_password,
+)
 from lynceus.setup.prompts import _is_valid_url
 
 if TYPE_CHECKING:
@@ -88,7 +96,8 @@ async def kismet_url_get(request: Request) -> HTMLResponse:
         request,
         "kismet_url.html",
         step_index=1,
-        kismet_url=session.answers.get("kismet_url", DEFAULT_KISMET_URL),
+        kismet_url=url_without_password(session.answers.get("kismet_url", DEFAULT_KISMET_URL)),
+        **login_notes(session.answers.get("kismet_url", "")),
         error=None,
     )
 
@@ -97,21 +106,41 @@ async def kismet_url_post(request: Request) -> HTMLResponse:
     form = await request.form()
     kismet_url = (form.get("kismet_url") or "").strip()
     session = _session(request)
+    stored = session.answers.get("kismet_url", "")
+    if form_is_old(form.get("shown_url"), stored):
+        return _render(
+            request,
+            "kismet_url.html",
+            step_index=1,
+            kismet_url=url_without_password(stored or DEFAULT_KISMET_URL),
+            **login_notes(stored),
+            error=ADDRESS_CHANGED,
+        )
+    ticked = "remove_login" in form
+    kismet_url = submitted_url(kismet_url, stored, remove_login=ticked)
     if not kismet_url:
         return _render(
             request,
             "kismet_url.html",
             step_index=1,
             kismet_url=kismet_url,
+            **login_notes(stored, box=kismet_url, ticked=ticked),
             error="URL is required.",
         )
     if not _is_valid_url(kismet_url):
+        error = "URL must include scheme (http:// or https://) and a host."
+        box = url_without_password(kismet_url)
+        problem = address_problem(kismet_url)
+        if problem:
+            # Show none of it: the box goes back to the stored address.
+            error, box = f"URL {problem}", url_without_password(stored)
         return _render(
             request,
             "kismet_url.html",
             step_index=1,
-            kismet_url=kismet_url,
-            error="URL must include scheme (http:// or https://) and a host.",
+            kismet_url=box,
+            **login_notes(stored, kismet_url, box=box, ticked=ticked),
+            error=error,
         )
     session.answers["kismet_url"] = kismet_url
     return _redirect(request, "/step/2")

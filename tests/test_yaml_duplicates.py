@@ -310,6 +310,10 @@ _EXEMPT: dict[str, str] = {
         "resolve duplicates the way the daemon's loader does; the same file is "
         "warned about by carry_forward_settings in the same run"
     ),
+    "lynceus/redact.py::load_yaml": (
+        "the shared loader: it reads nothing itself, and every function that "
+        "calls it is graded here in its own right"
+    ),
     "lynceus/redact.py::_secret_values_surviving": (
         "verifies an already-redacted string; must see the same collapsed "
         "value the daemon's loader would, not the pre-collapse text"
@@ -450,7 +454,9 @@ def _safe_load_sites() -> dict[str, bool]:
                             loads = True
                     elif isinstance(fn, ast.Name):
                         names.add(fn.id)
-                        if fn.id in aliases:
+                        # redact.load_yaml is safe_load for another module,
+                        # so whoever calls it is graded like any other loader.
+                        if fn.id in aliases or fn.id == "load_yaml":
                             loads = True
             if loads:
                 sites[f"{rel}::{label}"] = bool(names & reporters)

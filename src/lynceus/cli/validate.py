@@ -50,6 +50,7 @@ from .. import __version__, paths
 from ..allowlist import Allowlist, _load_primary
 from ..cli.import_argus import DEFAULT_CATEGORY_SEVERITIES
 from ..config import Config, load_config
+from ..redact import load_yaml
 from ..rules import (
     RuntimeSeverityOverride,
     load_ruleset,
@@ -260,7 +261,7 @@ def _try_load_yaml(path: Path) -> tuple[Any, Issue | None]:
     """
     try:
         with open(path, encoding="utf-8") as fh:
-            data = yaml.safe_load(fh)
+            data = load_yaml(fh)
     except yaml.YAMLError as exc:
         line = _yaml_parse_error_line(exc)
         return None, Issue(

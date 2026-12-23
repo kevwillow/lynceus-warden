@@ -19,6 +19,8 @@ import getpass
 import re
 from urllib.parse import urlsplit
 
+from lynceus.redact import address_problem, url_without_password
+
 # --- Free-form prompts -----------------------------------------------------
 
 
@@ -83,7 +85,12 @@ def _is_valid_url(value: str) -> bool:
     ``requests.get`` and surface a cryptic ``MissingSchema`` traceback —
     never see an invalid URL. Belt; the config-layer validator is suspenders.
     """
-    parts = urlsplit(value)
+    if address_problem(value):
+        return False
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return False
     return parts.scheme in ("http", "https") and bool(parts.netloc)
 
 
@@ -110,7 +117,12 @@ def prompt_url(
             return value
         if _is_valid_url(value):
             return value
-        print(f"✗ URL must include a scheme (http:// or https://). You typed: {value}")
+        problem = address_problem(value)
+        if problem:
+            print(f"✗ URL {problem}")
+            continue
+        shown = url_without_password(value)
+        print(f"✗ URL must include a scheme (http:// or https://). You typed: {shown}")
     raise _URLPromptAborted()
 
 
