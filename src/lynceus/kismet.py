@@ -948,6 +948,14 @@ class KismetReplyTooLarge(requests.RequestException):
         )
 
 
+class KismetDeadlinePassed(requests.ReadTimeout):
+    """A request is given up at its total deadline."""
+
+    def __init__(self, seconds: float) -> None:
+        super().__init__(f"Kismet request passed its {seconds:g}s total deadline")
+        self.seconds = seconds
+
+
 class _Retry(Retry):
     """urllib3 reads an error reply to its end before retrying. Close it first."""
 
@@ -1124,7 +1132,7 @@ class KismetClient:
                 outcome["raw"].shutdown()
             except (KeyError, ValueError, RuntimeError, OSError):
                 pass  # no reply yet, or its connection is already gone
-            raise requests.ReadTimeout(f"Kismet request passed its {deadline:g}s total deadline")
+            raise KismetDeadlinePassed(deadline)
         error = outcome.pop("error", None)
         if error is None:
             return outcome.pop("response")

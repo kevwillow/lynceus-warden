@@ -29,6 +29,7 @@ from .kismet import (
     KISMET_REPLY_MAX_BYTES,
     FakeKismetClient,
     KismetClient,
+    KismetDeadlinePassed,
     KismetReplyTooLarge,
 )
 from .notify import (
@@ -3314,6 +3315,7 @@ class Poller:
         self._recovery_notice: _Notice | None = None
         #: Set from the first too-large reply until a poll works again.
         self._too_large_notice: _Notice | None = None
+        self._too_slow_notice: _Notice | None = None
         # Rule_type snooze suppression accumulator. Cumulative across
         # poll cycles; flushed to an INFO summary every
         # SUPPRESSION_LOG_INTERVAL_SECONDS. Initialized to "log on the
@@ -3675,7 +3677,11 @@ class Poller:
             time.sleep(1)
 
     def _note_kismet_poll_result(
-        self, poll_failed: bool, *, reply_too_large: bool = False
+        self,
+        poll_failed: bool,
+        *,
+        reply_too_large: bool = False,
+        reply_deadline: float | None = None,
     ) -> None:
         """Drive the runtime Kismet-loss paired alert state machine for one tick.
 
@@ -3683,8 +3689,9 @@ class Poller:
         ``RUNTIME_KISMET_LOSS_THRESHOLD`` consecutive failed ticks confirm
         Kismet is genuinely gone, and exactly one paired "reachable again"
         alert on the next good tick — but only if a "down" was sent. Never
-        repeats while down. A reply over the size limit gets its own notice,
-        once until a poll works again. Each notice gets one attempt per tick
+        repeats while down. A reply over the size limit, and a device reply that
+        passes its total time, each get their own notice, once until a poll
+        works again. Each notice gets one attempt per tick
         and NOTIFY_MAX_ATTEMPTS in all. None of this state survives a restart.
 
         Called ONLY from ``run_forever``, never from ``_startup_health_check``
@@ -3719,6 +3726,7 @@ class Poller:
             self._kismet_down_attempts = 0
             self._consecutive_poll_failures = 0
             self._too_large_notice = None
+            self._too_slow_notice = None
             if self._recovery_notice is not None:
                 self._recovery_notice.try_send(self.notifier)
             return
@@ -3736,6 +3744,19 @@ class Poller:
                     "sent the reply-too-large notification",
                 )
             self._too_large_notice.try_send(self.notifier)
+            return
+        if reply_deadline is not None:
+            # As above: not a recovery, and not counted as unreachable.
+            if self._too_slow_notice is None:
+                self._too_slow_notice = _Notice(
+                    "Lynceus: Kismet reply too slow",
+                    "Kismet's device list did not arrive within "
+                    f"{reply_deadline:g} seconds, so the poll fails. Lynceus sees no "
+                    "new Wi-Fi devices until this ends. To allow more time, set "
+                    f"kismet_timeout_seconds higher than {reply_deadline / 6:g} (up to 120).",
+                    "sent the reply-too-slow notification",
+                )
+            self._too_slow_notice.try_send(self.notifier)
             return
         self._consecutive_poll_failures += 1
         if self._kismet_down_alerted:
@@ -3895,6 +3916,7 @@ class Poller:
                 # the DB before the signal is re-raised.
                 poll_failed = False
                 reply_too_large = False
+                reply_deadline = None
                 try:
                     self._maybe_reload_allowlist()
                     now_ts = int(time.time())
@@ -3927,12 +3949,16 @@ class Poller:
                     logger.error("poll_once raised; continuing", exc_info=True)
                     poll_failed = True
                     reply_too_large = isinstance(exc, KismetReplyTooLarge)
+                    if isinstance(exc, KismetDeadlinePassed):
+                        reply_deadline = exc.seconds
                 # Runtime Kismet-loss paired alert (0.9.1). Guarded separately
                 # so a misbehaving notifier can't kill the poll loop — the same
                 # loop-survival invariant the poll_once boundary above protects.
                 try:
                     self._note_kismet_poll_result(
-                        poll_failed, reply_too_large=reply_too_large
+                        poll_failed,
+                        reply_too_large=reply_too_large,
+                        reply_deadline=reply_deadline,
                     )
                 except Exception:
                     logger.error(
