@@ -195,7 +195,7 @@ def test_processes_upgrading_together_leave_the_database_whole(tmp_path, version
         build_old(path, version)
     Database(str(alone)).close()
 
-    children = [start(SLOW_UPGRADE, shared) for _ in range(3)]
+    children = [start(SLOW_UPGRADE, shared) for _ in range(4)]
     for child in children:
         wait_for_line(child, child.stdout, "ready")
     for child in children:
