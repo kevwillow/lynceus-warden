@@ -1618,7 +1618,7 @@ links, the RSSI history order and the co-observer `over_cap` count.
 
 - **The BLE bridge skips `min_rssi` and the `kismet_sources` filter** (glm 7). Both run only in
   `poll_once` (`poller.py` around line 2243); the bridge calls `process_observation` directly
-  (`bridges/ble.py` around line 448). `ble_bridge_checks.py` warns that `kismet_sources` will drop
+  (`bridges/ble.py` around line 508). `ble_bridge_checks.py` warns that `kismet_sources` will drop
   bridge observations, which it does not. Turning the source gate on changes live BLE behaviour
   for anyone relying on the skip, and home presence needs an RSSI floor on this same path, so
   design them together.
@@ -1713,6 +1713,12 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
 - **With browser text at 150% or more, `/settings` still scrolls sideways at 390 px** (421 px wide at
   150%). Long setting names in the "severity overrides" list are `code` in an `li`, and the wrapping
   rule covers only `p code`. Possible fix, not tried: `.settings-card :is(p, li) code`.
+
+## Bluetooth bridge at stop (2026-12-22)
+
+- **BLE bridge at stop.** A watchful escalation held back is sent only when the device is seen again.
+  A held-back send uses an attempt, so an alert with 3 failed attempts is never pushed. A long
+  database lock can lose devices with no log line.
 
 ## Full export and GPS with every sighting (2026-12-21)
 

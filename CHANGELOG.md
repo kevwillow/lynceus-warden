@@ -89,6 +89,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   bundle, or one with added or missing files, is now refused. The new bundle is
   built first, so a failed write keeps the old one. New bundle folders are
   private (0700).
+- **The Bluetooth bridge keeps what it heard.** A device that cannot be stored is
+  tried again on the next flush. A locked database costs it nothing; after three
+  other failures it is given up. A hanging ntfy no longer costs devices at stop:
+  no push starts more than 3 seconds after the bridge is told to stop.
 
 ### Changed
 
