@@ -458,8 +458,17 @@ prior user-install can leave residual `0600 root:root` bits.
 **Fix:**
 
 ```sh
+sudo systemctl stop lynceus lynceus-ui
+pgrep -u lynceus
+```
+
+That stops Lynceus before changing its files. The second command must print
+nothing. Then:
+
+```sh
 sudo chown -R root:lynceus /etc/lynceus
 sudo chmod 0750 /etc/lynceus
+sudo find /etc/lynceus -type d -exec chmod 0750 {} +
 sudo find /etc/lynceus -type f -exec chmod 0640 {} +
 sudo chown -R lynceus:lynceus /var/lib/lynceus /var/log/lynceus
 sudo systemctl restart lynceus lynceus-ui
