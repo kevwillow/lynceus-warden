@@ -32,6 +32,11 @@ from .casefile.query import BadValue, check_times
 from .csv_safety import csv_safe_cell
 from .db import Database, export_query
 
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+
 #: The web download is refused above either of these and points to the CLI. The
 #: first is checked before any work; the second catches rows that are few but huge.
 MAX_WEB_ROWS = 200_000
@@ -321,6 +326,59 @@ def _listing(root: Path) -> dict:
     return found
 
 
+def _lock(folder: Path, *, shared: bool = False) -> int | None:
+    """Lock a work folder, so that another run can tell it is in use.
+
+    A run holds its own, and the kernel lets go when the run dies. None where
+    there are no such locks, and for ``shared``, which does not wait, when the
+    folder is in use.
+    """
+    if fcntl is None:
+        return None
+    try:
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB if shared else fcntl.LOCK_EX)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _is_empty_folder(path: Path) -> bool:
+    try:
+        return not path.is_symlink() and not any(path.iterdir())
+    except OSError:  # not a folder, or one this user cannot read
+        return False
+
+
+def kept_exports(out_dir) -> list[Path]:
+    """Earlier exports still in a hidden folder under ``out_dir``.
+
+    A run that was killed, or could not put one back, leaves them. This only
+    looks. A folder that a running export holds is not listed, and on Windows,
+    which has no such lock, nothing is.
+    """
+    try:
+        works = sorted(Path(os.path.abspath(out_dir)).glob(".lynceus-export-*"))
+    except OSError:  # the export itself says what is wrong with the folder
+        return []
+    found = []
+    for work in works:
+        lock = _lock(work, shared=True)
+        if lock is None:
+            continue
+        try:
+            old = work / "old"
+            if os.path.lexists(old) and not _is_empty_folder(old):
+                found.append(old)
+        finally:
+            os.close(lock)
+    return found
+
+
 def _move_to_free_name(src: Path, dst: Path) -> None:
     """Rename ``src`` to ``dst``, but only if nothing is there.
 
@@ -371,7 +429,8 @@ def write_directory(
 
     Built beside its final name and moved into place whole, so a full disk
     leaves no half-written export. ``overwrite`` replaces an earlier export and
-    nothing else: a directory holding any other file or folder is refused.
+    nothing else: a directory holding any other file or folder is refused. An
+    empty folder under the name counts as free.
 
     The earlier export is deleted only once the new one stands under its final
     name. If the swap fails and the earlier one cannot be moved back, it stays
@@ -379,13 +438,14 @@ def write_directory(
     """
     out_dir = Path(out_dir)
     root = out_dir / bundle_name(now_ts)
-    if os.path.lexists(root):
+    if os.path.lexists(root) and not _is_empty_folder(root):
         ours = _is_our_bundle(root)
         if not (overwrite and ours):
             raise BundleExists(root, ours=ours)
     out_dir.mkdir(parents=True, exist_ok=True)
     # mkdtemp makes it 0700: this is personal data.
     work = Path(tempfile.mkdtemp(prefix=f".{root.name}-", dir=out_dir))
+    lock = _lock(work)
     new, old = work / "new", work / "old"
     built, installed = None, False
     # Two layers, so a signal that cuts the cleanup short still reaches the
@@ -403,6 +463,8 @@ def write_directory(
             new.chmod(0o700)
             built = new.stat()
             try:
+                with contextlib.suppress(OSError):
+                    root.rmdir()  # goes only if it is an empty folder
                 if overwrite and os.path.lexists(root):
                     # Look again: it may have changed while the new one was built.
                     # Hashed here, while it still has its name. Once moved aside it
@@ -440,6 +502,10 @@ def write_directory(
             except BaseException:  # a signal during the cleanup: finish it first
                 shutil.rmtree(doomed, ignore_errors=True)
                 raise
+            finally:
+                # In here, so that a signal cannot cost the line below.
+                if lock is not None:
+                    os.close(lock)
     finally:
         try:
             _say_if_kept(old, installed)

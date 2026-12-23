@@ -1041,3 +1041,126 @@ def test_a_reused_inode_number_is_not_taken_for_the_new_export(db, tmp_path, mon
         export_all.write_directory(db, out, now_ts=NOW, overwrite=True)
     assert isinstance(exc.value, export_all.OldExportKept)
     assert _tree(_kept(out) / "old") == before
+
+
+# --- what a stopped run left behind ------------------------------------------
+
+
+def _run_line(tmp_path, out, capsys, *flags):
+    code = cli.main(["--db", str(tmp_path / "x.db"), "--out", str(out), *flags])
+    return code, capsys.readouterr().err.splitlines()
+
+
+def _leave_one(out, name="lynceus-export-2025-12-31"):
+    """A hidden folder as a killed run leaves it."""
+    old = out / f".{name}-abc123" / "old"
+    (old / "data").mkdir(parents=True)
+    (old / "data" / "alerts.csv").write_text("kept")
+    return old
+
+
+@pytest.mark.parametrize("flags", [["--force"], []], ids=["--force", "refused"])
+def test_every_hidden_export_is_named_and_left_as_it_is(db, tmp_path, capsys, flags):
+    out, root = _out(tmp_path)
+    kept = [_leave_one(out), _leave_one(out, "lynceus-export-2025-11-30")]
+    before = [_tree(p.parent) for p in kept]
+    capsys.readouterr()
+    code, lines = _run_line(tmp_path, out, capsys, *flags)
+    assert code == (0 if flags else 1)
+    for old in kept:
+        assert sum(str(old) in line for line in lines) == 1
+    assert len(lines) == (2 if flags else 3)
+    assert [_tree(p.parent) for p in kept] == before
+
+
+def test_the_path_named_is_the_whole_one(db, tmp_path, capsys, monkeypatch):
+    out, _ = _out(tmp_path)
+    old = _leave_one(out)
+    monkeypatch.chdir(tmp_path)
+    capsys.readouterr()
+    code, lines = _run_line(tmp_path, "out", capsys, "--force")
+    assert code == 0 and str(old) in lines[0]
+
+
+def test_a_folder_a_running_export_is_using_is_not_named(db, tmp_path, monkeypatch):
+    out, root, _ = _earlier(db, tmp_path)
+    real, seen = Path.rename, []
+
+    def rename(self, target):
+        result = real(self, target)
+        if self == root:  # the earlier export is aside and this run is alive
+            seen.append(export_all.kept_exports(out))
+        return result
+
+    monkeypatch.setattr(Path, "rename", rename)
+    export_all.write_directory(db, out, now_ts=NOW, overwrite=True)
+    assert seen == [[]]
+
+
+def test_the_folder_is_let_go_when_a_run_ends_with_one_kept(db, tmp_path, monkeypatch):
+    out, _, _ = _earlier(db, tmp_path)
+    _fail_renames(monkeypatch, 2, 3)
+    with pytest.raises(export_all.OldExportKept):
+        export_all.write_directory(db, out, now_ts=NOW, overwrite=True)
+    assert export_all.kept_exports(out) == [_kept(out) / "old"]
+
+
+@pytest.mark.parametrize("after", [("rename", 1), ("mkdir", 1)], ids=["aside", "stand-in"])
+def test_after_kill_9_the_next_run_names_the_hidden_export(db, tmp_path, capsys, after):
+    out, root, before = _earlier(db, tmp_path)
+    op, n = after
+    script = f"""
+import os, signal
+from pathlib import Path
+from lynceus import export_all
+from lynceus.cli import export_all as cli
+
+real, calls = Path.{op}, []
+
+def step(self, *a, **k):
+    result = real(self, *a, **k)
+    if str(self) == {str(root)!r}:
+        os.kill(os.getpid(), signal.SIGKILL)
+    return result
+
+Path.{op} = step
+cli.time.time = lambda: {NOW}
+cli.main(["--db", {str(tmp_path / "x.db")!r}, "--out", {str(out)!r}, "--force"])
+"""
+    assert subprocess.run([sys.executable, "-c", script], check=False).returncode == -9
+    old = _kept(out) / "old"
+    assert _tree(old) == before
+    capsys.readouterr()
+    code, lines = _run_line(tmp_path, out, capsys, "--force")
+    assert code == 0, lines
+    assert len(lines) == 1 and str(old) in lines[0]
+    assert _tree(old) == before
+
+
+@pytest.mark.parametrize("flags", [["--force"], []], ids=["--force", "plain"])
+def test_an_empty_folder_under_the_name_counts_as_free(db, tmp_path, monkeypatch, flags):
+    _cli_day(monkeypatch)
+    out = tmp_path / "out"
+    root = out / export_all.bundle_name(NOW)
+    root.mkdir(parents=True)
+    assert cli.main(["--db", str(tmp_path / "x.db"), "--out", str(out), *flags]) == 0
+    assert export_all._is_our_bundle(root)
+    assert [p.name for p in out.iterdir()] == [root.name]
+
+
+@pytest.mark.parametrize("kind", ["file", "link to an empty folder", "folder with a folder"])
+def test_anything_else_under_the_name_is_still_refused(db, tmp_path, monkeypatch, kind):
+    _cli_day(monkeypatch)
+    out = tmp_path / "out"
+    out.mkdir()
+    root = out / export_all.bundle_name(NOW)
+    if kind == "file":
+        root.write_text("theirs")
+    elif kind == "folder with a folder":
+        (root / "theirs").mkdir(parents=True)
+    else:
+        (tmp_path / "empty").mkdir()
+        root.symlink_to(tmp_path / "empty")
+    before = _tree(root), os.lstat(root).st_ino
+    assert _force(tmp_path, out) == 1
+    assert (_tree(root), os.lstat(root).st_ino) == before

@@ -16,7 +16,7 @@ from pathlib import Path
 from .. import paths
 from ..casefile.query import BadValue
 from ..db import Database, is_lynceus_database
-from ..export_all import BundleExists, write_directory
+from ..export_all import BundleExists, kept_exports, write_directory
 from .export_case import _parse_date, _parse_until, run_with_cleanup_on_signals
 
 PROG = "lynceus-export-all"
@@ -93,6 +93,11 @@ def _run(argv: list[str] | None) -> int:
         return _fail("--since is after --until")
 
     out_dir = (args.out or Path.cwd()).expanduser()
+    for old in kept_exports(out_dir):
+        print(
+            f"{PROG}: an earlier export is still in {old}. Nothing was done to it.",
+            file=sys.stderr,
+        )
     db = None
     try:
         try:
