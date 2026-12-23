@@ -767,6 +767,8 @@ def test_an_account_is_stopped_at_a_folder_that_is_not_its_own(open_box):
 def test_an_account_is_stopped_at_a_home_of_roots(open_box):
     box = open_box
     box.user_install()
+    for child in (box.tmp / "home").iterdir():  # all the account's but the home
+        _give(child)
     for name in ("rm", "rmdir"):  # as _as_account does, before the snapshot
         (box.bin / name).unlink()
     before = box.snapshot()
