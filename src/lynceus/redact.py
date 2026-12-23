@@ -83,9 +83,16 @@ def submitted_url(typed: str, stored: str, *, remove_login: bool = False) -> str
 AT_SIGN_ADVICE = "has an @ after the host. In a name or password write / as %2F and @ as %40."
 
 
+def address_problem(url: str) -> str | None:
+    """Why ``url`` is refused without being shown, or None."""
+    if any(c in url for c in "\t\r\n"):
+        return "holds a tab or a line break."
+    return AT_SIGN_ADVICE if at_sign_after_host(url) else None
+
+
 def at_sign_after_host(url: str) -> bool:
     """True for an "@" past the host part, the sign of an unencoded password."""
-    rest = url.partition("://")[2]
+    rest = url.partition("//")[2]
     host = re.split(r"[/?#\\]", rest, maxsplit=1)[0]
     return "@" in rest[len(host) :]
 
@@ -99,13 +106,15 @@ class HidesPassword(str):
     """
 
     def __str__(self) -> str:
-        return url_without_password(self)
+        # Handed on as a plain str: url_without_password can return what it is
+        # given, which would bring str() and repr() back here.
+        return url_without_password(str.__str__(self))
 
     def __repr__(self) -> str:
-        return repr(url_without_password(self))
+        return repr(str(self))
 
     def __format__(self, spec: str) -> str:
-        return format(url_without_password(self), spec)
+        return format(str(self), spec)
 
 
 def redact_topic_in_url(url: str | None) -> str:

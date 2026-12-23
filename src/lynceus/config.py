@@ -11,9 +11,8 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 from lynceus.redact import (
-    AT_SIGN_ADVICE,
     HidesPassword,
-    at_sign_after_host,
+    address_problem,
     load_yaml,
     url_without_password,
 )
@@ -45,8 +44,9 @@ def _validate_url_scheme_and_host(value: str, field_name: str) -> None:
     poll time rather than a clear validation error at config load.
     """
     # Checked first: such a value must not be quoted by the message below.
-    if at_sign_after_host(value):
-        raise ValueError(f"{field_name} {AT_SIGN_ADVICE}")
+    problem = address_problem(value)
+    if problem:
+        raise ValueError(f"{field_name} {problem}")
     try:
         parts = urlsplit(value)
     except ValueError:

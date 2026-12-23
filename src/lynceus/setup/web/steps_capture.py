@@ -32,8 +32,7 @@ from lynceus.cli.setup import (
     probe_ntfy,
 )
 from lynceus.redact import (
-    AT_SIGN_ADVICE,
-    at_sign_after_host,
+    address_problem,
     login_notes,
     redact_topic_in_url,
     submitted_url,
@@ -159,9 +158,10 @@ async def ntfy_url_post(request: Request) -> HTMLResponse:
     if not _is_valid_url(ntfy_url):
         error = "URL must include scheme (http:// or https://) and a host."
         box = url_without_password(ntfy_url)
-        if at_sign_after_host(ntfy_url):
+        problem = address_problem(ntfy_url)
+        if problem:
             # Show none of it: the box goes back to the stored address.
-            error, box = f"URL {AT_SIGN_ADVICE}", url_without_password(stored)
+            error, box = f"URL {problem}", url_without_password(stored)
         return _render(
             request,
             "ntfy_url.html",
