@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import gc
 import tracemalloc
 
@@ -17,13 +16,14 @@ MIB = 1024 * 1024
 BODY = b"[" + b" " * (8 * MIB) + b"]"
 
 
-def _reply(head: bytes, body: bytes, *, then_stall: bool = False):
+def _reply(head: bytes, body: bytes, *, then_trickle: bool = False):
     data = head + body
 
     def reply(conn, stop):
         conn.sendall(data)
-        if then_stall:
-            stop.wait(5)
+        # Each wait is short, so only the total deadline can end the read.
+        while then_trickle and not stop.wait(0.05):
+            conn.sendall(b" ")
 
     return reply
 
@@ -32,11 +32,11 @@ CASES = {
     "healthy": (_reply(_head("200 OK", f"Content-Length: {len(BODY)}"), BODY), 64 * MIB),
     "over-limit": (_reply(_head(), BODY), 4 * MIB),
     "cut-off": (
-        _reply(_head("200 OK", f"Content-Length: {len(BODY) + 1}"), BODY, then_stall=True),
+        _reply(_head("200 OK", f"Content-Length: {2 * len(BODY)}"), BODY, then_trickle=True),
         64 * MIB,
     ),
     # Shut down mid-body, a reply with no length reads as one that ended.
-    "cut-off-no-length": (_reply(_head(), BODY, then_stall=True), 64 * MIB),
+    "cut-off-no-length": (_reply(_head(), BODY, then_trickle=True), 64 * MIB),
 }
 
 
@@ -52,8 +52,11 @@ def test_no_reply_body_is_left_after_a_poll(case, monkeypatch):
         tracemalloc.start()
         try:
             for _ in range(3):
-                with contextlib.suppress(requests.RequestException, ValueError):
+                try:
                     client.get_devices_since(0)
+                except (requests.RequestException, ValueError) as e:
+                    if case.startswith("cut"):
+                        assert "total deadline" in str(e)
                 for thread in client._stuck:
                     thread.join(3)
             left = tracemalloc.get_traced_memory()[0]
