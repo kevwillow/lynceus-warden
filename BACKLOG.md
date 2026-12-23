@@ -1721,8 +1721,16 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
   scanner's. Unmeasured; check on a rig with a Remote ID drone before relying on one of those rows.
 - **`/export.zip` holds the web UI's database lock while it builds.** 4 to 9 seconds at the row cap on
   a desktop, unmeasured on a Pi. Other pages wait; the daemon does not.
-- **`lynceus-export-case` on a database it cannot write ends in a traceback**, and its `--force` still
-  replaces any folder of the same name that holds a `manifest.json`. `lynceus-export-all` handles both.
+- **`lynceus-export-all --force`: if the new export cannot be moved into place and the old one cannot
+  be moved back, the cleanup deletes the old one.** This also happens when another process takes the
+  name mid-swap (`export_all.write_directory`).
+- **`lynceus-export-all --force`: an empty folder added inside an export is not noticed**, and is
+  deleted with it (`export_all._is_our_bundle`).
+- **`lynceus-export-all` ends in a traceback** on a database with a damaged schema page
+  (`UnicodeDecodeError`) and on one in a folder the user cannot enter (`PermissionError`)
+  (`cli/export_all.py`).
+- **`lynceus-export-case`: a wrong kind of value in a healthy database**, such as text in `alerts.ts`
+  or infinity in `sightings.ts`, still ends in a traceback (`casefile/query.py`, `db.py`).
 - **The settings page shows a future-dated position as the newest** without the clock warning that the
   exports give.
 
