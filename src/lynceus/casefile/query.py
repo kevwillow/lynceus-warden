@@ -110,6 +110,22 @@ class BadValue(HTTPException):
 
 _IN_WINDOW = "(:since IS NULL OR ts >= :since) AND (:until IS NULL OR ts <= :until)"
 
+
+def check_times(conn, table: str, where: str = "1", params: dict | None = None) -> None:
+    """Raise ``BadValue`` for a ``ts`` that is text, a blob or infinity.
+
+    Such a time is inside no date window, so an export with dates would leave the
+    row out without a word. This looks at every row that matches ``where``.
+    """
+    # SQLite sorts text and blobs above every number. Asked as two ranges, the
+    # index on ts answers without reading the good rows.
+    for bad_end in ("ts >= 9e999", "ts <= -9e999"):
+        bad = conn.execute(
+            f"SELECT id FROM {table} WHERE {bad_end} AND ({where}) LIMIT 1", params or {}
+        ).fetchone()
+        if bad is not None:
+            raise BadValue(table, bad[0], "ts")
+
 #: Every number column a case file reads: table, the column that names a row,
 #: the columns, and which rows.
 _NUMBER_COLUMNS = (
@@ -138,6 +154,8 @@ def _check_numbers(conn, mac: str, since_ts, until_ts) -> None:
     or worse, in a wrong document: text rounds to 0.0 as a position.
     """
     params = {"mac": mac, "since": since_ts, "until": until_ts}
+    for table in ("sightings", "alerts"):
+        check_times(conn, table, "mac = :mac", params)
     for table, key, columns, where in _NUMBER_COLUMNS:
         for column in columns:
             bad = conn.execute(

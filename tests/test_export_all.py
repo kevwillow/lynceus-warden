@@ -813,3 +813,32 @@ def test_the_web_export_says_what_is_wrong(web, value):
     assert r.status_code == 500
     assert r.headers["content-type"].startswith("text/html")
     assert "column ts" in r.text and "content-disposition" not in r.headers
+
+
+# --- a time that is not a number is inside no date window ----------------------
+
+_BAD = ["yesterday", b"x", math.inf, -math.inf]
+_DATES = [{}, {"since": "2000-01-01"}, {"until": "2100-01-01"}]
+
+
+@pytest.mark.parametrize("dates", _DATES, ids=["all", "since", "until"])
+@pytest.mark.parametrize("value", _BAD, ids=["text", "blob", "inf", "-inf"])
+@pytest.mark.parametrize("table", ["sightings", "alerts"])
+def test_a_bad_time_is_found_with_any_window(db, web, tmp_path, capsys, table, value, dates):
+    _spoil(tmp_path / "x.db", table, "ts", value)
+    flags = [a for k, v in dates.items() for a in (f"--{k}", v)]
+    out = tmp_path / "out"
+    err = _one_line(["--db", str(tmp_path / "x.db"), "--out", str(out), *flags], capsys)
+    assert f"table {table}" in err and "column ts" in err
+    assert list(out.iterdir()) == []
+
+    _spoil(web.app.state.db._path, table, "ts", value)
+    r = web.get("/export.zip", params=dates)
+    assert r.status_code == 500 and "column ts" in r.text
+    assert "content-disposition" not in r.headers
+
+
+def test_a_time_past_any_date_names_the_device_it_was_summed_from(db, tmp_path, capsys):
+    _spoil(tmp_path / "x.db", "sightings", "ts", 10**15)
+    err = _one_line(["--db", str(tmp_path / "x.db"), "--out", str(tmp_path / "out")], capsys)
+    assert f"table sightings, row of device {A}, column ts" in err

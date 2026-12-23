@@ -318,3 +318,15 @@ def test_the_smallest_integer_is_still_a_number(seeded, tmp_path, capsys):
     """SQLite's abs() overflows on it."""
     _spoil(seeded, "sightings", "rssi", -(2**63))
     assert main(_args(seeded, tmp_path)) == 0, capsys.readouterr().err
+
+
+@pytest.mark.parametrize("dates", [[], ["--since", "2000-01-01"], ["--until", "2100-01-01"]],
+                         ids=["all", "since", "until"])
+@pytest.mark.parametrize("value", ["yesterday", b"x", math.inf, -math.inf],
+                         ids=["text", "blob", "inf", "-inf"])
+@pytest.mark.parametrize("table", ["sightings", "alerts"])
+def test_a_bad_time_is_found_with_any_window(seeded, tmp_path, capsys, table, value, dates):
+    _spoil(seeded, table, "ts", value)
+    err = _one_line_failure([*_args(seeded, tmp_path), *dates], capsys)
+    assert f"table {table}" in err and "column ts" in err
+    assert not (tmp_path / "cases").exists()

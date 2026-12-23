@@ -27,7 +27,7 @@ from pathlib import Path
 
 from . import __version__
 from .casefile.manifest import manifest_from_hashes
-from .casefile.query import BadValue
+from .casefile.query import BadValue, check_times
 from .csv_safety import csv_safe_cell
 from .db import Database, export_query
 
@@ -223,6 +223,8 @@ def _write_bundle(db, open_file, *, now_ts, since_ts, until_ts, max_bytes=None) 
     # One read transaction, so the daemon writing meanwhile cannot leave a
     # sighting in one file whose device is missing from another.
     with db.unit(readonly=True) as conn:
+        for table in ("sightings", "alerts"):
+            check_times(conn, table)
         for table in _TABLES:
             name = f"data/{table}.csv"
             with open_file(name) as fh:
