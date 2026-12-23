@@ -63,13 +63,26 @@ def _redirector(to_port):
     )
 
 
-def test_kismet_does_not_carry_its_api_key_through_a_redirect(target):
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda c: c.get_devices_since(0),
+        lambda c: c.list_sources(),
+        lambda c: c.health_check(),
+    ],
+    ids=["get_devices_since", "list_sources", "health_check"],
+)
+def test_kismet_does_not_carry_its_api_key_through_a_redirect(target, call):
     to_port, seen_at_target = target
     srv, port, _ = _redirector(to_port)
     try:
         client = KismetClient(f"http://127.0.0.1:{port}", api_key="SECRETKEY", timeout=5.0)
-        with pytest.raises(requests.exceptions.RequestException):
-            client.get_devices_since(0)
+        try:
+            result = call(client)
+        except requests.exceptions.RequestException:
+            pass
+        else:  # health_check reports a failure instead of raising
+            assert result["reachable"] is False
     finally:
         srv.close()
     assert seen_at_target == [], "the request followed the redirect"
