@@ -764,6 +764,17 @@ def test_an_account_is_stopped_at_a_folder_that_is_not_its_own(open_box):
     assert f"{home / '.local/bin'} belongs to another account" in r.stderr
 
 
+def test_an_account_is_stopped_at_a_home_of_roots(open_box):
+    box = open_box
+    box.user_install()
+    for name in ("rm", "rmdir"):  # as _as_account does, before the snapshot
+        (box.bin / name).unlink()
+    before = box.snapshot()
+    r = _as_account(box, "--uninstall", "--user")
+    _refused(box, r, before)
+    assert "sudo -u root -H env HOME=" in r.stderr
+
+
 def test_root_uninstalls_from_its_own_home_as_before(box):
     mine = box.user_install()
     r = box.run("--uninstall", "--user", "--purge", script=box.install_sh)
@@ -877,7 +888,7 @@ def test_a_lock_file_that_goes_away_is_made_again_for_its_owner_only(box):
         'if [[ "$0" == */install.sh ]]; then\n'
         "    set -T\n"
         f'    gone="{box.root / _LOCK}"\n'
-        """    trap '[[ $BASH_COMMAND != "umask 077" ]] || command rm -f "$gone"' DEBUG\n"""
+        """    trap '[[ $BASH_COMMAND != mask=* ]] || command rm -f "$gone"' DEBUG\n"""
         "fi\n"
     )
     old = os.umask(0)
