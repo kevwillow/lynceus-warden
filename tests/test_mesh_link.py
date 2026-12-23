@@ -1036,6 +1036,9 @@ def test_a_clock_jump_does_not_end_the_retries_early(db, jump, at):
     clock.jump = jump
     _step_until(b, clock, T + ttl - 60)
     assert _state(db)[0][1] == "sent"
+    if jump < 0:  # by the wall clock the alert is still young
+        _step_until(b, clock, T + ttl + 1000)
+        assert _state(db)[0][1] == "sent"
     # It still ends: after the time limit, or later when the clock went back.
     _step_until(b, clock, T + ttl + max(0, -jump) + 1000)
     assert _state(db)[0][:2] == (alert_id, "expired")
@@ -1133,19 +1136,28 @@ def test_an_outpost_never_heard_is_reported_once(store, clock, caplog):
     assert "o2: no heartbeat for" not in caplog.text
 
 
-def test_never_heard_is_not_reported_again_after_a_restart(store, clock):
-    c, radio, notifier = _listening(store, clock, keys={"o2": OTHER_KEY})
+def test_never_heard_is_not_reported_again_after_a_restart(tmp_path, clock):
+    def started():
+        """A new process over the same file."""
+        store = Store(tmp_path / "hq.db")
+        c, _, notifier = _listening(store, clock, keys={"o2": OTHER_KEY})
+        return store, c, notifier
+
+    store, c, _ = started()
     _run_until(c, clock, 100)  # restarted before the report
-    c, radio, notifier = _listening(store, clock, keys={"o2": OTHER_KEY})
+    store.close()
+    store, c, notifier = started()
     _run_until(c, clock, 200)
     _settle(c)
     assert store.nodes() == [] and notifier.texts == []
     _run_until(c, clock, 30)
     _settle(c)
     assert notifier.texts == [NEVER]
-    c, radio, notifier = _listening(store, clock, keys={"o2": OTHER_KEY})
+    store.close()
+    store, c, notifier = started()
     _run_until(c, clock, 1000)
     _settle(c)
+    store.close()
     assert notifier.texts == []
 
 
@@ -1268,13 +1280,37 @@ def test_a_clock_jump_after_the_report_does_not_repeat_it(store, jump):
 
 
 @pytest.mark.parametrize(("up", "down"), [(150, 40), (150, 600), (75, 40), (20, 40), (400, 86400)])
-def test_a_radio_that_comes_and_goes_blames_nobody(store, up, down):
+def test_a_radio_that_comes_and_goes_blames_nobody(store, caplog, up, down):
     clock = JumpClock()
     link_up = lambda: (clock.now - T) % (up + down) < up  # noqa: E731
     c, radio, notifier = _jump_collector(store, clock, link_up)
     store.add_heartbeat({"n": "o1", "b": B1, "q": 0, "oq": 0, "ox": 0}, now=T)
     outpost = _Outpost(clock, radio)
     outpost.run(c, T + 20 * (up + down), radio_up=link_up)
+    assert _states(store) == {"o1": "ok"}
+    assert "no heartbeat for" not in caplog.text  # not even for a moment
+
+
+def test_heartbeats_that_all_fall_in_the_outages_blame_nobody(store, caplog):
+    """The radio is never out for long, and each heartbeat is sent while it is."""
+    clock = JumpClock()
+    link_up = lambda: (clock.now - T) % 65 >= 5  # noqa: E731
+    c, radio, _ = _jump_collector(store, clock, link_up)
+    store.add_heartbeat({"n": "o1", "b": B1, "q": 0, "oq": 0, "ox": 0}, now=T)
+    _Outpost(clock, radio).run(c, T + 2000, radio_up=link_up)
+    assert _states(store) == {"o1": "ok"} and "no heartbeat for" not in caplog.text
+
+
+def test_a_heartbeat_clears_what_earlier_stretches_proved(store):
+    clock = JumpClock()
+    link_up = lambda: not T + 150 <= clock.now < T + 200  # noqa: E731
+    c, radio, _ = _jump_collector(store, clock, link_up)
+    outpost = _Outpost(clock, radio)
+    outpost.on = False
+    store.add_heartbeat({"n": "o1", "b": B1, "q": 0, "oq": 0, "ox": 0}, now=T)
+    outpost.run(c, T + 240, radio_up=link_up)
+    c.handle(_hb(100))
+    outpost.run(c, T + 440, radio_up=link_up)
     assert _states(store) == {"o1": "ok"}
 
 
