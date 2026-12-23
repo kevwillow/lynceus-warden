@@ -531,8 +531,18 @@ def _key_problem(key: bytes) -> str | None:
     if result.returncode != 0:
         tail = (result.stderr or b"").decode("utf-8", errors="replace").strip()
         return f"gpg --show-keys failed (exit {result.returncode}): {tail}"
-    if not any(line.startswith(b"pub:") for line in result.stdout.splitlines()):
+    # field 2 of a pub: line: i = invalid, e = expired, r = revoked
+    validity = [
+        line.split(b":")[1]
+        for line in result.stdout.splitlines()
+        if line.startswith(b"pub:")
+    ]
+    if not validity:
         return "gpg found no public key in it"
+    if b"i" in validity:
+        return "gpg marks a key in it as invalid"
+    if all(v in (b"e", b"r") for v in validity):
+        return "every key in it is expired or revoked"
     return None
 
 
@@ -566,6 +576,8 @@ def _fetch_kismet_key(*, dry_run: bool) -> None:
 
     _print(f"Writing keyring to {KISMET_KEYRING_PATH}")
     _atomic_write_bytes(KISMET_KEYRING_PATH, result.stdout, mode=0o644)
+    # A replaced file keeps its old mode, and apt's own user has to read this one.
+    os.chmod(KISMET_KEYRING_PATH, 0o644)
 
 
 def _repair_installed_key(*, dry_run: bool) -> None:
@@ -579,8 +591,7 @@ def _repair_installed_key(*, dry_run: bool) -> None:
     named = [
         path
         for line in source.splitlines()
-        if not line.lstrip().startswith("#")
-        for value in re.findall(r"signed-by=([^\s\]]+)", line)
+        for value in re.findall(r"""signed-by=["']?([^\s\]"']+)""", line.split("#")[0])
         for path in value.split(",")
     ]
     if str(KISMET_KEYRING_PATH) not in named:
@@ -588,11 +599,17 @@ def _repair_installed_key(*, dry_run: bool) -> None:
 
     if not KISMET_KEYRING_PATH.exists():
         problem = "the file is missing"
+    elif not KISMET_KEYRING_PATH.stat().st_mode & 0o004:
+        problem = "apt's own user cannot read it"
     elif dry_run and not shutil.which("gpg"):
         _print(f"DRY-RUN: gpg not found, so {KISMET_KEYRING_PATH} was not checked")
         return
     else:
-        problem = _key_problem(KISMET_KEYRING_PATH.read_bytes())
+        installed = KISMET_KEYRING_PATH.read_bytes()
+        if b"-----BEGIN PGP PUBLIC KEY BLOCK-----" in installed:
+            problem = "it is ASCII-armored, and a .gpg keyring must be binary"
+        else:
+            problem = _key_problem(installed)
     if problem:
         _print(
             f"Kismet key at {KISMET_KEYRING_PATH} cannot be used ({problem}); "
@@ -1690,6 +1707,7 @@ def run(args: argparse.Namespace, *, input_fn: Callable[[str], str] = input) -> 
     # `sudo iw dev <name> del` to clean up before the next capture.
     warn_about_lingering_kismon_vifs()
 
+    key_not_repaired = False
     if not skip_install:
         if _kismet_installed():
             _print("kismet binary already on PATH.")
@@ -1708,8 +1726,13 @@ def run(args: argparse.Namespace, *, input_fn: Callable[[str], str] = input) -> 
                 install_kismet_package(dry_run=args.dry_run)
             else:
                 _print("Skipping apt install (kismet already present).")
-                # An unusable key breaks every apt update on the host.
-                _repair_installed_key(dry_run=args.dry_run)
+                # An unusable key breaks every apt update on the host. Nothing
+                # below needs apt, so a failure here does not stop the setup.
+                try:
+                    _repair_installed_key(dry_run=args.dry_run)
+                except (BootstrapError, OSError) as exc:
+                    _err(f"lynceus-bootstrap-kismet: {exc}")
+                    key_not_repaired = True
         else:
             install_kismet_apt_repo(codename or "", dry_run=args.dry_run)
             install_kismet_package(dry_run=args.dry_run)
@@ -1825,6 +1848,12 @@ def run(args: argparse.Namespace, *, input_fn: Callable[[str], str] = input) -> 
         backup_path=backup_path,
         dry_run=args.dry_run,
     )
+    if key_not_repaired:
+        _err(
+            "lynceus-bootstrap-kismet: the Kismet signing key was not repaired "
+            "(see the error above)."
+        )
+        return 1
     return 0
 
 

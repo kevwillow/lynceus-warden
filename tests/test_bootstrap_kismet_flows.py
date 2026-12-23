@@ -83,6 +83,7 @@ class _Host:
         #: what ``gpg --show-keys`` answers for a key it was not told to reject
         self.show_keys: tuple[int, bytes] = (0, PUB_LINE)
         self.rejected_keys: set[bytes] = set()
+        self.dearmor_exit = 0
         self.gpg_homes: list[Path] = []
         self.downloads = 0
         self.commands: list[str] = []
@@ -123,7 +124,8 @@ class _Host:
             if kwargs["input"] in self.rejected_keys:
                 code, stdout = 2, b""
             return subprocess.CompletedProcess(cmd, code, stdout, b"gpg: synthetic\n")
-        return subprocess.CompletedProcess(cmd, 0, b"DEARMORED", b"")
+        code = self.dearmor_exit if "--dearmor" in cmd else 0
+        return subprocess.CompletedProcess(cmd, code, b"DEARMORED", b"")
 
     def which(self, name):
         found = name != "kismet" or self.kismet_on_path
@@ -537,6 +539,7 @@ def _configure_source(host: _Host, key: bytes | None, named: Path | None = None)
     if key is not None:
         host.keyring.parent.mkdir(parents=True, exist_ok=True)
         host.keyring.write_bytes(key)
+        host.keyring.chmod(0o644)
     return text
 
 
@@ -673,3 +676,82 @@ def test_a_dry_run_says_it_would_fetch_the_key_and_downloads_nothing(host, capsy
     assert host.downloads == 0
     assert host.keyring.read_bytes() == b"BAD"
     assert host.sources.read_text(encoding="utf-8") == text
+
+
+@pytest.mark.parametrize("installed_key", [b"BAD", b"GOOD"])
+def test_the_keyring_ends_up_readable_by_apt(host, installed_key):
+    _configure_source(host, installed_key)
+    host.keyring.chmod(0o600)
+    host.rejected_keys = {b"BAD"}
+
+    assert bk.main(["--install", "--yes"]) == 0
+
+    assert host.downloads == 1
+    assert host.keyring.stat().st_mode & 0o777 == 0o644
+
+
+@pytest.mark.parametrize("broken", ["download", "gpg"])
+@pytest.mark.parametrize("on_path", [False, True], ids=["apt-step", "apt-skipped"])
+def test_a_key_that_cannot_be_repaired_still_exits_1(host, capsys, on_path, broken):
+    if on_path:
+        host.install_kismet()
+    _configure_source(host, b"BAD")
+    host.rejected_keys = {b"BAD"}
+    if broken == "download":
+        host.key_body = TimeoutError("synthetic timeout")
+    else:
+        host.broken["gpg"] = FileNotFoundError(errno.ENOENT, "gpg")
+
+    assert bk.main(["--install", "--yes"]) == 1
+
+    captured = capsys.readouterr()
+    expected = "failed to download" if broken == "download" else "could not run gpg"
+    assert expected in captured.err
+    assert host.keyring.read_bytes() == b"BAD"
+    # only a run that skips the apt step goes on to set up Kismet
+    assert host.conf.exists() == on_path
+    assert ("usermod" in host.commands) == on_path
+
+
+@pytest.mark.parametrize(
+    "line, ours",
+    [
+        ('deb [signed-by="{ours}"] https://example.invalid x main', True),
+        ("deb [signed-by='{ours}'] https://example.invalid x main", True),
+        ("deb [signed-by=/elsewhere/a.gpg,{ours}] https://example.invalid x main", True),
+        ("deb [signed-by={ours},/elsewhere/a.gpg] https://example.invalid x main", True),
+        ("deb [signed-by=/elsewhere/a.gpg] https://example.invalid x main"
+         " # signed-by={ours}", False),
+    ],
+    ids=["double-quoted", "single-quoted", "list-last", "list-first", "trailing-comment"],
+)
+def test_which_keyring_a_source_names(host, line, ours):
+    host.sources.parent.mkdir(parents=True)
+    host.sources.write_text(line.format(ours=host.keyring) + "\n", encoding="utf-8")
+
+    assert bk.main(["--install", "--yes"]) == 0
+
+    assert host.downloads == int(ours)
+    assert host.keyring.exists() == ours
+
+
+def test_a_dry_run_without_gpg_says_the_key_was_not_checked(host, monkeypatch, capsys):
+    host.install_kismet()
+    _configure_source(host, b"INSTALLED")
+    host.broken["gpg"] = FileNotFoundError(errno.ENOENT, "gpg")
+    monkeypatch.setattr(bk.shutil, "which", lambda n: None if n == "gpg" else host.which(n))
+
+    assert bk.main(["--install", "--dry-run", "--yes"]) == 0
+
+    assert "was not checked" in capsys.readouterr().out
+    assert host.downloads == 0
+
+
+def test_a_failing_dearmor_writes_nothing(host, capsys):
+    host.dearmor_exit = 2
+
+    assert bk.main(["--install", "--yes"]) == 1
+
+    assert "gpg --dearmor failed" in capsys.readouterr().err
+    assert not host.keyring.exists()
+    assert not host.sources.exists()
