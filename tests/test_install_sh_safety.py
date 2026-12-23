@@ -1374,7 +1374,8 @@ def _outcome(base: Path, scenario: str, env: dict) -> tuple:
         box.file("opt/lynceus/notes")  # so that the prefix is not empty
     decoy = base / "decoy/repo"
     decoy.mkdir(parents=True)
-    env = {key: value.replace("DECOY", str(decoy.parent)) for key, value in env.items()}
+    for word, path in (("DECOY", decoy.parent), ("PREFIX", box.root / "opt/lynceus")):
+        env = {key: value.replace(word, str(path)) for key, value in env.items()}
     r = box.run(*args, script=f"repo/{script}", cwd=base, env_extra=env)
     left = sorted(
         str(p.relative_to(base)) for p in base.rglob("*")
@@ -1389,6 +1390,7 @@ def _outcome(base: Path, scenario: str, env: dict) -> tuple:
 def test_variables_from_the_environment_change_nothing(tmp_path, scenario, value, options):
     env = dict.fromkeys(_own_names(), value)
     env["CDPATH"] = "DECOY"
+    env["GLOBIGNORE"] = "PREFIX/*"  # a plain * does not match a path
     if options:
         env["BASHOPTS"] = options
     plain = _outcome(tmp_path / "a", scenario, {})
