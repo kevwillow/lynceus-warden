@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import datetime as _dt
+import functools
 import json
 import logging
 import signal
@@ -22,7 +23,7 @@ from .allowlist import (
     repair_future_dated_ui_entries,
 )
 from .config import Config, load_config
-from .db import Database, WatchfulRecurrence
+from .db import FIRST_SEEN_OWED_PREFIX, Database, WatchfulRecurrence
 from .evidence import capture_evidence, maybe_prune_evidence
 from .kismet import FakeKismetClient, KismetClient
 from .notify import (
@@ -678,6 +679,27 @@ _RULE_TYPES_WITHOUT_A_ROW = frozenset(
 )
 
 
+#: Addresses a pass of process_observation in this process is handling as new,
+#: with the thread doing it. An owed marker on one of them is not abandoned: the
+#: poll loop or the BLE bridge is still working on it.
+_NEW_IN_FLIGHT: dict[str, int] = {}
+
+
+def _releases_new_address(func):
+    """Free the address when the pass that took it ends, however it ends."""
+
+    @functools.wraps(func)
+    def wrapper(obs, *args, **kwargs):
+        try:
+            return func(obs, *args, **kwargs)
+        finally:
+            if _NEW_IN_FLIGHT.get(obs.mac) == threading.get_ident():
+                del _NEW_IN_FLIGHT[obs.mac]
+
+    return wrapper
+
+
+@_releases_new_address
 def process_observation(
     obs,
     db,
@@ -707,7 +729,15 @@ def process_observation(
     ``now_ts`` required for retention and evidence pruning.
     """
     existing_device = db.get_device(obs.mac)
-    is_new = existing_device is None
+    # Also new while still owed: an earlier pass stored the device and then
+    # died or raised before its alerts were written. A pass still running in
+    # another thread is not that.
+    owed_key = FIRST_SEEN_OWED_PREFIX + obs.mac
+    is_new = existing_device is None or db.get_state(owed_key) is not None
+    if is_new:
+        # Taken before the device row is written. setdefault is atomic.
+        me = threading.get_ident()
+        is_new = _NEW_IN_FLIGHT.setdefault(obs.mac, me) == me or existing_device is None
     if effective_location_id not in ensured_locations:
         db.ensure_location(effective_location_id, effective_location_label)
         ensured_locations.add(effective_location_id)
@@ -860,6 +890,8 @@ def process_observation(
                     sh.severity,
                     expires_suffix,
                 )
+            if is_new:
+                db.delete_state(owed_key)
             return
     # Watchful tracking gate (migration 018). Per the locked
     # gate-ordering decision -- allowlist -> watchful tracking
@@ -1181,6 +1213,8 @@ def process_observation(
                     "watchful snooze suppressing original alerts: mac=%s",
                     obs.mac,
                 )
+                if is_new:
+                    db.delete_state(owed_key)
                 return
     # ⛔ `shadow_hits` never reaches the alert path below. `evaluate` returns
     # only alertable hits; a shadow rule's hits arrive here and nowhere else.
@@ -1227,7 +1261,18 @@ def process_observation(
             drone_id_prefix=obs.drone_id_prefix,
             ble_local_name=obs.ble_local_name,
         )
+    # How far back an existing alert counts. None means no dedup.
+    window_since = None
+    if config.alert_dedup_window_seconds > 0:
+        window_since = now_ts - config.alert_dedup_window_seconds
     for hit in hits:
+        # A first-seen hit also looks back to the device's first_seen: an
+        # earlier, interrupted pass may have written its alert longer ago than
+        # the window. Every other rule keeps the window, so it can alert again.
+        dedup_since = window_since
+        if is_new and hit.rule_type == "new_non_randomized_device":
+            first_seen = existing_device["first_seen"] if existing_device else now_ts
+            dedup_since = first_seen if dedup_since is None else min(dedup_since, first_seen)
         # Rule_type snooze gate. Sequenced BEFORE dedup because
         # snooze is the wider / stronger statement: "no emits
         # from this rule_type at all". Skipping dedup avoids
@@ -1269,9 +1314,8 @@ def process_observation(
         #                                 notified_at NULL so /settings can
         #                                 still report it as undelivered.
         retry_alert: dict | None = None
-        if config.alert_dedup_window_seconds > 0:
-            since = now_ts - config.alert_dedup_window_seconds
-            recent = db.get_recent_alert_for_rule_and_mac(hit.rule_name, hit.mac, since)
+        if dedup_since is not None:
+            recent = db.get_recent_alert_for_rule_and_mac(hit.rule_name, hit.mac, dedup_since)
             if recent is not None:
                 if recent.get("notified_at") is not None:
                     logger.debug("dedup-skip %s/%s", hit.rule_name, hit.mac)
@@ -1299,10 +1343,23 @@ def process_observation(
         else:
             hit_match_id = matched_watchlist_id
         if retry_alert is not None:
-            # Reuse the row; do NOT re-capture evidence, which is keyed to the
-            # original alert id and already stored.
+            # Reuse the row; do NOT re-capture evidence, which was saved with
+            # the original alert.
             new_alert_id = int(retry_alert["id"])
         else:
+            # Built first, saved in the alert's own transaction, so a crash
+            # cannot leave the alert without it.
+            evidence = None
+            if config.evidence_capture_enabled and obs.raw_record is not None:
+                evidence = capture_evidence(
+                    db,
+                    None,
+                    hit.mac,
+                    obs.raw_record,
+                    now_ts=now_ts,
+                    capture=config.capture,
+                    store_gps=config.evidence_store_gps,
+                )
             try:
                 if hit.rule_type == "home_presence" and presence_cooldown:
                     # One alert per cooldown for the whole rule, so a crowd
@@ -1310,7 +1367,6 @@ def process_observation(
                     # Checked INSIDE the insert: as a separate read, the poll
                     # loop and the BLE thread could both pass it. Fresh alerts
                     # only; the retry arm above never comes here.
-                    dedup = config.alert_dedup_window_seconds
                     new_alert_id = db.add_alert_if_none_since(
                         ts=now_ts,
                         rule_name=hit.rule_name,
@@ -1319,13 +1375,14 @@ def process_observation(
                         severity=hit.severity,
                         matched_watchlist_id=hit_match_id,
                         rule_type=hit.rule_type,
-                        since_ts=now_ts - dedup if dedup > 0 else now_ts + 1,
+                        since_ts=dedup_since if dedup_since is not None else now_ts + 1,
                         rule_quiet_since=now_ts - presence_cooldown,
+                        evidence=evidence,
                     )
                     if new_alert_id is None:
                         logger.debug("home presence cooldown-skip %s", hit.mac)
                         continue
-                elif config.alert_dedup_window_seconds > 0:
+                elif dedup_since is not None:
                     # ⛔ Finding 58. The dedup above is a READ; this is the
                     # WRITE, and the read is not true any more by the time we
                     # get here if another writer inserted in between.
@@ -1349,7 +1406,8 @@ def process_observation(
                         severity=hit.severity,
                         matched_watchlist_id=hit_match_id,
                         rule_type=hit.rule_type,
-                        since_ts=now_ts - config.alert_dedup_window_seconds,
+                        since_ts=dedup_since,
+                        evidence=evidence,
                     )
                     if new_alert_id is None:
                         # Another writer alerted for this rule+mac inside the
@@ -1371,6 +1429,7 @@ def process_observation(
                         severity=hit.severity,
                         matched_watchlist_id=hit_match_id,
                         rule_type=hit.rule_type,
+                        evidence=evidence,
                     )
             except Exception as e:
                 # ⛔ Do NOT swallow this. The rule has already MATCHED: a
@@ -1407,20 +1466,6 @@ def process_observation(
                 raise RuntimeError(
                     f"failed to write alert {hit.rule_name} for {hit.mac}: {e}"
                 ) from e
-        if (
-            retry_alert is None
-            and config.evidence_capture_enabled
-            and obs.raw_record is not None
-        ):
-            capture_evidence(
-                db,
-                new_alert_id,
-                hit.mac,
-                obs.raw_record,
-                now_ts=now_ts,
-                capture=config.capture,
-                store_gps=config.evidence_store_gps,
-            )
         title = f"lynceus: {hit.severity.upper()} alert"
         suffix = ""
         device_category = None
@@ -1468,6 +1513,7 @@ def process_observation(
             else 0
         )
         claim_lost = False
+        uncounted = False
         try:
             attempts = db.record_alert_notify_attempt(
                 new_alert_id, expected_attempts=expected_attempts
@@ -1481,6 +1527,7 @@ def process_observation(
                 e,
             )
             attempts = 0
+            uncounted = True
         if claim_lost:
             # ⚠️ A LOST CLAIM, never an error -- the two are deliberately
             # distinguishable, because a raise must still send.
@@ -1493,6 +1540,7 @@ def process_observation(
                 new_alert_id,
             )
             continue
+        ok = False
         try:
             ok = notifier.send(
                 severity=hit.severity,
@@ -1538,6 +1586,17 @@ def process_observation(
                 NOTIFY_MAX_ATTEMPTS,
                 e,
             )
+        if uncounted and not ok:
+            # A row left at 0 attempts is invisible to the retry sweep until
+            # the next restart.
+            try:
+                db.record_alert_notify_attempt(new_alert_id)
+            except Exception as e:
+                logger.warning(
+                    "Failed to record notify attempt for alert %s: %s", new_alert_id, e
+                )
+    if is_new:
+        db.delete_state(owed_key)
 
 
 def effective_ble_flush_interval(config: Config) -> int:
@@ -1740,7 +1799,8 @@ def retry_undelivered_alerts(db: Database, notifier: Notifier, *, now_ts: int) -
 
     The retry inside ``process_observation`` rides on the same hit firing
     again, which a device seen once, or a first-seen rule, never does. This
-    sweep covers those. It claims each row through the same compare-and-swap
+    sweep covers those, and alerts saved but never tried before the poller
+    last stopped. It claims each row through the same compare-and-swap
     as that path, so the two never send one alert twice, and it stops at the
     first failure: if ntfy is still down, one bounded attempt per tick is
     enough, rather than one timeout per pending row.
@@ -3051,6 +3111,8 @@ class Poller:
         # flagged (a new process takes a new anchor).
         self._clock = ClockAnchor()
         self.db = Database(config.db_path)
+        # Before the first tick and before the BLE bridge thread starts.
+        self.db.mark_leftover_alerts()
         self.client = build_kismet_client(config)
         if config.kismet_health_check_on_startup:
             self._startup_health_check()

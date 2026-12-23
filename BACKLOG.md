@@ -1575,6 +1575,9 @@ the leaks, the bypasses, the lost-alert retry and the other higher items; these 
   attempts before the send, so the BLE bridge and the poller can each win a claim on the same
   row within one send window. Worst case: a duplicate push. Needs a claim lease (a column, so a
   migration).
+  Measured 2026-12-22 with the BLE bridge on: 9 of 30 watchlist alerts were pushed twice. A
+  first-seen alert can double only when both threads start on the same new device at the same
+  instant. The one-line change that stops that can lose the alert for good, so it was left.
 - **ntfy sends are synchronous in the poll tick** (codex). With a 10 s timeout, a batch of new
   hits during an ntfy outage delays the tick by N × 10 s. The retry sweep stops at its first
   failure; the first-send path does not.

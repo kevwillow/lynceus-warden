@@ -76,6 +76,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   screen. Long file paths, error messages and rule names now wrap.
 - Web UI: tighter validation on allowlist add, and a smaller body limit on pages
   that need no sign-in.
+- **Alerts are not lost after a crash or a long database lock.** A first-seen
+  alert interrupted part way now fires on the next sighting, an alert saved just
+  before a restart is pushed, and its evidence is saved with it.
 
 ### Changed
 

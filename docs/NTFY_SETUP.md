@@ -163,8 +163,9 @@ If notifications aren't arriving:
   failed send is retried when the same device trips the same rule again, and
   otherwise once per poll tick, for up to an hour, at most 4 attempts in all.
   A late push says "delayed" and when the alert was first detected. An alert
-  that is acknowledged first is not pushed. Whatever is still undelivered is
-  counted on `/settings` and in the heartbeat.
+  saved just before lynceus stopped or crashed is pushed after the restart,
+  within the same hour. An alert that is acknowledged first is not pushed.
+  Whatever is still undelivered is counted on `/settings` and in the heartbeat.
 
 ## Recommended setup for first deployment
 

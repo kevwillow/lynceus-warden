@@ -21,7 +21,7 @@ import time
 from typing import Any
 
 from .config import CaptureConfig
-from .db import Database, PruneResult
+from .db import Database, PruneResult, insert_evidence_row
 from .kismet import _PROBED_SSID_MAP_FIELD, _PROBED_SSID_RECORD_FIELD, _TYPE_MAP
 
 logger = logging.getLogger(__name__)
@@ -222,19 +222,23 @@ def _extract_gps(kismet_record: dict) -> dict[str, Any]:
 
 def capture_evidence(
     db: Database,
-    alert_id: int,
+    alert_id: int | None,
     mac: str,
     kismet_record: Any,
     *,
     now_ts: int | None = None,
     capture: CaptureConfig | None = None,
     store_gps: bool = False,
-) -> int | None:
+) -> int | tuple | None:
     """Persist an evidence snapshot for the given alert.
 
     Returns the new row id on success, or None on capture failure (in
     which case a WARNING is logged). Never raises — the alert path is
     too important to derail on a malformed Kismet record.
+
+    With ``alert_id=None`` nothing is written: the built row is returned, for
+    ``Database.add_alert(evidence=...)`` to save with the alert in one
+    transaction.
 
     ``capture`` gates which sensitive fields are persisted into
     ``kismet_record_json``. When the operator has disabled probe-SSID or
@@ -278,25 +282,20 @@ def capture_evidence(
         rssi_history_json = (
             json.dumps(_sanitize_floats(rssi_history)) if rssi_history is not None else None
         )
+        row = (
+            mac,
+            now_ts,
+            kismet_record_json,
+            rssi_history_json,
+            gps["lat"],
+            gps["lon"],
+            gps["alt"],
+            gps["captured_at"],
+        )
+        if alert_id is None:
+            return row
         with db.transaction() as conn:
-            cur = conn.execute(
-                "INSERT INTO evidence_snapshots("
-                "alert_id, mac, captured_at, kismet_record_json, "
-                "rssi_history_json, gps_lat, gps_lon, gps_alt, gps_captured_at"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    alert_id,
-                    mac,
-                    now_ts,
-                    kismet_record_json,
-                    rssi_history_json,
-                    gps["lat"],
-                    gps["lon"],
-                    gps["alt"],
-                    gps["captured_at"],
-                ),
-            )
-            return int(cur.lastrowid)
+            return insert_evidence_row(conn, alert_id, row)
     except Exception as exc:
         # Only the exception type name is safe to log unconditionally:
         # the formatted exception body can contain field values from
@@ -307,7 +306,7 @@ def capture_evidence(
         # in exchange for full diagnostic context.
         logger.warning(
             "Failed to capture evidence for alert %s (mac %s): %s",
-            alert_id,
+            "(new)" if alert_id is None else alert_id,
             mac,
             type(exc).__name__,
         )
