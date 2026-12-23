@@ -8,7 +8,7 @@ from lynceus import kismet
 from lynceus import poller as poller_mod
 from lynceus.kismet import KismetClient
 from tests.test_kismet_request_limits import _head, _server
-from tests.test_poller_small_fixes import _poller
+from tests.test_poller_small_fixes import DOWN, _poller
 
 pytestmark = pytest.mark.usefixtures("restore_signal_handlers")
 
@@ -78,3 +78,27 @@ def test_at_the_highest_timeout_no_higher_number_is_advised(tmp_path):
     ((_, _title, message),) = ntfy.calls
     assert "higher than" not in message
     assert "Restart Kismet or clear its device list." in message
+
+
+def _slow(poller, n=1):
+    for _ in range(n):
+        poller._note_kismet_poll_result(poll_failed=True, reply_deadline=180.0)
+
+
+@pytest.mark.parametrize("mode", ["down", "raise"])
+def test_the_notice_is_tried_again_while_ntfy_is_down(tmp_path, mode):
+    poller, ntfy = _poller(tmp_path, mode)
+    _slow(poller)
+    assert ntfy.count(TOO_SLOW) == 1
+    ntfy.mode = "ok"
+    _slow(poller, 3)
+    assert ntfy.count(TOO_SLOW) == 2  # the failed try and the one that got through
+
+
+def test_slow_polls_do_not_restart_the_count_of_failed_polls(tmp_path):
+    poller, ntfy = _poller(tmp_path)
+    for _ in range(100):
+        _slow(poller)
+        for _ in range(2):
+            poller._note_kismet_poll_result(poll_failed=True)
+    assert ntfy.titles() == [TOO_SLOW, DOWN]

@@ -140,3 +140,21 @@ def test_a_quoted_part_with_escaped_quotes_is_dropped_whole():
 
     text = f"tag {'!a' + chr(39) + 'b' + chr(34) + SECRET!r}, got ':'"
     assert _unquoted(text) == "tag '...', got ':'"
+
+
+def test_a_name_in_the_first_line_of_an_error_is_dropped(tmp_path):
+    path = tmp_path / "lynceus.yaml"
+    path.write_text(f"a: &{SECRET} 1\nb: &{SECRET} 2\n", encoding="utf-8")
+    with pytest.raises(yaml.composer.ComposerError) as raised:
+        load_config(str(path))
+    said = str(raised.value)
+    assert "found duplicate anchor '...'; first occurrence" in said
+    assert SECRET not in said
+
+
+def test_a_file_that_is_not_utf_8_keeps_the_byte_and_place(tmp_path):
+    path = tmp_path / "lynceus.yaml"
+    path.write_bytes(b"a: 1\nb: \xff\n")
+    with pytest.raises(UnicodeDecodeError) as raised:
+        load_config(str(path))
+    assert "byte 0xff in position 8" in str(raised.value)
