@@ -3760,13 +3760,11 @@ class Poller:
         if health.get("reachable"):
             return
         error = health.get("error") or "no response"
-        if self._recovery_notice is not None:
-            # A new outage: "reachable again" would now be false. If it never
-            # arrived, the operator still believes the old "unreachable", so
-            # this outage's end must be told even if its own notice fails.
-            if not self._recovery_notice.done:
-                self._kismet_down_delivered = True
-            self._recovery_notice = None
+        if self._recovery_notice is not None and not self._recovery_notice.done:
+            # A new outage while "reachable again" still waits. The operator
+            # still believes the old "unreachable", so this outage's end must be
+            # told even if its own notice fails. That notice replaces this one.
+            self._kismet_down_delivered = True
         # ⛔ The send's result IS the state transition. It used to be discarded,
         # so a False return still logged "sent down notification" and latched
         # `_kismet_down_alerted = True`, which the guard above then used to
