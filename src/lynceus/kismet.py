@@ -941,7 +941,8 @@ KISMET_MAX_STUCK_REQUESTS = 4
 class KismetReplyTooLarge(requests.RequestException):
     """A reply is over its size limit, so the request fails."""
 
-    def __init__(self, read: int, limit: int) -> None:
+    def __init__(self, read: int, limit: int | None = None) -> None:
+        limit = KISMET_REPLY_MAX_BYTES if limit is None else limit
         super().__init__(
             f"Kismet reply is over the {limit} byte limit (stopped after reading {read} bytes)"
         )
