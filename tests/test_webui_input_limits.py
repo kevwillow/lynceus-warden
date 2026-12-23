@@ -252,3 +252,30 @@ def test_alert_referer_is_kept(make_client, suffix):
     client = make_client()
     body = _back_href(client, b"http://testserver/alerts/" + suffix)
     assert f'href="/alerts/{suffix.decode()}"' in body
+
+
+@pytest.mark.parametrize("pattern_type", ["ssid", "ble_local_name"])
+def test_add_refuses_a_lone_surrogate(make_client, pattern_type):
+    client = make_client()
+    token = _token(client)
+    # Raw bytes: the test client will not encode a surrogate. "+2AA-" is UTF-7
+    # for U+D800.
+    fields = {"pattern": b"Cafe+2AA-Guest", "pattern_type": pattern_type.encode()}
+    body = b"".join(
+        b'--x\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % (k.encode(), v)
+        for k, v in fields.items()
+    )
+
+    resp = client.post(
+        "/allowlist/add",
+        content=body + b"--x--\r\n",
+        headers={
+            "content-type": "multipart/form-data; boundary=x; charset=utf-7",
+            CSRF_HEADER_NAME: token,
+        },
+    )
+
+    assert resp.status_code == 400
+    assert "invalid characters" in resp.text
+    assert _saved(client) == []
+    assert client.get("/allowlist").status_code == 200

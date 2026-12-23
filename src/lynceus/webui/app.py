@@ -7020,7 +7020,8 @@ def create_app(
                 detail="allowlist_path is not configured; nothing to write to",
             )
         echo = {
-            "pattern": pattern,
+            # The error page is sent as UTF-8, which has no lone surrogates.
+            "pattern": pattern.encode("utf-8", "replace").decode("utf-8"),
             "pattern_type": pattern_type,
             "note": note or "",
             "expires_at": expires_at or "",
@@ -7046,8 +7047,11 @@ def create_app(
         # files, where one refused entry would fail the whole load.
         pattern_error = None
         # Not isprintable(): it refuses some valid emoji names.
-        if any(unicodedata.category(ch) in ("Cc", "Zl", "Zp") for ch in pattern_stripped):
-            pattern_error = "pattern must not contain control characters or line breaks."
+        if any(unicodedata.category(ch) in ("Cc", "Cs", "Zl", "Zp") for ch in pattern_stripped):
+            pattern_error = (
+                "pattern must not contain control characters, line breaks "
+                "or invalid characters."
+            )
         elif pattern_type == "ssid":
             # An SSID is 32 bytes at most. The matcher compares with Kismet's
             # display name, which we believe can be longer when bytes are
