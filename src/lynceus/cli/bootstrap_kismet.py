@@ -32,7 +32,8 @@ install the package on Debian/Ubuntu/Kali.
 Non-destructive + idempotent. Re-runnable from any state:
 
   * already-installed kismet?           skip the install step
-  * already-configured apt source?      skip add-source
+  * already-configured apt source?      skip add-source; with --install,
+                                        re-fetch our key if it is unusable
   * pre-existing kismet_site.conf?      append-only, never overwrite
   * operator already in kismet group?   skip usermod
 
@@ -506,12 +507,107 @@ def _download_kismet_gpg_key(url: str = KISMET_GPG_KEY_URL) -> bytes:
         ) from exc
 
 
+def _gpg(args: list[str], data: bytes) -> subprocess.CompletedProcess[bytes]:
+    """Run gpg on ``data`` with a throwaway home, so root's keyring is not
+    touched. /tmp keeps the path short enough for gpg's sockets.
+    """
+    with tempfile.TemporaryDirectory(prefix="lk-", dir="/tmp") as home:
+        try:
+            return subprocess.run(
+                ["gpg", "--homedir", home, "--batch", *args],
+                input=data,
+                capture_output=True,
+                check=False,
+            )
+        except OSError as exc:
+            raise BootstrapError(
+                f"could not run gpg: {exc}. Install it first: sudo apt install gnupg"
+            ) from exc
+
+
+def _key_problem(key: bytes) -> str | None:
+    """Why ``key`` is not a usable public key, or None if it is one."""
+    result = _gpg(["--show-keys", "--with-colons"], key)
+    if result.returncode != 0:
+        tail = (result.stderr or b"").decode("utf-8", errors="replace").strip()
+        return f"gpg --show-keys failed (exit {result.returncode}): {tail}"
+    if not any(line.startswith(b"pub:") for line in result.stdout.splitlines()):
+        return "gpg found no public key in it"
+    return None
+
+
+def _fetch_kismet_key(*, dry_run: bool) -> None:
+    """Download the signing key, check it, and write it to the keyring."""
+    _print(f"Downloading Kismet GPG key from {KISMET_GPG_KEY_URL}")
+    if dry_run:
+        _print(f"DRY-RUN: download {KISMET_GPG_KEY_URL}")
+        _print(f"DRY-RUN: gpg --dearmor > {KISMET_KEYRING_PATH}")
+        return
+    armored = _download_kismet_gpg_key()
+
+    if not shutil.which("gpg"):
+        raise BootstrapError(
+            "gpg not found on PATH. Install it first: "
+            "sudo apt install gnupg"
+        )
+    refused = "the downloaded Kismet key was not accepted, so nothing was written"
+    if b"-----END PGP PUBLIC KEY BLOCK-----" not in armored:
+        raise BootstrapError(
+            f"{refused}: it has no END PGP PUBLIC KEY BLOCK line. Re-run to "
+            f"download it again."
+        )
+    result = _gpg(["--dearmor"], armored)
+    if result.returncode != 0:
+        tail = (result.stderr or b"").decode("utf-8", errors="replace")
+        raise BootstrapError(f"{refused}: gpg --dearmor failed: {tail.strip()}")
+    problem = _key_problem(result.stdout)
+    if problem:
+        raise BootstrapError(f"{refused}: {problem}")
+
+    _print(f"Writing keyring to {KISMET_KEYRING_PATH}")
+    _atomic_write_bytes(KISMET_KEYRING_PATH, result.stdout, mode=0o644)
+
+
+def _repair_installed_key(*, dry_run: bool) -> None:
+    """If the apt source relies on our keyring, check the installed key and
+    fetch it again when it is missing or unusable. The source is not changed.
+    """
+    try:
+        source = KISMET_SOURCES_LIST_PATH.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return
+    named = [
+        path
+        for line in source.splitlines()
+        if not line.lstrip().startswith("#")
+        for value in re.findall(r"signed-by=([^\s\]]+)", line)
+        for path in value.split(",")
+    ]
+    if str(KISMET_KEYRING_PATH) not in named:
+        return
+
+    if not KISMET_KEYRING_PATH.exists():
+        problem = "the file is missing"
+    elif dry_run and not shutil.which("gpg"):
+        _print(f"DRY-RUN: gpg not found, so {KISMET_KEYRING_PATH} was not checked")
+        return
+    else:
+        problem = _key_problem(KISMET_KEYRING_PATH.read_bytes())
+    if problem:
+        _print(
+            f"Kismet key at {KISMET_KEYRING_PATH} cannot be used ({problem}); "
+            f"downloading it again."
+        )
+        _fetch_kismet_key(dry_run=dry_run)
+
+
 def install_kismet_apt_repo(codename: str, *, dry_run: bool) -> None:
     """Register the Kismet apt repo for ``codename``. Idempotent: if
     the sources.list file is already present we leave it alone, on
     the assumption that an existing one was either dropped by us on
     a prior run or hand-rolled by the operator. Either way, we don't
-    silently overwrite -- it would clobber a deliberate edit.
+    silently overwrite -- it would clobber a deliberate edit. If it
+    names our keyring, the installed key is still checked.
 
     Writes:
       - /usr/share/keyrings/kismet-archive-keyring.gpg  (dearmored key)
@@ -528,43 +624,9 @@ def install_kismet_apt_repo(codename: str, *, dry_run: bool) -> None:
             f"Kismet apt source already at {KISMET_SOURCES_LIST_PATH}; "
             f"skipping add-source."
         )
+        _repair_installed_key(dry_run=dry_run)
     else:
-        _print(f"Downloading Kismet GPG key from {KISMET_GPG_KEY_URL}")
-        if dry_run:
-            _print(f"DRY-RUN: download {KISMET_GPG_KEY_URL}")
-            armored = b""
-        else:
-            armored = _download_kismet_gpg_key()
-
-        if not shutil.which("gpg") and not dry_run:
-            raise BootstrapError(
-                "gpg not found on PATH. Install it first: "
-                "sudo apt install gnupg"
-            )
-
-        _print(f"Dearmoring + writing keyring to {KISMET_KEYRING_PATH}")
-        if dry_run:
-            _print(
-                f"DRY-RUN: gpg --dearmor > {KISMET_KEYRING_PATH}"
-            )
-        else:
-            KISMET_KEYRING_PATH.parent.mkdir(parents=True, exist_ok=True)
-            # Use subprocess directly here because we need to stream
-            # bytes in and capture bytes out -- _run is shaped for the
-            # simpler invoke-and-check case.
-            try:
-                result = subprocess.run(
-                    ["gpg", "--dearmor"],
-                    input=armored,
-                    capture_output=True,
-                    check=True,
-                )
-            except subprocess.CalledProcessError as exc:
-                tail = (exc.stderr or b"").decode("utf-8", errors="replace")
-                raise BootstrapError(
-                    f"gpg --dearmor failed: {tail.strip()}"
-                ) from exc
-            _atomic_write_bytes(KISMET_KEYRING_PATH, result.stdout, mode=0o644)
+        _fetch_kismet_key(dry_run=dry_run)
 
         deb_line = (
             f"deb [signed-by={KISMET_KEYRING_PATH}] "
@@ -929,6 +991,7 @@ def patch_kismet_site_conf(
     bt_ifaces: Iterable[str],
     *,
     dry_run: bool,
+    start_empty: bool = False,
 ) -> list[str]:
     """Add missing source= lines for the selected interfaces. Returns
     the list of lines that were added (or would have been, in
@@ -940,9 +1003,14 @@ def patch_kismet_site_conf(
     re-writes the full body via _atomic_write_text. Operator
     customisations (any non-source line, any source= for an iface we
     weren't asked to touch) are preserved verbatim.
+
+    ``start_empty`` ignores what is in the file: a ``--reset-config`` preview
+    needs it, because a dry run leaves the old file in place.
     """
     try:
-        existing = path.read_text(encoding="utf-8") if path.exists() else ""
+        existing = ""
+        if not start_empty and path.exists():
+            existing = path.read_text(encoding="utf-8")
     except OSError as exc:
         raise BootstrapError(
             f"could not read {path}: {exc}. Action: check that the "
@@ -1046,6 +1114,7 @@ def print_closing_pointer(
     site_conf_path: Path | None = None,
     site_conf_skipped: bool = False,
     backup_path: Path | None = None,
+    dry_run: bool = False,
 ) -> None:
     """The "what now?" block. Always the last thing printed on a
     success path.
@@ -1100,8 +1169,9 @@ def print_closing_pointer(
             f"(non-default — from-source build layout detected)."
         )
     if backup_path is not None:
+        done = "would be" if dry_run else "was"
         notes.append(
-            f"--reset-config: previous kismet_site.conf was backed up to "
+            f"--reset-config: previous kismet_site.conf {done} backed up to "
             f"{backup_path}. Restore with: mv {backup_path} {site_conf_path}"
         )
 
@@ -1638,6 +1708,8 @@ def run(args: argparse.Namespace, *, input_fn: Callable[[str], str] = input) -> 
                 install_kismet_package(dry_run=args.dry_run)
             else:
                 _print("Skipping apt install (kismet already present).")
+                # An unusable key breaks every apt update on the host.
+                _repair_installed_key(dry_run=args.dry_run)
         else:
             install_kismet_apt_repo(codename or "", dry_run=args.dry_run)
             install_kismet_package(dry_run=args.dry_run)
@@ -1680,8 +1752,9 @@ def run(args: argparse.Namespace, *, input_fn: Callable[[str], str] = input) -> 
                 site_conf_path, dry_run=args.dry_run
             )
             if backup_path is not None:
+                done = "would back up" if args.dry_run else "backed up"
                 _print(
-                    f"\n--reset-config: backed up existing "
+                    f"\n--reset-config: {done} existing "
                     f"{site_conf_path} -> {backup_path}"
                 )
             else:
@@ -1695,6 +1768,7 @@ def run(args: argparse.Namespace, *, input_fn: Callable[[str], str] = input) -> 
             wifi_selected,
             bt_selected,
             dry_run=args.dry_run,
+            start_empty=args.reset_config,
         )
 
     # Group membership -- the .deb postinst creates the group + sets
@@ -1749,6 +1823,7 @@ def run(args: argparse.Namespace, *, input_fn: Callable[[str], str] = input) -> 
         site_conf_path=site_conf_path,
         site_conf_skipped=site_conf_skipped,
         backup_path=backup_path,
+        dry_run=args.dry_run,
     )
     return 0
 

@@ -27,6 +27,8 @@ import pytest
 
 from lynceus.cli import bootstrap_kismet as bk
 
+ARMORED_KEY = b"FAKE-ARMORED-KEY\n-----END PGP PUBLIC KEY BLOCK-----\n"
+PUB_LINE = b"pub:-:4096:1:SYNTHKEYID:0:::-:::scESC:\n"
 OPERATOR = "synth-operator"
 OPERATOR_CONF = "# my notes\nhttpd_password=hunter2\n"
 WIFI_LINE = "source=wlan0:type=linuxwifi"
@@ -77,7 +79,11 @@ class _Host:
         self.group_file: str | OSError = "root:x:0:\n"
         self.kismet_on_path = False
         self.package_ships_binary = True
-        self.key_body: bytes | BaseException = b"FAKE-ARMORED-KEY"
+        self.key_body: bytes | BaseException = ARMORED_KEY
+        #: what ``gpg --show-keys`` answers for a key it was not told to reject
+        self.show_keys: tuple[int, bytes] = (0, PUB_LINE)
+        self.rejected_keys: set[bytes] = set()
+        self.gpg_homes: list[Path] = []
         self.downloads = 0
         self.commands: list[str] = []
         #: command -> (exit code, stderr), or an exception to raise
@@ -92,10 +98,14 @@ class _Host:
         self.downloads += 1
         return _Response(self.key_body)
 
-    def run(self, cmd, *, check=False, **_kwargs):
+    def run(self, cmd, *, check=False, **kwargs):
         # "apt-get update" / "apt-get install", otherwise the program name.
         name = " ".join(cmd[:2]) if cmd[0] == "apt-get" else cmd[0]
         self.commands.append(name)
+        if name == "gpg" and "--homedir" in cmd:
+            home = Path(cmd[cmd.index("--homedir") + 1])
+            assert home.is_dir(), "gpg was given a home that does not exist"
+            self.gpg_homes.append(home)
         outcome = self.broken.get(name, (0, b""))
         if isinstance(outcome, BaseException):
             raise outcome
@@ -108,6 +118,11 @@ class _Host:
             self.install_kismet()
         if name == "usermod":
             self.group_file = f"root:x:0:\nkismet:x:999:{OPERATOR}\n"
+        if "--show-keys" in cmd:
+            code, stdout = self.show_keys
+            if kwargs["input"] in self.rejected_keys:
+                code, stdout = 2, b""
+            return subprocess.CompletedProcess(cmd, code, stdout, b"gpg: synthetic\n")
         return subprocess.CompletedProcess(cmd, 0, b"DEARMORED", b"")
 
     def which(self, name):
@@ -230,7 +245,8 @@ def test_a_run_that_stops_in_apt_is_finished_by_the_next_run(
     host.commands.clear()
     assert bk.main(["--install", "--yes"]) == 0
     assert host.downloads == 1
-    assert host.commands == ["apt-get update", "apt-get install", "usermod"]
+    # "gpg" is the check of the installed key
+    assert host.commands == ["gpg", "apt-get update", "apt-get install", "usermod"]
     assert WIFI_LINE in host.conf.read_text(encoding="utf-8")
 
 
@@ -469,3 +485,191 @@ def test_lingering_monitor_interfaces_are_named_with_the_command_that_removes_th
     out = capsys.readouterr().out
     assert "sudo iw dev kismon0 del" in out
     assert "wlan0" not in out, "a normal adapter was listed for removal"
+
+
+# --- the preview ------------------------------------------------------------
+
+
+def _added(out: str) -> list[str]:
+    return [line for line in out.splitlines() if line.startswith("  + ")]
+
+
+def _snapshot(folder: Path) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in folder.iterdir()}
+
+
+@pytest.mark.parametrize("flags", [[], ["--reset-config"]], ids=["append", "reset"])
+@pytest.mark.parametrize(
+    "existing",
+    [None, OPERATOR_CONF, f"{WIFI_LINE}\n"],
+    ids=["no-file", "no-sources", "lists-wlan0"],
+)
+def test_a_dry_run_names_the_lines_the_real_run_adds(host, capsys, flags, existing):
+    host.install_kismet()
+    if existing is not None:
+        host.conf.write_text(existing, encoding="utf-8")
+    before = _snapshot(host.conf_dir)
+
+    assert bk.main([*flags, "--dry-run", "--yes"]) == 0
+    preview = capsys.readouterr().out
+    assert _snapshot(host.conf_dir) == before
+
+    assert bk.main([*flags, "--yes"]) == 0
+    real = capsys.readouterr().out
+
+    assert _added(preview) == _added(real)
+    reset_of_a_file = bool(flags) and existing is not None
+    assert ("would back up" in preview) == reset_of_a_file
+    assert ("would be backed up" in preview) == reset_of_a_file
+    assert ("was backed up" in preview) is False
+
+
+# --- the signing key --------------------------------------------------------
+
+
+OUR_SOURCE = "deb [signed-by={}] https://example.invalid/apt bookworm main\n"
+
+
+def _configure_source(host: _Host, key: bytes | None, named: Path | None = None) -> str:
+    text = OUR_SOURCE.format(named or host.keyring)
+    host.sources.parent.mkdir(parents=True, exist_ok=True)
+    host.sources.write_text(text, encoding="utf-8")
+    if key is not None:
+        host.keyring.parent.mkdir(parents=True, exist_ok=True)
+        host.keyring.write_bytes(key)
+    return text
+
+
+def _assert_gpg_homes_are_short_and_gone(host: _Host) -> None:
+    assert host.commands.count("gpg") == len(host.gpg_homes), "gpg ran without --homedir"
+    for home in host.gpg_homes:
+        assert home.parent == Path("/tmp")
+        assert not home.exists()
+
+
+@pytest.mark.parametrize(
+    "key_body, show_keys",
+    [
+        (b"FAKE-ARMORED-KEY\n", (0, PUB_LINE)),
+        (ARMORED_KEY, (2, PUB_LINE)),
+        (ARMORED_KEY, (0, b"uid:-::::::::synthetic:\n")),
+    ],
+    ids=["end-line", "gpg-exit", "pub-line"],
+)
+def test_the_downloaded_key_is_checked_before_anything_is_written(
+    host, capsys, key_body, show_keys
+):
+    host.key_body = key_body
+    host.show_keys = show_keys
+
+    assert bk.main(["--install", "--yes"]) == 1
+
+    assert "downloaded Kismet key" in capsys.readouterr().err
+    assert not host.keyring.exists()
+    assert not host.sources.exists()
+    assert "apt-get update" not in host.commands
+    _assert_gpg_homes_are_short_and_gone(host)
+
+
+@pytest.mark.parametrize("configured", [False, True], ids=["new", "configured"])
+@pytest.mark.parametrize(
+    "failure",
+    [FileNotFoundError(errno.ENOENT, "gpg"), PermissionError(errno.EACCES, "gpg")],
+    ids=["missing", "refused"],
+)
+def test_a_gpg_that_cannot_run_is_an_error_and_changes_nothing(
+    host, capsys, configured, failure
+):
+    if configured:
+        _configure_source(host, b"INSTALLED")
+    host.broken["gpg"] = failure
+
+    assert bk.main(["--install", "--yes"]) == 1
+
+    assert "could not run gpg" in capsys.readouterr().err
+    assert host.downloads == (0 if configured else 1)
+    assert host.sources.exists() == configured
+    assert (host.keyring.read_bytes() if configured else None) == (
+        b"INSTALLED" if configured else None
+    )
+    assert "apt-get update" not in host.commands
+
+
+@pytest.mark.parametrize("on_path", [False, True], ids=["no-kismet", "kismet-present"])
+@pytest.mark.parametrize("installed_key", [None, b"BAD"], ids=["missing", "rejected"])
+def test_an_unusable_installed_key_is_fetched_again(host, capsys, installed_key, on_path):
+    if on_path:
+        host.install_kismet()
+    text = _configure_source(host, installed_key)
+    host.rejected_keys = {b"BAD"}
+
+    assert bk.main(["--install", "--yes"]) == 0
+
+    assert "downloading it again" in capsys.readouterr().out
+    assert host.downloads == 1
+    assert host.keyring.read_bytes() == b"DEARMORED"
+    assert host.sources.read_text(encoding="utf-8") == text
+    _assert_gpg_homes_are_short_and_gone(host)
+
+
+@pytest.mark.parametrize("on_path", [False, True], ids=["no-kismet", "kismet-present"])
+def test_a_good_installed_key_is_not_downloaded_again(host, on_path):
+    if on_path:
+        host.install_kismet()
+    text = _configure_source(host, b"GOOD")
+
+    assert bk.main(["--install", "--yes"]) == 0
+
+    assert host.downloads == 0
+    assert host.keyring.read_bytes() == b"GOOD"
+    assert host.sources.read_text(encoding="utf-8") == text
+    assert "gpg" in host.commands, "the installed key was never checked"
+    _assert_gpg_homes_are_short_and_gone(host)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "deb [signed-by=/elsewhere/own.gpg] https://example.invalid bookworm main\n",
+        "deb [signed-by={}.old] https://example.invalid bookworm main\n",
+        "# deb [signed-by={}] https://example.invalid bookworm main\n",
+    ],
+    ids=["other-keyring", "longer-name", "commented-out"],
+)
+def test_a_source_that_names_another_keyring_is_left_alone(host, text):
+    host.sources.parent.mkdir(parents=True)
+    host.sources.write_text(text.format(host.keyring), encoding="utf-8")
+
+    assert bk.main(["--install", "--yes"]) == 0
+
+    assert host.downloads == 0
+    assert "gpg" not in host.commands
+    assert not host.keyring.exists()
+    assert host.sources.read_text(encoding="utf-8") == text.format(host.keyring)
+
+
+def test_a_failed_replacement_leaves_the_installed_files_as_they_were(host, capsys):
+    text = _configure_source(host, b"BAD")
+    host.rejected_keys = {b"BAD"}
+    host.key_body = b"FAKE-ARMORED-KEY\n"
+
+    assert bk.main(["--install", "--yes"]) == 1
+
+    assert host.keyring.read_bytes() == b"BAD"
+    assert host.sources.read_text(encoding="utf-8") == text
+    assert "apt-get update" not in host.commands
+
+
+@pytest.mark.parametrize("on_path", [False, True], ids=["no-kismet", "kismet-present"])
+def test_a_dry_run_says_it_would_fetch_the_key_and_downloads_nothing(host, capsys, on_path):
+    host.kismet_on_path = on_path
+    host.group_file = "kismet:x:999:\n"
+    text = _configure_source(host, b"BAD")
+    host.rejected_keys = {b"BAD"}
+
+    assert bk.main(["--install", "--dry-run", "--yes"]) == 0
+
+    assert f"DRY-RUN: download {bk.KISMET_GPG_KEY_URL}" in capsys.readouterr().out
+    assert host.downloads == 0
+    assert host.keyring.read_bytes() == b"BAD"
+    assert host.sources.read_text(encoding="utf-8") == text
