@@ -1311,8 +1311,10 @@ def test_help_names_every_folder_purge_removes(script):
         ["bash", str(REPO_ROOT / script), "--help"],
         capture_output=True, text=True, timeout=15, check=True,
     ).stdout
+    # The --purge paragraph itself: other paragraphs name the folders too.
+    purge = out.split("\n  --purge", 1)[1].split("\n  --", 1)[0]
     for folder in _SYSTEM_PATHS[:4]:
-        assert folder in out, folder
+        assert folder in purge, folder
 
 
 # ---- the documented manual steps ------------------------------------------
