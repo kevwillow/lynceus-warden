@@ -74,6 +74,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   cells are still guarded.
 - **Settings page on a phone.** `/settings` no longer scrolls sideways on a 390px
   screen. Long file paths, error messages and rule names now wrap.
+- Web UI: tighter validation on allowlist add, and a smaller body limit on pages
+  that need no sign-in.
 
 ### Changed
 

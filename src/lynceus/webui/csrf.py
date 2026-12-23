@@ -14,6 +14,8 @@ from __future__ import annotations
 import secrets
 from urllib.parse import parse_qs
 
+from lynceus.webui.auth import EXEMPT_PATHS, _is_exempt
+
 CSRF_COOKIE_NAME = "lynceus_csrf"
 CSRF_HEADER_NAME = "X-CSRF-Token"
 CSRF_FORM_FIELD = "_csrf"
@@ -95,9 +97,13 @@ def _parse_form_token(body: bytes) -> str | None:
 #: POST is ``/alerts/bulk-ack``, which refuses more than 1000 ``alert_ids``
 #: (``app.py``) — about 17 KB on the wire — plus a free-text note. 1 MiB is
 #: roughly 60x that, so this cannot refuse a real form, while still bounding
-#: what an unauthenticated caller can make the process allocate. No route
-#: accepts an upload; every POST here is ``application/x-www-form-urlencoded``.
+#: what the process allocates. No route accepts an upload; every POST here is
+#: ``application/x-www-form-urlencoded``.
 MAX_CSRF_BODY_BYTES = 1024 * 1024
+
+#: Smaller ceiling for the paths that need no sign-in. It fits the sign-in form
+#: with a 2048-character ASCII ``next`` and the longest password.
+MAX_EXEMPT_BODY_BYTES = 16 * 1024
 
 
 # --- Body read-and-replay -----------------------------------------------------
@@ -325,12 +331,18 @@ class CSRFMiddleware:
             await _send_403(send)
             return
 
+        limit = (
+            MAX_EXEMPT_BODY_BYTES
+            if _is_exempt(scope.get("path", ""), EXEMPT_PATHS)
+            else MAX_CSRF_BODY_BYTES
+        )
+
         if header_token and constant_time_compare(cookie_value, header_token):
             # The body ceiling applies here too. The token is self-issued, so a
             # header match proves nothing about the caller, and passing the
             # request straight through let Form(...) buffer a body of any size
             # on the auth-exempt POST /login.
-            body = await _read_body(receive)
+            body = await _read_body(receive, limit=limit)
             if body is None:
                 await _send_413(send)
                 return
@@ -338,7 +350,7 @@ class CSRFMiddleware:
             return
 
         if content_type.startswith("application/x-www-form-urlencoded"):
-            body = await _read_body(receive)
+            body = await _read_body(receive, limit=limit)
             if body is None:
                 await _send_413(send)
                 return

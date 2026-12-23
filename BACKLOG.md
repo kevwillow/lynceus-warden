@@ -370,18 +370,9 @@ supported deployment — both documented remote paths preserve the peer — and 
 A cold `gpt-5.6-sol` read of the auth surface at `f4e4f3b` returned 8 findings.
 Four were real and fixed in #234 (the credentials double-read fail-open, the
 last-one-wins CSRF cookie parser, the symlink-following credentials write, and a
-`purge_expired` docstring that claimed a bound it does not provide). The rest are
-recorded here so they are argued once rather than rediscovered by the next reader.
-
-- **Unbounded request body on `/login`.** `csrf._read_body` accumulates every
-  chunk into a list with no size limit, and `/login` is auth-exempt, so any caller
-  who can reach the port can drive a Pi into memory pressure without a password,
-  a session, or even a valid CSRF pair. ⚠️ **Pre-existing, not introduced by the
-  auth work** — `_read_body` is untouched by #234 and the whole UI was
-  unauthenticated before it. Genuinely worth fixing.
-  - **Trigger**: any off-loopback deployment, or the first time the UI is put
-    behind something that does not itself cap request bodies.
-  - **Estimated**: small. A byte ceiling in `_read_body` plus a 413.
+`purge_expired` docstring that claimed a bound it does not provide). One more was
+fixed 2026-12-22. The other three are recorded here so they are argued once rather
+than rediscovered by the next reader.
 
 - **The login lockout is bypassed by rotating the source address.** The limiter
   keys on the peer address, so an attacker with a `/64` (or simply several hosts)
