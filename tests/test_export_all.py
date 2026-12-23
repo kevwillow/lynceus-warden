@@ -882,3 +882,21 @@ def test_an_export_changed_just_before_it_is_moved_is_kept(db, tmp_path, monkeyp
         export_all.write_directory(db, out, now_ts=NOW, overwrite=True)
     assert _tree(root) == changed[0]
     assert [p.name for p in out.iterdir()] == [root.name]
+
+
+def test_a_full_disk_does_not_stop_the_way_back(db, tmp_path, monkeypatch, capsys):
+    """The new copy goes first, so there is room for the folder that holds the name."""
+    out, root, before = _earlier(db, tmp_path)
+    _cli_day(monkeypatch)
+    real = Path.mkdir
+
+    def mkdir(self, *a, **k):
+        if self == root and list(out.glob(".lynceus-export-*/new")):
+            raise OSError(28, "No space left on device")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    assert _force(tmp_path, out) == 1
+    assert _tree(root) == before
+    assert [p.name for p in out.iterdir()] == [root.name]
+    assert "No space left" in capsys.readouterr().err

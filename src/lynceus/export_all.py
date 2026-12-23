@@ -399,8 +399,12 @@ def write_directory(
             _move_to_free_name(new, root)
         except BaseException:  # Ctrl-C too
             if os.path.lexists(old):
-                with contextlib.suppress(OSError):
-                    _move_to_free_name(old, root)
+                try:
+                    # First, so a full disk has room for the way back.
+                    shutil.rmtree(new, ignore_errors=True)
+                finally:
+                    with contextlib.suppress(OSError):
+                        _move_to_free_name(old, root)
             raise
     finally:
         # Only the new export under its final name lets the old one go.
