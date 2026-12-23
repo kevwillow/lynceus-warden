@@ -1006,14 +1006,16 @@ class KismetClient:
         # request URL, and so no error or log line, holds them. requests sends
         # the same Authorization header either way.
         head, sep, rest = self.base_url.partition("://")
-        netloc, slash, path = rest.partition("/")
+        # requests ends the host part at any of these, so an "@" later on is
+        # no login.
+        netloc = re.split(r"[/?#\\]", rest, maxsplit=1)[0]
         if "@" in netloc:
             login, _, host = netloc.rpartition("@")
             # Only the login is parsed here: a bad host is the request's error.
             auth = get_auth_from_url(f"http://{login}@host")
             if any(auth):
                 self._session.auth = auth
-            self.base_url = head + sep + host + slash + path
+            self.base_url = head + sep + host + rest[len(netloc) :]
         self._stuck: list[threading.Thread] = []
         # ⛔ No redirects. The API key rides in a per-request cookie, and
         # requests re-sends those to a redirect target on another host. Kismet
@@ -1137,9 +1139,10 @@ class KismetClient:
         if error is None:
             return outcome.pop("response")
         try:
-            # An "@" left in the address means it did not split cleanly, and the
-            # error text may quote part of a password.
-            if "@" in self.base_url and isinstance(error, requests.RequestException):
+            # A login still in the address means it did not split cleanly, and
+            # the error text may quote part of a password.
+            left = url_without_password(self.base_url) != self.base_url
+            if left and isinstance(error, requests.RequestException):
                 raise type(error)(
                     f"{type(error).__name__} for {url_without_password(url)}",
                     response=error.response,

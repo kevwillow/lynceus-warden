@@ -37,6 +37,16 @@ def redact_ntfy_topic(topic: str | None) -> str:
 
 def url_without_password(url: str) -> str:
     """``url`` with any ``user:pass@`` left out. Works on text that is no valid URL."""
+    try:
+        parts = urlsplit(url)
+        parts.port  # noqa: B018 -- raises where the host part is no host:port
+    except ValueError:
+        parts = None
+    # "u:#w@h" splits into a host "u" with an empty port: not cleanly.
+    if parts is not None and parts.netloc and not parts.netloc.endswith(":"):
+        if "@" not in parts.netloc:
+            return url
+        return urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
     # Up to the LAST "@", so a password holding "@", "/" or "#" goes whole.
     return re.sub(r"^\s*((?:[A-Za-z][A-Za-z0-9+.-]*:)?//)?.*@", r"\1", url)
 

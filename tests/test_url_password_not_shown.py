@@ -273,3 +273,46 @@ def test_the_web_wizard_url_step_shows_no_password_and_keeps_it():
         # Submitting the pre-filled form keeps the stored password.
         assert post("http://pi.invalid:2501").status_code == 303
         assert app.state.session_store.get(token).answers["kismet_url"] == WIZARD_URL
+
+
+@pytest.mark.parametrize(
+    ("url", "shown", "base_url", "login"),
+    [
+        ("http://h/a@b", "http://h/a@b", "http://h/a@b", None),
+        ("http://h/p?x=@y", "http://h/p?x=@y", "http://h/p?x=@y", None),
+        ("http://u:p@h/x@y", "http://h/x@y", "http://h/x@y", ("u", "p")),
+        ("http://h?x=@y", "http://h?x=@y", "http://h?x=@y", None),
+        # requests refuses these two, as it did before: nothing is sent.
+        ("http://u:p#w@h", "http://h", "http://u:p#w@h", None),
+        ("http://u:p?w@h", "http://h", "http://u:p?w@h", None),
+        ("http://u:#w@h", "http://h", "http://u:#w@h", None),
+        # A backslash ends the host for requests too.
+        ("http://h\\@y", None, "http://h\\@y", None),
+    ],
+)
+def test_an_at_sign_after_the_host_is_no_login(url, shown, base_url, login):
+    if shown is not None:
+        from lynceus.redact import url_without_password
+
+        assert url_without_password(url) == shown
+    client = KismetClient(url)
+    assert client.base_url == base_url
+    assert client._session.auth == login
+
+
+@pytest.mark.parametrize("tail", ["?x=@pi.invalid", "/a@pi.invalid"])
+def test_the_request_goes_to_the_host_before_the_at_sign(tail, caplog):
+    with _server(500) as (address, seen):
+        host = address.rpartition("@")[2]
+        health = KismetClient(f"http://{host}{tail}", timeout=2.0).health_check()
+    assert seen == [None]
+    # The reason is kept, and no other host is named.
+    assert health["status_code"] == 500
+    assert f"for url: http://{host}" in health["error"]
+
+
+@pytest.mark.parametrize("url", ["http://u:p#w@h", "http://u:p?w@h"])
+def test_a_password_holding_a_hash_or_question_mark_is_refused_and_not_shown(url):
+    health = KismetClient(url.replace(":p", f":{PASSWORD}")).health_check()
+    assert health["reachable"] is False
+    assert PASSWORD not in health["error"]
