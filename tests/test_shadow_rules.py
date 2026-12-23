@@ -232,6 +232,9 @@ class _FakeDB:
     def set_state(self, key, value):
         self.kv[key] = value
 
+    def increment_state(self, key, by=1):
+        self.kv[key] = str(int(self.kv.get(key) or 0) + by)
+
 
 def test_field_presence_is_counted_so_zero_is_interpretable():
     """⛔ Without a denominator, a shadow count of zero means two opposite

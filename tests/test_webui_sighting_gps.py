@@ -33,6 +33,13 @@ def env():
     db.close()
 
 
+def _insert_position(db, gps):
+    """Store one sighting with a position, and leave the switch off again."""
+    gps_setting.set_enabled(db, True)
+    db.insert_sighting(MAC, T, -50, None, "default", gps=gps)
+    gps_setting.set_enabled(db, False)
+
+
 def _post(client, path, data=None):
     body = dict(data or {})
     body[CSRF_FORM_FIELD] = client.cookies.get(CSRF_COOKIE_NAME)
@@ -50,7 +57,7 @@ def test_page_says_off_by_default_and_offers_to_turn_it_on(env):
 def test_export_page_owns_up_to_stored_positions_after_turning_it_off(env):
     client, db = env
     assert "No sighting has a stored position" in client.get("/export").text
-    db.insert_sighting(MAC, T, -50, None, "default", gps=(52.1, 4.1, None))
+    _insert_position(db, (52.1, 4.1, None))
     page = " ".join(client.get("/export").text.split())
     assert "1 sighting has a stored position, and the download includes it" in page
     assert "No sighting has" not in page
@@ -84,14 +91,14 @@ def test_without_csrf_token_nothing_changes(env):
 
 def test_page_counts_stored_fixes(env):
     client, db = env
-    db.insert_sighting(MAC, T, -50, None, "default", gps=(42.36, -71.06, None))
+    _insert_position(db, (42.36, -71.06, None))
     db.insert_sighting(MAC, T + 5, -50, None, "default")
     assert "1 sighting has a stored position" in client.get("/settings").text
 
 
 def test_clear_needs_the_confirm_box(env):
     client, db = env
-    db.insert_sighting(MAC, T, -50, None, "default", gps=(42.36, -71.06, None))
+    _insert_position(db, (42.36, -71.06, None))
     r = _post(client, "/settings/sighting-gps/clear")
     assert r.status_code == 400
     assert db._conn.execute("SELECT gps_lat FROM sightings").fetchone()[0] == 42.36
@@ -99,7 +106,7 @@ def test_clear_needs_the_confirm_box(env):
 
 def test_clear_with_confirm_deletes_every_coordinate(env):
     client, db = env
-    db.insert_sighting(MAC, T, -50, None, "default", gps=(42.36, -71.06, None))
+    _insert_position(db, (42.36, -71.06, None))
     r = _post(client, "/settings/sighting-gps/clear", {"confirm": "yes"})
     assert r.status_code == 303
     assert db._conn.execute("SELECT gps_lat FROM sightings").fetchone()[0] is None
@@ -108,7 +115,7 @@ def test_clear_with_confirm_deletes_every_coordinate(env):
 
 def test_page_says_when_deleted_values_are_still_in_the_log_file(env, monkeypatch):
     client, db = env
-    db.insert_sighting(MAC, T, -50, None, "default", gps=(42.36, -71.06, None))
+    _insert_position(db, (42.36, -71.06, None))
     reader = sqlite3.connect(db._conn.execute("PRAGMA database_list").fetchone()["file"])
     reader.execute("BEGIN")
     reader.execute("SELECT COUNT(*) FROM sightings").fetchone()
@@ -125,7 +132,7 @@ def test_page_says_when_deleted_values_are_still_in_the_log_file(env, monkeypatc
 @pytest.mark.parametrize("path", ["/settings/sighting-gps", "/settings/sighting-gps/clear"])
 def test_a_locked_database_changes_nothing_and_says_so(env, path):
     client, db = env
-    db.insert_sighting(MAC, T, -50, None, "default", gps=(42.36, -71.06, None))
+    _insert_position(db, (42.36, -71.06, None))
     writer = sqlite3.connect(db._conn.execute("PRAGMA database_list").fetchone()["file"])
     writer.execute("BEGIN IMMEDIATE")
     db._conn.execute("PRAGMA busy_timeout = 50")

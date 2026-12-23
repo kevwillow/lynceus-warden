@@ -96,6 +96,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A Kismet device reply over 64 MiB (after decompression) is now refused: the
   poll fails and is retried from the same point, instead of using up memory. If
   it keeps happening, restart Kismet or clear its device list.
+- The "Kismet reachable again" and "allowlist failed to load" notices are tried
+  again when ntfy doesn't take them: once per poll, 4 times in all. After that
+  the log says you were not told.
+- A Kismet reply over the size limit now sends one notice, which says to restart
+  Kismet or clear its device list.
+- Shadow rule counts no longer lose hits when the poller and the Bluetooth bridge
+  count at the same time.
+- The GPS switch is now checked in the same step as the write.
 
 ### Changed
 

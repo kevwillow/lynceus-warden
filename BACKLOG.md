@@ -619,15 +619,6 @@ still a misfire.
 - **Notes**: the precise signal is `get_metadata_by_watchlist_id is None`;
   deferred to the operator-override flag arc per the G4 commit.
 
-### A2 startup allowlist-failure ntfy: assert the deferred emit
-The v0.9.2 A2 fix raises an operator ntfy when the allowlist fails to load at
-startup, but the emit is deferred until `build_notifier` runs and is a no-op
-when ntfy is unconfigured (the CRITICAL log is then the sole signal). No test
-asserts the deferred ntfy actually fires when ntfy IS configured.
-- **Trigger**: next arc touching the allowlist loader or startup notifier
-  wiring.
-- **Notes**: tests are gitignored (OPSEC); local-only diagnostic to add.
-
 ### A2 _load_ui_entries fail-open sibling
 The A2 fix hardened the load-bearing suppression loader; the UI sibling loader
 `_load_ui_entries` keeps its lenient corrupt → WARNING → empty behavior. It is
@@ -1629,10 +1620,10 @@ links, the RSSI history order and the co-observer `over_cap` count.
 
 Not checked, so not claimed either way: glm 2 (`redact.py:199` skips non-`lynceus.yaml` names),
 glm 10 (unlocked reads on the shared connection; blocking calls in async handlers and the BLE
-loop), glm 11 (connection state after a failed migration rollback), glm 12 (shadow-counter
-read-modify-write, `allowlist_ui.yaml` re-parse per tick, case-file N+1, missing composite
-indexes). The `deploy/` versus `systemd/` unit drift is fixed (2026-12-22), except the memory
-and CPU limits below.
+loop), glm 11 (connection state after a failed migration rollback), glm 12
+(`allowlist_ui.yaml` re-parse per tick, case-file N+1, missing composite indexes; its shadow-counter
+item is fixed, 2026-12-22). The `deploy/` versus `systemd/` unit drift is fixed (2026-12-22), except
+the memory and CPU limits below.
 
 ## Cold review 2026-12-12, third pass (glm-cold): not fixed
 
@@ -1675,10 +1666,6 @@ Fixed in the same branch: a total deadline on each ntfy send.
 - **Alert delivery still runs on the poll path.** Each send now stops at its 10 s deadline, but a
   tick with many alerts against a dead ntfy server waits up to 10 s per alert. Moving delivery to
   its own worker is a design change. Kev's call.
-- **Two operator notices ignore a failed send** (`poller.py`): the allowlist-failed-to-load notice
-  and the "Kismet reachable again" notice. The recovery path logs "sent recovery notification"
-  whatever `send` returned, then clears its state, so a failed recovery notice is never retried.
-  Predates this branch.
 - **`--reconfigure` repoints a relocated DB or allowlist at the defaults.** Already registered:
   Finding 36, decision 8 under "Reserved for Kev" in `docs/AUDIT_REGISTER.md`.
 - **Checked, already handled:** the plain-HTTP remote UI warns at start and is documented in
@@ -1732,6 +1719,12 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
   it, and needs the lock files made again.
 - **`health_check` and `list_sources` have no reply size limit**, and no request to Kismet has a total
   time limit.
+
+## Operator notices (2026-12-22)
+
+- **Operator notices waiting for delivery are not kept across a restart.**
+- **After an "unreachable" notice was given up**, a too-large reply in between keeps it given up until
+  a poll works. "Reachable again" can stay unsent after it was given up once.
 
 ## Full export and GPS with every sighting (2026-12-21)
 
