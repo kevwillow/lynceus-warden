@@ -1027,7 +1027,7 @@ def test_a_reused_inode_number_is_not_taken_for_the_new_export(db, tmp_path, mon
         raise KeyboardInterrupt  # just after the way back's mkdir
 
     def rmdir(self):
-        if self == root:
+        if self == root and len(mkdirs) == 2:
             raise KeyboardInterrupt  # and again before the stand-in is removed
         return real_rmdir(self)
 
