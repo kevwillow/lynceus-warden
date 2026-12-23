@@ -4497,3 +4497,102 @@ def test_two_refreshes_of_one_ref_do_not_share_a_temp_file(tmp_path, monkeypatch
     path, _ = import_argus.fetch_argus_export("kevwillow/argus-db", "v1.2.3", cache)
     assert path.read_bytes() == b"".join(body)
     assert [p.name for p in cache.iterdir()] == [path.name], "a temp file was left behind"
+
+
+# ---------------------------------------------------------------------------
+# A row that another program adds while an import is running.
+# ---------------------------------------------------------------------------
+
+_OVERLAP_MAC = "02:00:5e:00:00:07"
+
+
+def _overlap_csv(tmp_path: Path) -> str:
+    return _write_csv(
+        tmp_path / "wl.csv",
+        [_row(argus_record_id="overlap-1", identifier=_OVERLAP_MAC)],
+    )
+
+
+def _before_the_insert(db: Database, monkeypatch, other_program) -> None:
+    """Run ``other_program(other_db)`` once, just before ``db`` opens its unit."""
+    real_unit = db.unit
+    pending = [other_program]
+
+    def unit(**kwargs):
+        if pending:
+            other = Database(db._path)
+            try:
+                pending.pop()(other)
+            finally:
+                other.close()
+        return real_unit(**kwargs)
+
+    monkeypatch.setattr(db, "unit", unit)
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [None, {"argus_record_id": "yaml-made-up", "device_category": "tracker"}],
+    ids=["web-add", "seeder"],
+)
+def test_row_added_just_before_the_insert_stays_the_operators(
+    tmp_path, db, monkeypatch, caplog, metadata
+):
+    def operator_adds(other):
+        other.add_watchlist(
+            pattern=_OVERLAP_MAC,
+            pattern_type="mac",
+            severity="low",
+            description="mine",
+            metadata=metadata,
+        )
+
+    path = _overlap_csv(tmp_path)
+    _before_the_insert(db, monkeypatch, operator_adds)
+    for _ in range(2):
+        caplog.clear()
+        report = import_csv(db, path, OverrideConfig())
+        assert (report.imported_new, report.operator_preserved, report.errors) == (0, 1, 0)
+        assert "operator-seeded" in caplog.text
+        rows = db._conn.execute("SELECT severity, description FROM watchlist").fetchall()
+        assert [tuple(r) for r in rows] == [("low", "mine")]
+        stored = db._conn.execute("SELECT argus_record_id FROM watchlist_metadata").fetchall()
+        assert [r[0] for r in stored] == ([] if metadata is None else ["yaml-made-up"])
+
+
+@pytest.mark.parametrize("moment", ["before_the_insert", "between_the_lookups"])
+def test_row_another_import_just_stored_counts_as_unchanged(
+    tmp_path, db, monkeypatch, caplog, moment
+):
+    path = _overlap_csv(tmp_path)
+
+    def other_import(other):
+        assert import_csv(other, path, OverrideConfig()).imported_new == 1
+
+    if moment == "before_the_insert":
+        _before_the_insert(db, monkeypatch, other_import)
+    else:
+        real_lookup = db.get_metadata_by_argus_record_id
+        pending = [other_import]
+
+        def lookup(argus_id):
+            found = real_lookup(argus_id)
+            if pending:
+                other = Database(db._path)
+                try:
+                    pending.pop()(other)
+                finally:
+                    other.close()
+            return found
+
+        monkeypatch.setattr(db, "get_metadata_by_argus_record_id", lookup)
+
+    report = import_csv(db, path, OverrideConfig())
+    assert (report.imported_new, report.unchanged, report.operator_preserved, report.errors) == (
+        0,
+        1,
+        0,
+        0,
+    )
+    assert "operator-seeded" not in caplog.text
+    assert (_wl_count(db), _md_count(db)) == (1, 1)
