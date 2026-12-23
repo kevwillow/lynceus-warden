@@ -225,7 +225,8 @@ def test_root_gives_a_new_user_lock_to_the_owner_of_the_home(box):
     r = box.run("--uninstall", "--user", script=box.install_sh)
     assert r.returncode == 0, r.stdout + r.stderr
     home = box.tmp / "home"
-    assert f"chown -h --reference={home} -- {home}/.local/state/lynceus-install.lock" in box.called()
+    lock = home / ".local/state/lynceus-install.lock"
+    assert f"chown -h --reference={home} -- {lock}" in box.called()
 
 
 def test_a_lock_that_is_a_link_is_refused(box):
@@ -348,11 +349,12 @@ def test_parallel_runs_never_overlap(box, pair):
         assert succeeded, (round_, results)
         refused += 2 - len(succeeded)
         steps = log.read_text().split()
-        changes = sum(a != b for a, b in zip(steps, steps[1:]))
+        changes = sum(a != b for a, b in zip(steps, steps[1:], strict=False))
         assert changes <= 1, (round_, "the two runs overlapped", steps)
         assert set(steps) == {str(i) for i in succeeded}, (round_, steps)
         present = [box.exists(path) for path in _WHOLE]
-        assert all(present) or not any(present), (round_, dict(zip(_WHOLE, present)))
+        assert all(present) or not any(present), (round_, dict(zip(_WHOLE, present, strict=True)))
+    print(f"{pair}: {refused} of 50 rounds had a refused run")
     assert refused, "the runs never met, so nothing was shown"
 
 
@@ -380,7 +382,9 @@ def test_an_exported_function_is_not_used(box, name, script, posix):
     env = _shadow(name)
     if posix:
         env["POSIXLY_CORRECT"] = "1"
-    args = ("--uninstall", "--system", "--purge") if script == "install.sh" else ("--system", "--purge")
+    args = ("--system", "--purge")
+    if script == "install.sh":
+        args = ("--uninstall", *args)
     r = box.run(*args, script=getattr(box, script.replace(".", "_")), env_extra=env)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "SHADOWED" not in r.stdout + r.stderr
@@ -440,7 +444,8 @@ def test_a_dry_run_purge_says_it_cannot_see_the_prefix(closed_prefix):
     r = run("--uninstall", "--system", "--purge", "--dry-run", script=box.install_sh)
     assert r.returncode == 0, r.stdout + r.stderr
     prefix = box.root / "opt/lynceus"
-    assert f"Cannot see inside {prefix}. A real run removes {prefix}/.venv if it is there." in r.stdout
+    venv = f"A real run removes {prefix}/.venv if it is there."
+    assert f"Cannot see inside {prefix}. {venv}" in r.stdout
     assert "A real run removes it only if it is empty once the venv is gone." in r.stdout
     assert f"DRY-RUN: rmdir {prefix}" not in r.stdout
 
