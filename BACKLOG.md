@@ -1764,6 +1764,11 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
 - **`test_apply_stream_reports_a_cancelled_apply_instead_of_going_silent` can fail under heavy load**:
   the apply finishes before the cancel reaches it ("completed" in place of "failed").
 
+## Allowlist duplicates (2026-12-23)
+
+- **Two saved allowlist entries with the same pattern and type are both removed when one is ticked.**
+  Refuse or merge duplicates when adding.
+
 ## Full export and GPS with every sighting (2026-12-21)
 
 - **Does Kismet ever put the device's own position in `kismet.common.location.last`?** A drone that
