@@ -80,7 +80,7 @@ The sending box (the outpost) runs the daemon plus `lynceus-mesh-bridge`. The re
 | `mesh.dest_node` | integer \| null | `null` | Outpost: the collector radio's node number. |
 | `mesh.ack_timeout_s` | integer | `60` | Outpost: seconds to wait for the collector's confirmation before moving on. Range `10`-`600`. |
 | `mesh.max_attempts` | integer | `120` | Outpost: tries before giving up on an alert. Tries are 1 to 15 minutes apart, so at the default `ttl_s` runs out first. |
-| `mesh.ttl_s` | integer | `86400` | Outpost: give up on an alert this many seconds after it was raised, once it has had at least one try. Collector: an alert more than an hour older than this is marked as arrived late. |
+| `mesh.ttl_s` | integer | `86400` | Outpost: give up on an alert this many seconds after it was raised, once it has had at least one try and the bridge has also been trying it this long since its last start, so a clock change does not end the tries early. Collector: an alert more than an hour older than this is marked as arrived late. |
 | `mesh.hb_interval_s` | integer | `1800` | Both, and it must match: how often the outpost says it is alive. After three missed ones the collector reports it as unknown / unreachable, which does not mean nothing was detected there. |
 | `mesh.key_path` | string | `/etc/lynceus/mesh-node.key` | Outpost: its signing key. Refused if other users can read it. |
 | `mesh.collector.db_path` | string | `/var/lib/lynceus/mesh-collector.db` | Collector: its own database, separate from the daemon's. |

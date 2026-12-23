@@ -1001,3 +1001,67 @@ def test_a_give_up_with_no_time_of_its_own_is_counted_by_the_alerts_age(db):
     db._conn.commit()
     assert db.mesh_outbox_health(T + 1)["expired_recent"] == 1
     assert db.mesh_outbox_health(T + 2 * 86400)["expired_recent"] == 0
+
+
+class JumpClock(Clock):
+    """``now`` is monotonic time; the wall clock can also jump away from it."""
+
+    jump = 0.0
+
+    def wall(self):
+        return self.now + self.jump
+
+
+def _jump_bridge(db, clock, radio, **cfg):
+    radio.inbox = ExpiringInbox(clock)
+    link = RadioLink(lambda: radio, monotonic=clock)
+    return Bridge(
+        db, _cfg(**cfg), KEY, link, clock=clock.wall, monotonic=clock, quality=lambda: "ntp"
+    )
+
+
+def _step_until(b, clock, at):
+    while clock.now < at:
+        b.step()
+        clock.now += 5
+
+
+@pytest.mark.parametrize("jump", [86400, -86400])
+@pytest.mark.parametrize("at", [0, 3600], ids=["before-first-try", "during-silence"])
+def test_a_clock_jump_does_not_end_the_retries_early(db, jump, at):
+    clock, ttl = JumpClock(), 6 * 3600
+    alert_id = _alert(db)
+    b = _jump_bridge(db, clock, FakeRadio(), ttl_s=ttl)
+    _step_until(b, clock, T + at)
+    clock.jump = jump
+    _step_until(b, clock, T + ttl - 60)
+    assert _state(db)[0][1] == "sent"
+    # It still ends: after the time limit, or later when the clock went back.
+    _step_until(b, clock, T + ttl + max(0, -jump) + 1000)
+    assert _state(db)[0][:2] == (alert_id, "expired")
+
+
+@pytest.mark.parametrize("jump", [86400, -86400])
+def test_a_clock_jump_after_the_silence_changes_nothing(db, jump):
+    clock = JumpClock()
+    alert_id = _alert(db)
+    radio = FakeRadio()
+    b = _jump_bridge(db, clock, radio)
+    _step_until(b, clock, T + 3600)
+    radio.on_send = lambda data: radio.inbox.put(_ack(db, alert_id))
+    _step_until(b, clock, T + 7200)
+    clock.jump = jump
+    _step_until(b, clock, T + 8000)
+    assert _state(db)[0][1] == "acked"
+
+
+def test_a_restart_starts_the_time_limit_again_and_the_try_limit_still_ends_it(db):
+    clock = JumpClock()
+    _alert(db)
+    _step_until(_jump_bridge(db, clock, FakeRadio()), clock, T + 100)
+    clock.jump = 2 * 86400
+    b = _jump_bridge(db, clock, FakeRadio(), max_attempts=10)
+    _step_until(b, clock, T + 1000)
+    assert _state(db)[0][1] == "sent"
+    _step_until(b, clock, T + 8000)
+    assert _state(db)[0][1:] == ("expired", 10)

@@ -71,6 +71,8 @@ class Bridge:
         self._next_hb = monotonic()
         self._tq = "unk"
         self._next_quality_check = monotonic()
+        #: Outbox row id to when this process first took it up, on the monotonic clock.
+        self._trying_since: dict[int, float] = {}
 
     def step(self) -> bool:
         """One turn: a heartbeat if due, then at most one alert. False when idle."""
@@ -164,7 +166,15 @@ class Bridge:
         now = int(self._clock())
         # Every alert gets one try whatever its age: a Pi that boots with the
         # wrong date stamps alerts that look days old once the clock is set.
-        too_old = row["attempts"] > 0 and now - row["created_ts"] > self.cfg.ttl_s
+        # Both clocks: the wall clock can jump, and then the alert's age says
+        # nothing about how long it has been tried. A restart starts this count
+        # again; max_attempts still ends it.
+        tried_for = self._monotonic() - self._trying_since.setdefault(row["id"], self._monotonic())
+        too_old = (
+            row["attempts"] > 0
+            and now - row["created_ts"] > self.cfg.ttl_s
+            and tried_for > self.cfg.ttl_s
+        )
         if too_old or row["attempts"] >= self.cfg.max_attempts:
             self._expire(row, f"not confirmed after {row['attempts']} tries")
             return
@@ -177,9 +187,11 @@ class Bridge:
         self.db.mark_mesh_outbox_sent(row["id"], now_ts=now)
         if self._wait_for_ack(radio, row["alert_id"]):
             self.db.mark_mesh_outbox_acked(row["alert_id"], now_ts=int(self._clock()))
+            del self._trying_since[row["id"]]
             logger.info("mesh: alert %d delivered", row["alert_id"])
 
     def _expire(self, row: dict, why: str) -> None:
+        self._trying_since.pop(row["id"], None)
         self.db.mark_mesh_outbox_expired(row["id"], now_ts=int(self._clock()))
         logger.warning("mesh: gave up on alert %d: %s", row["alert_id"], why)
 
