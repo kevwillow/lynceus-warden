@@ -944,9 +944,7 @@ def _read_limited(response: requests.Response) -> bytearray:
     for chunk in response.iter_content(64 * 1024):
         body += chunk
         if len(body) > KISMET_REPLY_MAX_BYTES:
-            read = len(body)
-            del body[:]  # the traceback keeps this frame alive
-            raise KismetReplyTooLarge(read)
+            raise KismetReplyTooLarge(len(body))
     return body
 
 
