@@ -113,7 +113,8 @@ Scopes (apply to BOTH install and uninstall):
                 auto-enable the units. Requires systemd.
 
 Only one install or uninstall of a scope runs at a time. A second one says
-so, changes nothing and exits non-zero. A dry run is not held up.
+so, changes nothing and exits non-zero. A dry run is not held up. An uninstall
+that cannot make its lock says so and goes on.
 
 Options:
   --dry-run     Print every command that would have run, without
