@@ -986,3 +986,26 @@ def test_the_folder_holding_the_name_is_readable_only_by_its_owner(db, tmp_path,
     monkeypatch.setattr(Path, "rename", rename)
     export_all.write_directory(db, tmp_path / "out", now_ts=NOW)
     assert modes == [0o700]
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_a_signal_while_the_line_is_being_made_does_not_lose_it(
+    db, tmp_path, monkeypatch, capsys, signum
+):
+    out, root, before = _earlier(db, tmp_path)
+    _cli_day(monkeypatch)
+    _fail_renames(monkeypatch, 2, 3)
+    real, calls = sys.exception, []
+
+    def exception():  # only the report asks for it
+        calls.append(True)
+        if len(calls) == 1:
+            os.kill(os.getpid(), signum)
+            time.sleep(1)
+        return real()
+
+    monkeypatch.setattr(export_all.sys, "exception", exception)
+    assert _force(tmp_path, out) == 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and str(_kept(out) / "old") in err
+    assert _tree(_kept(out) / "old") == before

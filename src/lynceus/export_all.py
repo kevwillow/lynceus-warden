@@ -351,6 +351,11 @@ def _is_at(path: Path, what: os.stat_result) -> bool:
         return False
 
 
+def _say_if_kept(old: Path, installed: bool) -> None:
+    if not installed and os.path.lexists(old):
+        raise OldExportKept(old, sys.exception())
+
+
 def write_directory(
     db: Database,
     out_dir,
@@ -429,6 +434,11 @@ def write_directory(
                 shutil.rmtree(doomed, ignore_errors=True)
                 raise
     finally:
-        if not installed and os.path.lexists(old):
-            raise OldExportKept(old, sys.exception())
+        try:
+            _say_if_kept(old, installed)
+        except OldExportKept:
+            raise
+        except BaseException:  # a signal while saying it: say it all the same
+            _say_if_kept(old, installed)
+            raise
     return root, digest
