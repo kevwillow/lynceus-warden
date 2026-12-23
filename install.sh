@@ -390,20 +390,21 @@ report_problems() {
 
 # Prints "PID (name)" for each live process among the PIDs given.
 live_processes() {
-    local pid key value name state list=""
+    local pid key value name state threads list=""
     for pid in "$@"; do
         [[ -e "/proc/$pid" ]] || continue  # it has ended
-        name="" state=""
-        if [[ -r "/proc/$pid/status" ]]; then
-            while read -r key value; do
-                case "$key" in
-                    Name:) name="$value" ;;
-                    State:) state="$value" ;;
-                esac
-            done < "/proc/$pid/status" || true
-        fi
-        # A zombie cannot write and cannot be killed.
-        [[ "$state" == Z* ]] && continue
+        name="" state="" threads=""
+        while read -r key value; do
+            case "$key" in
+                Name:) name="$value" ;;
+                State:) state="$value" ;;
+                Threads:) threads="$value" ;;
+            esac
+        done 2>/dev/null < "/proc/$pid/status" || true
+        [[ -n "$state" || -e "/proc/$pid" ]] || continue  # it ended while read
+        # A zombie with one thread cannot write and cannot be killed. With more,
+        # the others still run.
+        [[ "$state" == Z* && "$threads" == 1 ]] && continue
         list+="${list:+, }$pid ($(quoted "$name"))"
     done
     printf '%s' "$list"

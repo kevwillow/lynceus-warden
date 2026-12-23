@@ -31,9 +31,11 @@ looking for the venv marker directory:
   --user   marker: ~/.local/share/lynceus/.venv
   --system marker: /opt/lynceus/.venv
 
-Run as root, a system install also counts when any of these exists:
-/opt/lynceus, a lynceus systemd unit, /etc/lynceus, /var/lib/lynceus or
-/var/log/lynceus. So an uninstall that stopped halfway can be finished.
+Run as root, a system install also counts when /opt/lynceus or a lynceus
+systemd unit exists, so an uninstall that stopped halfway can be finished.
+/etc/lynceus, /var/lib/lynceus and /var/log/lynceus may have been kept on
+purpose, so they never choose --system by themselves: the script names them
+and asks for --system. A user install next to any of these asks too.
 
 If both markers are present, refuses to guess and asks the operator
 to pass --user or --system explicitly. If neither is present, prints
@@ -97,20 +99,44 @@ if [[ -z "$SCOPE" ]]; then
     system_found="$SYSTEM_VENV_MARKER"
 
     # As root, what an uninstall left behind counts too: the venv goes first,
-    # and without this the next run would take the user install instead.
+    # and without this the next run would take the user install instead. The
+    # data folders may have been kept on purpose, so they never choose
+    # --system by themselves.
+    data_found=()
     if [[ "$system_present" -eq 0 && "$(id -u)" -eq 0 ]]; then
         for path in /opt/lynceus \
                     /etc/systemd/system/lynceus.service \
                     /etc/systemd/system/lynceus-ui.service \
                     /etc/systemd/system/lynceus-refresh.timer \
-                    /etc/systemd/system/lynceus-refresh.service \
-                    /etc/lynceus /var/lib/lynceus /var/log/lynceus; do
+                    /etc/systemd/system/lynceus-refresh.service; do
             if [[ -e "$path" || -L "$path" ]]; then
                 system_present=1
                 system_found="$path"
                 break
             fi
         done
+        for path in /etc/lynceus /var/lib/lynceus /var/log/lynceus; do
+            if [[ -e "$path" || -L "$path" ]]; then
+                data_found+=("$path")
+            fi
+        done
+    fi
+
+    # A user install next to anything of the system one: ask.
+    if [[ "$user_present" -eq 1 && "$system_present" -eq 0 && ${#data_found[@]} -gt 0 ]]; then
+        system_present=1
+        system_found="${data_found[0]}"
+    fi
+
+    if [[ "$user_present" -eq 0 && "$system_present" -eq 0 && ${#data_found[@]} -gt 0 ]]; then
+        err "Only Lynceus data folders were found. They may have been kept on purpose:"
+        for path in "${data_found[@]}"; do
+            err "  $path"
+        done
+        err ""
+        err "Nothing was removed. Re-run with --system to work on them. For a user"
+        err "install in another account's home, use --user with HOME set to it."
+        exit 2
     fi
 
     if [[ "$user_present" -eq 1 && "$system_present" -eq 1 ]]; then
