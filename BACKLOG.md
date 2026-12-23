@@ -1716,12 +1716,6 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
   checks, no force-push), which also feeds Scorecard's Code-Review check. With one maintainer,
   Code-Review stays low unless PRs get a second approver.
 
-## Settings page with large text on a phone (2026-12-22)
-
-- **With browser text at 150% or more, `/settings` still scrolls sideways at 390 px** (421 px wide at
-  150%). Long setting names in the "severity overrides" list are `code` in an `li`, and the wrapping
-  rule covers only `p code`. Possible fix, not tried: `.settings-card :is(p, li) code`.
-
 ## Bluetooth bridge at stop (2026-12-22)
 
 - **BLE bridge at stop.** A watchful escalation held back is sent only when the device is seen again.
@@ -1770,14 +1764,8 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
 
 ## Final check 2026-12-22: not fixed
 
-- **Two lines in `docs/PROJECT_STATUS.md` are untrue**: "No Kismet-died ntfy alert" and "No retry
-  policy on transient Kismet failures". Its deferred list still names the alert too.
-- **Only tests use the half of `capture_evidence` that writes a row** (`evidence.py`, called with an
-  alert id). The poller passes `None` and saves the row with the alert.
 - **Does the real Kismet's `last-time` reply hold a device seen in the same second as the last poll?**
   Not settled. If it does not, that device could be missed. Check on a rig.
-- **`test_apply_stream_reports_a_cancelled_apply_instead_of_going_silent` can fail under heavy load**:
-  the apply finishes before the cancel reaches it ("completed" in place of "failed").
 
 ## Allowlist duplicates (2026-12-23)
 
@@ -1794,6 +1782,13 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
   down file applied, its `schema_migrations` row still there). The next start
   treats that migration as applied, and the missing table or column shows up
   only when used. Restore a backup.
+
+## Leftovers from V9 (2026-12-23)
+
+- **With larger browser text, other pages scroll sideways at 390 px** (150% / 200%): `/` 419 / 559, `/presence` 483 / 644, `/allowlist` 399 / 532; at 200% only, `/alerts`, `/watchlist` and `/watchful` 414, `/export` 415.
+- **`capture_evidence` takes `db` and `alert_id` and uses neither.** Drop them with the call in `poller.py`.
+- **A web setup apply cancelled before its task first runs stays "running"** (`setup/web/review.py`, `_run_apply_task`). From how asyncio cancels a task; not reproduced.
+- **`_gpg` does not clean up on SIGHUP.**
 
 ## Full export and GPS with every sighting (2026-12-21)
 
