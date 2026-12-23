@@ -99,7 +99,10 @@ def hash_password(password: str) -> str:
 def _check_password_bounds(password: str) -> None:
     if not isinstance(password, str):
         raise PasswordError("password must be a string")
-    encoded = password.encode("utf-8")
+    try:
+        encoded = password.encode("utf-8")
+    except UnicodeEncodeError:
+        raise PasswordError("password is not valid UTF-8 text") from None
     if len(encoded) > MAX_PASSWORD_BYTES:
         raise PasswordError(
             f"password is longer than {MAX_PASSWORD_BYTES} bytes; that is a "
@@ -122,7 +125,10 @@ def verify_password(password: str, encoded: str) -> bool:
     """
     if not isinstance(password, str) or not isinstance(encoded, str):
         return False
-    if len(password.encode("utf-8")) > MAX_PASSWORD_BYTES:
+    # "surrogatepass": text that is not valid UTF-8 is a wrong password, at the
+    # cost of one. No stored hash was made from these bytes, so none matches.
+    candidate = password.encode("utf-8", "surrogatepass")
+    if len(candidate) > MAX_PASSWORD_BYTES:
         return False
     parts = encoded.split("$")
     if len(parts) != 6 or parts[0] != "scrypt":
@@ -141,7 +147,7 @@ def verify_password(password: str, encoded: str) -> bool:
         return False
     try:
         actual = hashlib.scrypt(
-            password.encode("utf-8"),
+            candidate,
             salt=salt,
             n=n,
             r=r,
@@ -579,7 +585,8 @@ def safe_next_path(candidate: str | None, default: str = "/") -> str:
         return default
     if len(candidate) > 2048:
         return default
-    if any(ch <= "\x1f" or ch == "\x7f" for ch in candidate):
+    # A lone surrogate cannot go into a Location header.
+    if any(ch <= "\x1f" or ch == "\x7f" or "\ud800" <= ch <= "\udfff" for ch in candidate):
         return default
     if not candidate.startswith("/"):
         return default

@@ -135,6 +135,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Manual install.** The manual steps use the same owner and mode as
   install.sh, and stop Lynceus before changing its files. For an existing manual
   install, see step 2 of `deploy/README.md`.
+- **A sign-in password that is not valid UTF-8 text** now fails like any wrong
+  password instead of showing a server error. `lynceus-ui-passwd` refuses such a
+  password with a one-line message.
+- **Other web form fields with such text** are refused instead of causing a
+  server error. A sign-in return address with such text goes to the home page.
+- **A form that arrives only in part**, because the connection dropped, is no
+  longer acted on. A cut-off allowlist entry is not saved.
+- **Allowlist entries whose pattern holds a line break or a NUL** can now be
+  removed with their checkbox. An allowlist page left open across the update may
+  need a reload for such entries.
 
 ### Changed
 
