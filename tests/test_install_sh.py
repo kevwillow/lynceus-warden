@@ -1057,31 +1057,62 @@ class _Sandbox:
         self.bin = tmp_path / "fakebin"
         self.bin.mkdir()
         self.removals = tmp_path / "removals.log"
-        _stub(self.bin / "systemctl", '[[ "$1" == daemon-reload ]]\n')
-        _stub(self.bin / "id", "echo 0\n")
+        self.calls = tmp_path / "calls.log"
+        self.systemctl()
+        self.pgrep()
+        self.user()
         self.fail_on()
 
-    def fail_on(self, command: str = "", path: str = "") -> None:
-        """Log every rm and rmdir, and make ``command`` fail on ``path``."""
+    def systemctl(self, state: str = "inactive", failing: tuple[str, ...] = ()) -> None:
+        """Every unit is in ``state``, and enabled when it is active."""
+        refuse = "".join(f'[[ "$1" == {verb} ]] && exit 1\n' for verb in failing)
+        _stub(
+            self.bin / "systemctl",
+            f'echo "systemctl $*" >> "{self.calls}"\n{refuse}'
+            'case "$1" in\n'
+            f'  is-active) echo {state}; [[ {state} == active ]] ;;\n'
+            f'  is-enabled) [[ {state} != inactive ]] ;;\n'
+            "esac\n",
+        )
+
+    def pgrep(self, output: str = "", status: int = 1) -> None:
+        _stub(
+            self.bin / "pgrep",
+            f'echo "pgrep $*" >> "{self.calls}"\nprintf "{output}"\nexit {status}\n',
+        )
+
+    def user(self, exists: bool = True) -> None:
+        """``id -u`` says root; ``id -u lynceus`` says whether there is one."""
+        _stub(self.bin / "id", f'[[ $# -gt 1 ]] && exit {0 if exists else 1}\necho 0\n')
+
+    def called(self) -> list[str]:
+        return self.calls.read_text().splitlines() if self.calls.exists() else []
+
+    def fail_on(self, command: str = "", *paths: str) -> None:
+        """Log every rm and rmdir, and make ``command`` fail on ``paths``."""
         for name in ("rm", "rmdir"):
             real = shutil.which(name)
             refuse = ""
             if name == command:
-                refuse = f'[[ "${{!#}}" == "{self.root / path}" ]] && exit 1\n'
+                refuse = "".join(
+                    f'[[ "${{!#}}" == "{self.root / path}" ]] && exit 1\n' for path in paths
+                )
             _stub(
                 self.bin / name,
                 f'printf " %q" {name} "$@" >> "{self.removals}"\n'
                 f'echo >> "{self.removals}"\n{refuse}exec {real} "$@"\n',
             )
 
-    def run(self, *args, script=None):
+    def run(self, *args, script=None, system_path=None):
         env = os.environ.copy()
-        env["PATH"] = f"{self.bin}{os.pathsep}{env.get('PATH', '')}"
+        env["PATH"] = f"{self.bin}{os.pathsep}{system_path or env.get('PATH', '')}"
         env["HOME"] = str(self.tmp / "home")
         if script is None:
             script, args = self.install_sh, ("--uninstall", "--system", *args)
+        # timeout(1) stops the whole process group, so a hung child cannot
+        # keep the output pipes open.
         return subprocess.run(
-            [shutil.which("bash"), str(script), *args],
+            [shutil.which("timeout"), "20", shutil.which("bash"), str(script), *args],
             capture_output=True,
             text=True,
             env=env,
@@ -1109,7 +1140,8 @@ class _Sandbox:
         return full.exists() or full.is_symlink()
 
     def snapshot(self) -> list[str]:
-        return sorted(str(p) for p in self.tmp.rglob("*") if p != self.removals)
+        logs = (self.removals, self.calls)
+        return sorted(str(p) for p in self.tmp.rglob("*") if p not in logs)
 
 
 @pytest.fixture
@@ -1259,7 +1291,9 @@ def test_system_purge_finishes_and_reports_a_failed_removal(sandbox, command, pa
 
 
 @pytest.mark.parametrize("purge", [[], ["--purge"]], ids=["keep", "purge"])
-@pytest.mark.parametrize("layout", ["plain", "foreign", "linked-prefix", "linked-venv"])
+@pytest.mark.parametrize(
+    "layout", ["plain", "foreign", "linked-prefix", "linked-venv", "venv-file"]
+)
 def test_system_dry_run_prints_the_real_removals_and_removes_nothing(sandbox, layout, purge):
     if layout == "linked-prefix":
         (sandbox.root / "opt/lynceus").symlink_to(_outside(sandbox.tmp))
@@ -1271,6 +1305,9 @@ def test_system_dry_run_prints_the_real_removals_and_removes_nothing(sandbox, la
     if layout == "linked-venv":
         shutil.rmtree(sandbox.root / "opt/lynceus/.venv")
         (sandbox.root / "opt/lynceus/.venv").symlink_to(_outside(sandbox.tmp))
+    if layout == "venv-file":
+        shutil.rmtree(sandbox.root / "opt/lynceus/.venv")
+        sandbox.file("opt/lynceus/.venv")
 
     before = sandbox.snapshot()
     dry = sandbox.run("--dry-run", *purge)
@@ -1294,6 +1331,156 @@ def test_system_purge_stays_on_each_folders_own_filesystem(sandbox):
     r = sandbox.run("--purge", "--dry-run")
     for folder in (*_DATA_FOLDERS, "opt/lynceus/.venv"):
         assert f"rm -rf --one-file-system {sandbox.root / folder}\n" in r.stdout
+
+
+_UNITS = (
+    "lynceus.service",
+    "lynceus-ui.service",
+    "lynceus-refresh.timer",
+    "lynceus-refresh.service",
+)
+
+
+@pytest.mark.parametrize("purge", [[], ["--purge"]], ids=["keep", "purge"])
+def test_system_uninstall_stops_when_lynceus_is_still_running(sandbox, purge):
+    sandbox.install()
+    sandbox.systemctl("active")
+    sandbox.pgrep("4242\\n4343\\n", 0)
+    before = sandbox.snapshot()
+    r = sandbox.run(*purge)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "(PIDs: 4242 4343)" in r.stderr
+    assert "Lynceus is still running. Stop it, then run this again." in r.stderr
+    assert sandbox.snapshot() == before
+    assert not sandbox.removals.exists()
+    calls = sandbox.called()
+    assert calls[-1] == "pgrep -u lynceus"
+    assert all(f"systemctl stop {unit}" in calls for unit in _UNITS)
+    assert "systemctl daemon-reload" not in calls
+
+
+def test_system_uninstall_names_a_failed_stop_when_it_stops_early(sandbox):
+    sandbox.install()
+    sandbox.systemctl("active", failing=("stop",))
+    sandbox.pgrep("4242\\n", 0)
+    r = sandbox.run()
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "  systemctl stop lynceus.service\n" in r.stderr
+
+
+def test_system_uninstall_stops_when_the_process_check_fails(sandbox):
+    sandbox.install()
+    sandbox.pgrep(status=3)
+    r = sandbox.run("--purge")
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "Could not check whether Lynceus is still running" in r.stderr
+    assert not sandbox.removals.exists()
+
+
+def test_system_uninstall_goes_on_without_a_lynceus_user(sandbox):
+    sandbox.install()
+    sandbox.user(exists=False)
+    sandbox.pgrep("4242\\n", 0)
+    r = sandbox.run("--purge")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not sandbox.exists("var/lib/lynceus")
+
+
+def test_system_uninstall_says_when_pgrep_is_missing(sandbox):
+    sandbox.install()
+    (sandbox.bin / "pgrep").unlink()
+    tools = sandbox.tmp / "tools"
+    tools.mkdir()
+    for tool in ("bash", "dirname", "uname", "readlink", "rm", "rmdir"):
+        (tools / tool).symlink_to(shutil.which(tool, path=os.defpath))
+    path = str(tools)
+    # Where rm on PATH is a wrapper in its own folder, keep it in front.
+    wrapper = Path(shutil.which("rm")).parent
+    if not (wrapper / "pgrep").exists():
+        path = f"{wrapper}{os.pathsep}{path}"
+    r = sandbox.run("--purge", system_path=path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "not checked whether Lynceus is still running" in r.stdout
+    assert not sandbox.exists("var/lib/lynceus")
+
+
+def test_system_dry_run_notes_a_running_lynceus_and_goes_on(sandbox):
+    sandbox.install()
+    sandbox.pgrep("4242\\n", 0)
+    r = sandbox.run("--purge", "--dry-run")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Note: Lynceus is still running (PIDs: 4242)." in r.stdout
+    assert f"rm -rf --one-file-system {sandbox.root}/var/lib/lynceus\n" in r.stdout
+
+
+@pytest.mark.parametrize("state", ["active", "activating"])
+def test_system_uninstall_stops_each_unit_then_checks_then_reloads(sandbox, state):
+    """``activating`` is a unit waiting to restart. It is stopped too."""
+    sandbox.install()
+    sandbox.systemctl(state)
+    r = sandbox.run()
+    assert r.returncode == 0, r.stdout + r.stderr
+    changes = [c for c in sandbox.called() if not c.startswith("systemctl is-")]
+    assert changes == [
+        *(f"systemctl {verb} {unit}" for unit in _UNITS for verb in ("disable", "stop")),
+        "pgrep -u lynceus",
+        "systemctl daemon-reload",
+    ]
+
+
+@pytest.mark.parametrize("verb", ["stop", "disable", "daemon-reload"])
+def test_system_purge_finishes_and_reports_a_failed_systemctl(sandbox, verb):
+    sandbox.install()
+    sandbox.systemctl("active", failing=(verb,))
+    r = sandbox.run("--purge")
+    assert r.returncode == 1, r.stdout + r.stderr
+    unit = "" if verb == "daemon-reload" else " lynceus-ui.service"
+    assert f"  systemctl {verb}{unit}\n" in r.stderr
+    assert "Uninstall complete" not in r.stdout
+    for gone in (*_DATA_FOLDERS, "opt/lynceus", "usr/local/bin/lynceus"):
+        assert not sandbox.exists(gone), gone
+
+
+def test_system_purge_names_every_failed_removal(sandbox):
+    sandbox.install()
+    sandbox.fail_on("rm", "etc/lynceus", "var/lib/lynceus")
+    r = sandbox.run("--purge")
+    assert r.returncode == 1, r.stdout + r.stderr
+    root = sandbox.root
+    assert f"Could not remove:\n  {root}/etc/lynceus\n  {root}/var/lib/lynceus\n" in r.stderr
+
+
+def test_system_purge_leaves_a_dangling_link_in_the_prefix(sandbox):
+    sandbox.install()
+    link = sandbox.root / "opt/lynceus/dangling"
+    link.symlink_to(sandbox.tmp / "nowhere")
+    r = sandbox.run("--purge")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert link.is_symlink()
+    assert f"  {link}\n" in r.stdout
+
+
+@pytest.mark.parametrize("folder", ["var/log/lynceus", "opt/lynceus"])
+def test_system_purge_removes_a_link_that_points_inside_itself(sandbox, folder):
+    (sandbox.root / folder).symlink_to("lynceus/inside")
+    r = sandbox.run("--purge")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"{sandbox.root / folder} is a link to lynceus/inside." in r.stdout
+    assert not sandbox.exists(folder)
+
+
+@pytest.mark.parametrize("target", ["kept", "nowhere"])
+def test_system_uninstall_removes_a_unit_that_is_a_link(sandbox, target):
+    kept = sandbox.tmp / "kept"
+    kept.write_text("keep")
+    unit = sandbox.root / "etc/systemd/system/lynceus.service"
+    unit.symlink_to(sandbox.tmp / target)
+    r = sandbox.run()
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not unit.is_symlink()
+    # A masked unit links to /dev/null. A file in tmp_path stands in for it, so
+    # that a script which followed the link could not harm the machine.
+    assert kept.read_text() == "keep"
 
 
 def test_uninstall_wrapper_purges_the_same_folders(sandbox):
@@ -1340,8 +1527,19 @@ def test_manual_steps_use_the_same_owner_and_mode_for_etc_lynceus_as_install_sh(
     script = INSTALL_SH.read_text()
     owner = re.search(rf"run chown (\S+) {folder}\n", script).group(1)
     mode = re.search(rf"run chmod (\S+) {folder}\n", script).group(1)
+    state_owner = re.search(r"run chown -R (\S+) /var/lib/lynceus ", script).group(1)
 
-    created = 0
+    readme = (REPO_ROOT / "deploy/README.md").read_text(encoding="utf-8")
+    assert (
+        f"For an existing manual install: `sudo chown -R {owner} {folder} "
+        f"&& sudo chmod {mode} {folder} "
+        f"&& sudo find {folder} -type f -exec chmod 0640 {{}} +`"
+    ) in readme
+    assert "Then check that the settings in it are the ones you want." in readme
+    deployment = list(_shell_commands("docs/DEPLOYMENT.md"))
+    assert ["chmod", mode, folder] in deployment
+
+    created = []
     for document in ("deploy/README.md", "docs/DEPLOYMENT.md"):
         for words in _shell_commands(document):
             shown = f"{document}: {' '.join(words)}"
@@ -1354,15 +1552,26 @@ def test_manual_steps_use_the_same_owner_and_mode_for_etc_lynceus_as_install_sh(
                 assert not {folder, "/etc", "/"} & set(targets), shown
             if words[0] == "find" and "chmod" in words and folder in targets:
                 assert "-type f" in " ".join(words), shown
+            options = dict(zip(words, words[1:], strict=False))
+            got = (
+                f"{options.get('-o', 'root')}:{options.get('-g', 'root')}",
+                options.get("-m", "0755"),
+            )
+            if words[0] == "install" and words[-1] == f"{folder}/lynceus.yaml":
+                assert got == (owner, "0640"), shown
+                created.append(words[-1])
+            if words[0] == "install" and "-d" in words:
+                for target in targets:
+                    if target == folder:
+                        assert got == (owner, mode), shown
+                        created.append(target)
+                    elif target == "/var/lib/lynceus":
+                        assert got == (state_owner, "0750"), shown
+                        created.append(target)
             if folder not in targets:
                 continue
-            if words[0] == "install" and "-d" in words:
-                options = dict(zip(words, words[1:], strict=False))
-                got = f"{options.get('-o', 'root')}:{options.get('-g', 'root')}"
-                assert (got, options.get("-m", "0755")) == (owner, mode), shown
-                created += 1
-            elif words[0] == "chown":
+            if words[0] == "chown":
                 assert owner in words, shown
             elif words[0] == "chmod":
                 assert mode in words, shown
-    assert created, f"deploy/README.md no longer creates {folder}"
+    assert set(created) == {folder, "/var/lib/lynceus", f"{folder}/lynceus.yaml"}
