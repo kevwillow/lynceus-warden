@@ -37,6 +37,9 @@ def _page(name):
             def get(self):
                 return web.get(f"/step/{step}").text
 
+            def answers(self):
+                return app.state.session_store.get(TOKEN).answers
+
             def stored(self):
                 return app.state.session_store.get(TOKEN).answers[field]
 
@@ -125,7 +128,7 @@ def test_a_typed_login_on_the_error_page_is_asked_for_again(name):
     with _page(name) as page:
         resp = page.post(f"ftp://watcher:{PASSWORD}@pi.invalid:2501")
         shown = _text(resp.text)
-        assert NOTE in shown and RETYPE in shown and BOX not in shown
+        assert NOTE not in shown and RETYPE in shown and BOX not in shown
         # Fixing only the scheme stores what was submitted, with no login.
         assert page.accepts(SHOWN) == SHOWN
 
@@ -135,7 +138,8 @@ def test_the_error_page_over_a_stored_login_keeps_the_checkbox(name):
     with _page(name) as page:
         page.accepts(STORED)
         shown = _text(page.post("ftp://pi.invalid").text)
-        assert NOTE in shown and BOX in shown and RETYPE not in shown
+        # The box holds the refused address, so leaving it keeps nothing.
+        assert NOTE not in shown and BOX in shown and RETYPE not in shown
         assert page.stored() == STORED
 
 
@@ -144,7 +148,7 @@ def test_a_cleared_kismet_box_keeps_the_stored_address():
         page.accepts(STORED)
         resp = page.post("")
         assert resp.status_code == 200 and "URL is required." in resp.text
-        assert NOTE in _text(resp.text) and BOX in resp.text
+        assert NOTE not in _text(resp.text) and BOX in resp.text
         assert page.stored() == STORED
 
 
@@ -154,3 +158,35 @@ def test_a_cleared_ntfy_box_skips_ntfy():
         resp = page.post("")
         assert resp.headers["location"].startswith("/step/10")
         assert page.stored() == ""
+
+
+AFTER_HOST = "http://watcher:12/made-up-word@pi.invalid:2501"
+
+
+@pytest.mark.parametrize("name", PAGES)
+@pytest.mark.parametrize("stored", [STORED, SHOWN], ids=["with-login", "without"])
+def test_after_an_at_sign_after_the_host_next_keeps_what_is_stored(name, stored):
+    with _page(name) as page:
+        page.accepts(stored)
+        resp = page.post(AFTER_HOST)
+        shown = _text(resp.text)
+        assert resp.status_code == 200 and f'value="{SHOWN}"' in shown
+        assert "made-up-word" not in shown
+        assert (NOTE in shown) is (stored == STORED)
+        assert page.accepts(SHOWN) == stored
+
+
+@pytest.mark.parametrize("name", PAGES)
+def test_after_that_refusal_with_nothing_stored_the_box_is_empty(name):
+    with _page(name) as page:
+        resp = page.post(AFTER_HOST)
+        assert 'value=""' in resp.text and NOTE not in _text(resp.text)
+
+
+def test_that_refusal_keeps_the_stored_ntfy_topic():
+    with _page("ntfy") as page:
+        page.accepts(STORED)
+        page.answers()["ntfy_topic"] = "lynceus-made-up-topic"
+        page.post(AFTER_HOST)
+        assert page.accepts(SHOWN) == STORED
+        assert page.answers()["ntfy_topic"] == "lynceus-made-up-topic"

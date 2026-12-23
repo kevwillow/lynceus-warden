@@ -113,19 +113,21 @@ async def kismet_url_post(request: Request) -> HTMLResponse:
             "kismet_url.html",
             step_index=1,
             kismet_url=kismet_url,
-            **login_notes(stored),
+            **login_notes(stored, box=kismet_url),
             error="URL is required.",
         )
     if not _is_valid_url(kismet_url):
         error = "URL must include scheme (http:// or https://) and a host."
+        box = url_without_password(kismet_url)
         if at_sign_after_host(kismet_url):
-            error, kismet_url = f"URL {AT_SIGN_ADVICE}", ""  # show none of it
+            # Show none of it: the box goes back to the stored address.
+            error, box = f"URL {AT_SIGN_ADVICE}", url_without_password(stored)
         return _render(
             request,
             "kismet_url.html",
             step_index=1,
-            kismet_url=url_without_password(kismet_url),
-            **login_notes(stored, kismet_url),
+            kismet_url=box,
+            **login_notes(stored, kismet_url, box=box),
             error=error,
         )
     session.answers["kismet_url"] = kismet_url

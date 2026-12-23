@@ -157,14 +157,16 @@ async def ntfy_url_post(request: Request) -> HTMLResponse:
         return _redirect(request, "/step/10")
     if not _is_valid_url(ntfy_url):
         error = "URL must include scheme (http:// or https://) and a host."
+        box = url_without_password(ntfy_url)
         if at_sign_after_host(ntfy_url):
-            error, ntfy_url = f"URL {AT_SIGN_ADVICE}", ""  # show none of it
+            # Show none of it: the box goes back to the stored address.
+            error, box = f"URL {AT_SIGN_ADVICE}", url_without_password(stored)
         return _render(
             request,
             "ntfy_url.html",
             step_index=7,
-            ntfy_url=url_without_password(ntfy_url),
-            **login_notes(stored, ntfy_url),
+            ntfy_url=box,
+            **login_notes(stored, ntfy_url, box=box),
             default_broker=DEFAULT_NTFY_BROKER,
             error=error,
         )
