@@ -431,7 +431,7 @@ evidence; these are gaps *between* well-tested units, on failure paths.
   and the column-adding migration has not run yet. The state (*schema ahead of stamp*) is real but
   reachable only via `rollback_to`'s skip-but-unstamp branches. #37 closes the accidental one.
 - ~~**The real Kismet HTTP client.**~~ ✅ **PINNED 2026-08-14 (#29).**
-- **`cli/bootstrap_kismet.py` (now 1,780 lines), 95% covered.** ✅ File modes (#25) and
+- **`cli/bootstrap_kismet.py` (now 1,882 lines), 96% covered.** ✅ File modes (#25) and
   ✅ the named case above, `--interface` pointing at a device that is not present, which now warns
   rather than silently configuring a source Kismet cannot open (#36).
   ⚠️ ~~**Still unpinned:** distro detection, source-line generation, backup/atomic patching and
@@ -444,7 +444,7 @@ evidence; these are gaps *between* well-tested units, on failure paths.
   `detect_bluetooth_interfaces`, `_shell_quote`, `backup_kismet_site_conf`,
   `find_stale_kismet_lockfiles`, `_build_parser`) were then pinned by 44 tests in
   `tests/test_bootstrap_kismet_probes.py`, taking it to **59%** (263 missed).
-  ✅ **Measured again 2026-12-22 at `0b0594f`: 95%**, 31 of 651 statements missed. The install,
+  ✅ **Measured again 2026-12-22 at 1,882 lines: 96%**, 30 of 710 statements missed. The install,
   prompt and `run` paths are now covered by `tests/test_bootstrap_kismet_subprocess.py` and
   `tests/test_bootstrap_kismet_flows.py`. Most missed: `_warn_if_interface_absent` 8,
   `describe_interface` 7, `_user_in_group` 3, `find_lingering_kismon_vifs` 3.

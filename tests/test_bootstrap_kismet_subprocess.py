@@ -53,7 +53,12 @@ NO_PUBKEY and fail with the most confusing possible apt error message.
 from __future__ import annotations
 
 import argparse
+import base64
+import shutil
+import subprocess
+import tempfile
 import urllib.error
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -366,7 +371,11 @@ def test_install_kismet_apt_repo_fresh_install_order_is_key_then_sources_then_up
     on the order in which the captured calls fired.
     """
     monkeypatch.setattr(bk, "_apt_source_configured", lambda: False)
-    monkeypatch.setattr(bk, "_download_kismet_gpg_key", lambda: b"FAKE-ARMORED-KEY")
+    monkeypatch.setattr(
+        bk,
+        "_download_kismet_gpg_key",
+        lambda: b"FAKE-ARMORED-KEY\n-----END PGP PUBLIC KEY BLOCK-----\n",
+    )
     monkeypatch.setattr(
         bk.shutil, "which", lambda cmd: "/usr/bin/gpg" if cmd == "gpg" else None
     )
@@ -377,6 +386,8 @@ def test_install_kismet_apt_repo_fresh_install_order_is_key_then_sources_then_up
 
     def _fake_subprocess_run(cmd, **kw):
         order.append("subprocess.gpg")
+        if "--show-keys" in cmd:
+            return _FakeCompleted(0, b"pub:-:4096:1:SYNTHKEYID:0:\n", b"")
         # The dearmored key is what gets written to the keyring.
         return _FakeCompleted(0, dearmored, b"")
 
@@ -1073,7 +1084,7 @@ def test_print_unsupported_pointer_renders_a_distro_id(capsys):
 
 
 @pytest.fixture
-def orchestrator_env(monkeypatch, tmp_path, isolated_sysfs):
+def orchestrator_env(monkeypatch, tmp_path, isolated_sysfs, redirect_paths):
     """Set up the minimum state for `run()` to reach `print_closing_pointer`
     without firing real subprocess calls, writing to /etc, or usermod'ing
     the developer.
@@ -1590,3 +1601,157 @@ def test_main_parses_argv_through_the_real_parser(monkeypatch, capsys):
 
     assert code == 0
     assert captured == {"install": True, "dry_run": True}, captured
+
+
+# ===========================================================================
+# the signing key, with the real gpg
+# ===========================================================================
+
+
+@pytest.mark.skipif(shutil.which("gpg") is None, reason="gpg is not installed")
+def test_the_key_check_against_the_real_gpg(monkeypatch, redirect_paths, capsys):
+    with tempfile.TemporaryDirectory(prefix="lt-", dir="/tmp") as home:
+        gpg = ["gpg", "--homedir", home, "--batch", "--pinentry-mode", "loopback"]
+        try:
+            subprocess.run(
+                [*gpg, "--passphrase", "", "--quick-generate-key", "synthetic key", "ed25519"],
+                check=True,
+                capture_output=True,
+            )
+            armored = subprocess.run(
+                [*gpg, "--armor", "--export"], check=True, capture_output=True
+            ).stdout
+        finally:
+            subprocess.run(["gpgconf", "--homedir", home, "--kill", "all"], check=False)
+
+    monkeypatch.setattr(bk, "_run", lambda cmd, **kw: None)
+    body = armored
+    monkeypatch.setattr(bk, "_download_kismet_gpg_key", lambda: body)
+
+    bk.install_kismet_apt_repo("bookworm", dry_run=False)
+    good = redirect_paths.keyring.read_bytes()
+
+    capsys.readouterr()
+    bk.install_kismet_apt_repo("bookworm", dry_run=False)
+    assert "downloading it again" not in capsys.readouterr().out
+
+    redirect_paths.keyring.write_bytes(good[: len(good) // 2])
+    bk.install_kismet_apt_repo("bookworm", dry_run=False)
+    assert redirect_paths.keyring.read_bytes() == good
+
+    redirect_paths.keyring.unlink()
+    redirect_paths.sources.unlink()
+    body = armored[: len(armored) // 2]
+    with pytest.raises(bk.BootstrapError, match="downloaded Kismet key"):
+        bk.install_kismet_apt_repo("bookworm", dry_run=False)
+    assert not redirect_paths.keyring.exists()
+    assert not redirect_paths.sources.exists()
+
+
+def _make_key(*, expired=False, revoked=False) -> tuple[bytes, bytes]:
+    """A throwaway key as ``(binary, armored)``."""
+    with tempfile.TemporaryDirectory(prefix="lt-", dir="/tmp") as home:
+        gpg = ["gpg", "--homedir", home, "--batch", "--pinentry-mode", "loopback"]
+        past = ["--faked-system-time", "20200101T000000"] if expired else []
+
+        def call(*args, **kw):
+            return subprocess.run([*gpg, *args], check=True, capture_output=True, **kw).stdout
+
+        try:
+            lifetime = "1d" if expired else "never"
+            call(*past, "--passphrase", "", "--quick-generate-key",
+                 "synthetic key", "ed25519", "sign", lifetime)
+            if revoked:
+                [cert] = (Path(home) / "openpgp-revocs.d").iterdir()
+                call("--import", input=cert.read_bytes().replace(b":-----BEGIN", b"-----BEGIN"))
+            return call("--export"), call("--armor", "--export")
+        finally:
+            subprocess.run(["gpgconf", "--homedir", home, "--kill", "all"], check=False)
+
+
+def _both_forms(binary: bytes) -> tuple[bytes, bytes]:
+    armored = (
+        b"-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n"
+        + base64.encodebytes(binary)
+        + b"-----END PGP PUBLIC KEY BLOCK-----\n"
+    )
+    return binary, armored
+
+
+@pytest.fixture(scope="module")
+def keys() -> dict[str, tuple[bytes, bytes]]:
+    if shutil.which("gpg") is None:
+        pytest.skip("gpg is not installed")
+    good = _make_key()
+    expired = _make_key(expired=True)
+    # the first packet alone: a one-byte tag, a one-byte length, the body
+    primary_only = good[0][: 2 + good[0][1]]
+    return {
+        "good": good,
+        "expired": expired,
+        "revoked": _make_key(revoked=True),
+        "primary-only": (primary_only, b""),
+        "armored": (good[1], good[1]),
+        "good-then-i": _both_forms(good[0] + primary_only),
+        "i-then-good": _both_forms(primary_only + good[0]),
+        "lone-i": _both_forms(primary_only),
+    }
+
+
+def _install_over(monkeypatch, redirect_paths, installed: bytes, download: bytes) -> None:
+    monkeypatch.setattr(bk, "_run", lambda cmd, **kw: None)
+    monkeypatch.setattr(bk, "_download_kismet_gpg_key", lambda: download)
+    redirect_paths.keyring.write_bytes(installed)
+    redirect_paths.keyring.chmod(0o644)
+    redirect_paths.sources.write_text(
+        f"deb [signed-by={redirect_paths.keyring}] https://example.invalid x main\n",
+        encoding="utf-8",
+    )
+    bk.install_kismet_apt_repo("bookworm", dry_run=False)
+
+
+@pytest.mark.parametrize("kind", ["expired", "revoked", "primary-only", "armored"])
+def test_real_gpg_an_unusable_installed_key_is_replaced(
+    monkeypatch, redirect_paths, keys, kind
+):
+    _install_over(monkeypatch, redirect_paths, keys[kind][0], keys["good"][1])
+
+    assert redirect_paths.keyring.read_bytes() == keys["good"][0]
+
+
+@pytest.mark.parametrize("extra", [None, "expired"], ids=["alone", "beside-an-expired-one"])
+def test_real_gpg_a_usable_installed_key_is_kept(monkeypatch, redirect_paths, keys, extra):
+    installed = keys["good"][0] + (keys[extra][0] if extra else b"")
+
+    _install_over(monkeypatch, redirect_paths, installed, b"not to be fetched")
+
+    assert redirect_paths.keyring.read_bytes() == installed
+
+
+@pytest.mark.parametrize("kind", ["expired", "revoked", "lone-i"])
+def test_real_gpg_an_unusable_download_is_refused(monkeypatch, redirect_paths, keys, kind):
+    monkeypatch.setattr(bk, "_download_kismet_gpg_key", lambda: keys[kind][1])
+
+    with pytest.raises(bk.BootstrapError, match="downloaded Kismet key"):
+        bk.install_kismet_apt_repo("bookworm", dry_run=False)
+
+    assert not redirect_paths.keyring.exists()
+
+
+@pytest.mark.parametrize("kind", ["good-then-i", "i-then-good"])
+def test_real_gpg_a_good_key_beside_an_i_key_is_kept(monkeypatch, redirect_paths, keys, kind):
+    _install_over(monkeypatch, redirect_paths, keys[kind][0], b"not to be fetched")
+
+    assert redirect_paths.keyring.read_bytes() == keys[kind][0]
+
+
+@pytest.mark.parametrize("kind", ["good-then-i", "i-then-good"])
+def test_real_gpg_a_good_key_beside_an_i_key_is_accepted_when_downloaded(
+    monkeypatch, redirect_paths, keys, kind
+):
+    monkeypatch.setattr(bk, "_run", lambda cmd, **kw: None)
+    monkeypatch.setattr(bk, "_download_kismet_gpg_key", lambda: keys[kind][1])
+
+    bk.install_kismet_apt_repo("bookworm", dry_run=False)
+
+    assert redirect_paths.keyring.read_bytes() == keys[kind][0]

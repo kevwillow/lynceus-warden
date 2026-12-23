@@ -79,6 +79,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Alerts are not lost after a crash or a long database lock.** A first-seen
   alert interrupted part way now fires on the next sighting, an alert saved just
   before a restart is pushed, and its evidence is saved with it.
+- `lynceus-bootstrap-kismet`: a `--reset-config` dry run now previews the fresh
+  file, and the Kismet signing key is checked before it is used; with
+  `--install`, an unusable installed key is fetched again.
 
 ### Changed
 
