@@ -8,6 +8,7 @@ import math
 import re
 import threading
 import time
+from collections.abc import Callable
 from typing import Any, Literal
 
 import requests
@@ -617,6 +618,29 @@ def _extract_receiver_gps(
     return (lat, lon, _finite(last.get(_LOCATION_ALT_FIELD)))
 
 
+#: Most lines one poll writes about records it drops.
+KISMET_DROP_LINES_PER_POLL = 10
+
+
+class _DropLog:
+    """Logs the first few dropped records of a poll, then counts the rest."""
+
+    def __init__(self) -> None:
+        self._seen = 0
+
+    def __call__(self, level: int, msg: str, *args: Any, **kwargs: Any) -> None:
+        if not logger.isEnabledFor(level):
+            return
+        self._seen += 1
+        if self._seen <= KISMET_DROP_LINES_PER_POLL:
+            logger.log(level, msg, *args, **kwargs)
+
+    def finish(self) -> None:
+        rest = self._seen - KISMET_DROP_LINES_PER_POLL
+        if rest > 0:
+            logger.warning("%d more dropped kismet devices were not logged one by one", rest)
+
+
 def parse_kismet_device(
     raw: dict,
     *,
@@ -625,6 +649,7 @@ def parse_kismet_device(
     evidence_capture_enabled: bool = False,
     capture_gps: bool = False,
     capture_associated_bssid: bool = False,
+    drop_log: _DropLog | None = None,
 ) -> DeviceObservation | None:
     """Parse one Kismet device record, or None if it cannot be understood.
 
@@ -650,6 +675,7 @@ def parse_kismet_device(
     field — which parse correctly today — into silent drops, and the product
     would stop seeing devices Kismet reported perfectly well.
     """
+    log = drop_log or logger.log
     try:
         return _parse_kismet_device(
             raw,
@@ -658,6 +684,7 @@ def parse_kismet_device(
             evidence_capture_enabled=evidence_capture_enabled,
             capture_gps=capture_gps,
             capture_associated_bssid=capture_associated_bssid,
+            log=log,
         )
     except Exception:
         # ⚠️ The record's SHAPE, not any value out of it.
@@ -675,7 +702,8 @@ def parse_kismet_device(
             shape_hint = f"{len(raw)} keys, first: {keys}" if keys else "<unreadable>"
         except Exception:
             shape_hint = "<unreadable>"
-        logger.error(
+        log(
+            logging.ERROR,
             "dropping kismet device, parser raised on an unhandled record "
             "shape (%s) — this is a defect in the parser or a change in "
             "Kismet's output, not a normal drop",
@@ -693,6 +721,7 @@ def _parse_kismet_device(
     evidence_capture_enabled: bool = False,
     capture_gps: bool = False,
     capture_associated_bssid: bool = False,
+    log: Callable[..., None],
 ) -> DeviceObservation | None:
     raw_mac = raw.get("kismet.device.base.macaddr")
     kismet_type = raw.get("kismet.device.base.type")
@@ -713,7 +742,11 @@ def _parse_kismet_device(
             )
             if value is None
         ]
-        logger.warning("dropping kismet device, missing required field(s): %s", ", ".join(missing))
+        log(
+            logging.WARNING,
+            "dropping kismet device, missing required field(s): %s",
+            ", ".join(missing),
+        )
         return None
 
     # ⛔ isinstance BEFORE the dict lookup. Kismet is not the only writer of
@@ -725,13 +758,14 @@ def _parse_kismet_device(
     if not isinstance(kismet_type, str):
         # The TYPE is the diagnostic here; the MAC is not, and is not logged
         # by any of these drop lines.
-        logger.warning(
+        log(
+            logging.WARNING,
             "dropping kismet device, non-string type: type=%r", kismet_type
         )
         return None
     device_type = _TYPE_MAP.get(kismet_type)
     if device_type is None:
-        logger.debug("dropping kismet device, unrecognized type: type=%r", kismet_type)
+        log(logging.DEBUG, "dropping kismet device, unrecognized type: type=%r", kismet_type)
         return None
 
     # The radio family this record ARRIVED on, captured before the
@@ -769,7 +803,7 @@ def _parse_kismet_device(
     try:
         mac = normalize_mac(raw_mac)
     except (ValueError, TypeError, AttributeError):
-        logger.warning("dropping kismet device, malformed mac: %r", raw_mac)
+        log(logging.WARNING, "dropping kismet device, malformed mac: %r", raw_mac)
         return None
 
     signal = raw.get("kismet.device.base.signal")
@@ -910,7 +944,8 @@ def _parse_kismet_device(
             raw_record=raw if evidence_capture_enabled else None,
         )
     except ValidationError as e:
-        logger.warning(
+        log(
+            logging.WARNING,
             "dropping kismet device, failed validation: mac=%r: %s", raw_mac, e
         )
         return None
@@ -1072,6 +1107,7 @@ class KismetClient:
         if not isinstance(data, list):
             raise ValueError(f"expected list response, got {type(data).__name__}")
         results: list[DeviceObservation] = []
+        drop_log = _DropLog()
         for raw in data:
             obs = parse_kismet_device(
                 raw,
@@ -1080,12 +1116,14 @@ class KismetClient:
                 evidence_capture_enabled=evidence_capture_enabled,
                 capture_gps=capture_gps,
                 capture_associated_bssid=capture_associated_bssid,
+                drop_log=drop_log,
             )
             if obs is None:
                 if unparseable_counter is not None:
                     unparseable_counter[0] += 1
                 continue
             results.append(obs)
+        drop_log.finish()
         return results
 
     def _get(
@@ -1336,6 +1374,7 @@ class FakeKismetClient(KismetClient):
         unparseable_counter: list[int] | None = None,
     ) -> list[DeviceObservation]:
         results: list[DeviceObservation] = []
+        drop_log = _DropLog()
         for raw in self._fixture:
             if raw.get("kismet.device.base.last_time", 0) >= since_ts:
                 obs = parse_kismet_device(
@@ -1345,12 +1384,14 @@ class FakeKismetClient(KismetClient):
                     evidence_capture_enabled=evidence_capture_enabled,
                     capture_gps=capture_gps,
                     capture_associated_bssid=capture_associated_bssid,
+                    drop_log=drop_log,
                 )
                 if obs is None:
                     if unparseable_counter is not None:
                         unparseable_counter[0] += 1
                     continue
                 results.append(obs)
+        drop_log.finish()
         return results
 
     def health_check(self) -> dict:

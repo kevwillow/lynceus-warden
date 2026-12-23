@@ -86,3 +86,58 @@ def test_the_too_large_notice_is_true_for_both_limits(tmp_path):
     _big(poller)
     ((_, _title, message),) = ntfy.calls
     assert "too large to read (over 64 MiB, or too many values)" in message
+
+
+#: One record for each way a record is dropped with a line in the log.
+_SEEN = {"kismet.device.base.first_time": 1, "kismet.device.base.last_time": 2}
+DROPPED = [
+    {},
+    {**_SEEN, "kismet.device.base.type": 7, "kismet.device.base.macaddr": "02:00:00:00:00:01"},
+    {**_SEEN, "kismet.device.base.type": "Wi-Fi AP", "kismet.device.base.macaddr": "no"},
+    {**_SEEN, "kismet.device.base.type": "Wi-Fi AP",
+     "kismet.device.base.macaddr": "02:00:00:00:00:01", "kismet.device.base.first_time": "x"},
+    [],
+]
+
+
+def _drop_lines(caplog):
+    return [r.getMessage() for r in caplog.records if r.name == "lynceus.kismet"]
+
+
+@pytest.mark.parametrize("record", DROPPED, ids=["missing", "type", "mac", "invalid", "not-a-map"])
+def test_dropped_records_give_ten_lines_and_the_number_of_the_rest(record, caplog):
+    body = json.dumps([record] * 25).encode()
+    counter = [0]
+    with _server(_reply(body)) as (url, _):
+        client = KismetClient(url, timeout=5.0)
+        for _ in range(2):  # each poll has its own ten
+            caplog.clear()
+            assert client.get_devices_since(0, unparseable_counter=counter) == []
+            lines = _drop_lines(caplog)
+            assert len(lines) == 11
+            assert lines[-1] == "15 more dropped kismet devices were not logged one by one"
+    assert counter == [50]
+
+
+def test_ten_dropped_records_need_no_summary(caplog):
+    with _server(_reply(json.dumps([{}] * 10).encode())) as (url, _):
+        KismetClient(url, timeout=5.0).get_devices_since(0)
+    assert len(_drop_lines(caplog)) == 10
+
+
+def test_lines_that_are_not_shown_take_none_of_the_ten(caplog):
+    unknown = {**_SEEN, "kismet.device.base.type": "Toaster",
+               "kismet.device.base.macaddr": "02:00:00:00:00:01"}
+    body = json.dumps([unknown] * 25 + [{}]).encode()
+    caplog.set_level("INFO", logger="lynceus.kismet")
+    with _server(_reply(body)) as (url, _):
+        KismetClient(url, timeout=5.0).get_devices_since(0)
+    (line,) = _drop_lines(caplog)
+    assert "missing required field" in line
+
+
+def test_the_fixture_client_has_the_same_limit(tmp_path, caplog):
+    path = tmp_path / "devices.json"
+    path.write_text(json.dumps([{"kismet.device.base.last_time": 5}] * 25))
+    kismet.FakeKismetClient(str(path)).get_devices_since(0)
+    assert len(_drop_lines(caplog)) == 11

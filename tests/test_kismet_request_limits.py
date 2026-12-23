@@ -130,8 +130,8 @@ def short_deadlines(monkeypatch):
     "reply",
     [
         _endless(_head()),
-        _one_byte_at_a_time(_head(), 0.1),
-        _one_byte_at_a_time(b"HTTP/1.1 200 OK\r\nX-Slow: ", 0.1),
+        _one_byte_at_a_time(_head(), 0.03),
+        _one_byte_at_a_time(b"HTTP/1.1 200 OK\r\nX-Slow: ", 0.03),
     ],
     ids=["endless", "one-byte-body", "one-byte-header"],
 )
