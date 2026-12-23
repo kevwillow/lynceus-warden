@@ -443,13 +443,15 @@ Lynceus upgrades its database by itself when it starts. Each migration and its `
 
 While one program upgrades, others that start wait for it and log `waiting for the upgrade lock` once a minute.
 
-Releases up to 1.6.0 could be stopped between a migration and its row, after which no start worked. Lynceus now adds the missing row, and logs one line, when it is certain the whole migration is there. Otherwise it stops with a message that names the migration. Restore a backup of the database. If that happens on a brand new database that never started, it holds no data and can be deleted instead.
+Releases up to 1.6.0 could be stopped between a migration and its row, after which no start worked. Lynceus now adds the missing row, and logs one line, when it is certain the whole migration is there. Otherwise it stops with a message that names the migration. Restore a backup of the database: stop all Lynceus programs, delete the `-wal` and `-shm` files next to the database, then copy the backup over it. If that happens on a brand new database that never started, it holds no data and can be deleted instead.
 
 ## Database migration rollback
 
 Lynceus tracks DB schema state via the `schema_migrations` table: one row per applied migration, populated when the migration runner first ran the corresponding `NNN_*.sql` file. As of v0.5.0 every shipped migration has a paired `NNN_*_down.sql` rollback file, and `lynceus-validate rollback` is the operator surface for reversing applied migrations.
 
 > **Back up the DB first. Always.** Rollback is destructive: every migration that added a column or table loses the rows in it on the way down. Run `sqlite3 <DB_PATH> ".backup '<DB_PATH>.bak-$(date +%Y%m%d%H%M%S)'"` (or copy the file while the daemon is stopped) before invoking rollback.
+
+Stop all Lynceus programs first: rollback does not stop them, and a running one does not hold the upgrade lock. `lynceus-validate rollback` first upgrades the database to the newest version and then rolls back.
 
 **Invocation.**
 
