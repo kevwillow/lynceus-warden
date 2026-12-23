@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -268,6 +269,85 @@ def test_the_final_flush_still_tries_the_devices_after_a_lock(tmp_path, caplog):
     assert len(_errors(caplog)) == 1 and "lost 1 device(s)" in _errors(caplog)[0]
 
 
+@pytest.fixture
+def ntfy():
+    """A server that takes each publish after ``delay[0]`` seconds. Yields its
+    URL, the delay and the messages it took."""
+    delay, taken = [0.0], []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            time.sleep(delay[0])
+            taken.append(body.decode())
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}", delay, taken
+    server.shutdown()
+    server.server_close()
+
+
+def _stop_with_a_full_window(tmp_path, url):
+    """Six devices buffered, then the shutdown flush."""
+    bridge = _bridge(tmp_path, NtfyNotifier(url, "test-topic"))
+    for mac in MACS:
+        _hear(bridge, mac)
+    bridge.stop()
+    asyncio.run(bridge.run())
+
+
+def test_a_stop_with_a_healthy_ntfy_pushes_the_whole_last_window(tmp_path, ntfy):
+    url, _, taken = ntfy
+    _stop_with_a_full_window(tmp_path, url)
+
+    assert len(taken) == 6
+    assert _restart_and_sweep(tmp_path) == (0, 0, [])
+
+
+def test_a_stop_with_a_slow_ntfy_leaves_the_rest_for_the_sweep(tmp_path, ntfy):
+    url, delay, taken = ntfy
+    delay[0] = 1.0
+    started = time.monotonic()
+    _stop_with_a_full_window(tmp_path, url)
+
+    # Sends start at about 0, 1 and 2 s. None starts after 3 s.
+    assert 2 <= len(taken) <= 3
+    assert time.monotonic() - started < 6
+    first, second, later = _restart_and_sweep(tmp_path)
+    assert (first, second) == (6 - len(taken), 0)
+    pushed = taken + [message for _, _, message in later]
+    assert len({m.split(" (delayed")[0] for m in pushed}) == len(pushed) == 6
+
+
+def test_a_second_stop_does_not_move_the_grace(tmp_path):
+    bridge = _bridge(tmp_path)
+    _hear(bridge, MACS[0])
+    bridge.stop()
+    time.sleep(2.0)
+    bridge.stop()
+    time.sleep(1.2)
+    asyncio.run(bridge.run())
+
+    assert bridge.notifier.calls == []
+
+
+def test_the_grace_does_not_follow_the_wall_clock(tmp_path, monkeypatch):
+    bridge = _bridge(tmp_path)
+    _hear(bridge, MACS[0])
+    bridge.stop()
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + 3600)
+    asyncio.run(bridge.run())
+
+    assert len(bridge.notifier.calls) == 1
+
+
 class _FakeScanner:
     async def start(self):
         pass
@@ -329,14 +409,40 @@ def test_stopping_with_a_hanging_ntfy_stores_all_six_and_pushes_them_after_a_res
     assert requests, "the first push never started"
 
     # The poller's own stop, with its own join timeout.
+    started = time.monotonic()
     poller_mod.Poller._stop_ble_bridge(None, bridge, thread)
+    elapsed = time.monotonic() - started
+    print(f"send already running at stop: stopped after {elapsed:.2f}s")
 
     assert not thread.is_alive()
-    assert len(requests) == 1, "ntfy was called again after stop"
+    assert elapsed < 13
+    assert len(requests) == 1, "ntfy was called again after the grace"
     assert _devices(tmp_path) == MACS
     assert _query(tmp_path, "SELECT notify_attempts, notified_at FROM alerts") == [(1, None)] * 6
     first, second, calls = _restart_and_sweep(tmp_path)
     assert (first, second, len(calls)) == (6, 0, 6)
+
+
+def test_a_send_that_starts_late_in_the_grace_still_ends_inside_the_join(tmp_path, hanging_ntfy):
+    url, requests = hanging_ntfy
+    bridge = _bridge(tmp_path, NtfyNotifier(url, "test-topic"))
+    for mac in MACS:
+        _hear(bridge, mac)
+
+    started = time.monotonic()
+    bridge.stop()
+    # Not 2.9: a slow machine could then start the send after the grace.
+    time.sleep(2.7)
+    thread = threading.Thread(target=lambda: asyncio.run(bridge.run()), daemon=True)
+    thread.start()
+    thread.join(timeout=poller_mod.BLE_BRIDGE_JOIN_TIMEOUT_SECONDS)
+    elapsed = time.monotonic() - started
+    print(f"send started late in the grace: stopped after {elapsed:.2f}s")
+
+    assert not thread.is_alive()
+    assert 12 < elapsed < 15
+    assert len(requests) == 1
+    assert _devices(tmp_path) == MACS
 
 
 def test_a_normal_stop_sends_nothing_twice(tmp_path, monkeypatch):
@@ -364,12 +470,12 @@ def test_a_normal_stop_sends_nothing_twice(tmp_path, monkeypatch):
 
 
 def test_the_join_timeout_leaves_room_for_a_send_already_in_progress():
-    assert poller_mod.BLE_BRIDGE_JOIN_TIMEOUT_SECONDS >= DEFAULT_TIMEOUT + 5
+    slowest = ble.STOP_SEND_GRACE_SECONDS + DEFAULT_TIMEOUT
+    assert poller_mod.BLE_BRIDGE_JOIN_TIMEOUT_SECONDS >= slowest + 5
 
 
-def test_a_watchful_escalation_held_back_at_stop_is_sent_when_the_device_is_next_seen(tmp_path):
-    """The retry sweep leaves escalations alone, so only a sighting can send it."""
-    mac, day = MACS[0], 86400
+def _one_sighting_below_escalation(tmp_path, mac):
+    day = 86400
     before = int(time.time()) - 2 * day
     db = Database(str(tmp_path / "lynceus.db"))
     db.upsert_device(mac=mac, device_type="ble", oui_vendor=None, is_randomized=0, now_ts=before)
@@ -383,9 +489,25 @@ def test_a_watchful_escalation_held_back_at_stop_is_sent_when_the_device_is_next
         )
     db.close()
 
+
+def test_a_watchful_escalation_in_the_last_window_is_pushed_at_stop(tmp_path):
+    _one_sighting_below_escalation(tmp_path, MACS[0])
+    bridge = _bridge(tmp_path)
+    _hear(bridge, MACS[0])
+    bridge.stop()
+    asyncio.run(bridge.run())
+
+    assert [title for _, title, _ in bridge.notifier.calls] == ["lynceus: watchful escalation"]
+
+
+def test_a_watchful_escalation_held_back_at_stop_is_sent_when_the_device_is_next_seen(tmp_path):
+    """The retry sweep leaves escalations alone, so only a sighting can send it."""
+    mac = MACS[0]
+    _one_sighting_below_escalation(tmp_path, mac)
     bridge = _bridge(tmp_path)
     _hear(bridge, mac)
     bridge.stop()
+    time.sleep(3.1)  # past the grace
     asyncio.run(bridge.run())
     held = "SELECT notify_attempts, notified_at FROM alerts WHERE rule_type='watchful_recurrence'"
     assert _query(tmp_path, held) == [(1, None)]

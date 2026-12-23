@@ -216,9 +216,9 @@ NOTIFY_MAX_ATTEMPTS = 4
 WATCHFUL_RETRY_BASE_SECONDS = 300
 
 # How long run_forever waits for the BLE bridge thread to drain its buffer and
-# close its own Database after stop() before logging that it overran. A send
-# already running when stop() is called can take ntfy's full 10 s; after it the
-# bridge sends nothing more, so the rest is database writes.
+# close its own Database after stop() before logging that it overran. The bridge
+# starts no send later than 3 s after stop() and one send takes at most 10 s, so
+# the last one ends by about 13 s. The rest is database writes.
 BLE_BRIDGE_JOIN_TIMEOUT_SECONDS = 20.0
 
 logger = logging.getLogger(__name__)

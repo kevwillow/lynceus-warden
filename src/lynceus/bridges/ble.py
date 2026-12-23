@@ -200,6 +200,9 @@ MAX_BUFFERED_ADDRESSES = 10_000
 #: Flushes a buffered device gets to be stored before it is given up.
 MAX_FLUSH_TRIES = 3
 
+#: How long after stop() the bridge may still start a push.
+STOP_SEND_GRACE_SECONDS = 3.0
+
 
 @dataclass
 class _BufferEntry:
@@ -234,19 +237,21 @@ class _BufferEntry:
 
 
 class _StopAwareNotifier(Notifier):
-    """Once stop is requested, send nothing and report failure.
+    """Start no send later than STOP_SEND_GRACE_SECONDS after stop().
 
-    A hanging ntfy would otherwise keep the last flush from storing the rest of
-    its devices before the process exits. The alert stays undelivered in the
-    database, with one attempt used, for a later retry.
+    A slow or hanging ntfy would otherwise keep the last flush from storing the
+    rest of its devices before the process exits. A send refused here reports
+    failure, so the alert stays undelivered in the database, with one attempt
+    used.
     """
 
-    def __init__(self, notifier, stop_requested: threading.Event) -> None:
+    def __init__(self, notifier, stopped_at: Callable[[], float | None]) -> None:
         self._notifier = notifier
-        self._stop_requested = stop_requested
+        self._stopped_at = stopped_at
 
     def send(self, severity, title, message, priority_override=None) -> bool:
-        if self._stop_requested.is_set():
+        stopped_at = self._stopped_at()
+        if stopped_at is not None and time.monotonic() - stopped_at >= STOP_SEND_GRACE_SECONDS:
             return False
         return self._notifier.send(severity, title, message, priority_override=priority_override)
 
@@ -319,6 +324,8 @@ class BleBridge:
         # (the Poller's shutdown path) before or after run() has built its event
         # loop; _stop_requested bridges that gap and run() re-checks it on entry.
         self._stop_requested = threading.Event()
+        # time.monotonic() of the first stop().
+        self._stopped_at: float | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._asyncio_stop: asyncio.Event | None = None
 
@@ -487,7 +494,7 @@ class BleBridge:
         # it per-observation would burn CLOCK_JUMP_MAX_HOLDS inside one flush
         # and re-anchor to the jumped clock immediately.
         clock_trusted = self._clock.is_trusted(now_ts)
-        notifier = _StopAwareNotifier(self.notifier, self._stop_requested)
+        notifier = _StopAwareNotifier(self.notifier, lambda: self._stopped_at)
         count = 0
         lost = 0
         locked = False
@@ -662,7 +669,10 @@ class BleBridge:
         Signals the scan + flush loops to exit; run()'s finally then drains the
         buffer and closes the bridge's own Database. Safe to call before run()
         has built its loop — run() re-checks ``_stop_requested`` on entry.
+        Pushes may still start for STOP_SEND_GRACE_SECONDS after the first call.
         """
+        if self._stopped_at is None:
+            self._stopped_at = time.monotonic()
         self._stop_requested.set()
         loop = self._loop
         ev = self._asyncio_stop

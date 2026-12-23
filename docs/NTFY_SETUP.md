@@ -164,10 +164,11 @@ If notifications aren't arriving:
   otherwise once per poll tick, for up to an hour, at most 4 attempts in all.
   A late push says "delayed" and when the alert was first detected. An alert
   saved just before lynceus stopped or crashed is pushed after the restart,
-  within the same hour. While lynceus is stopping, the Bluetooth bridge saves
-  its alerts without sending them; that counts as one attempt. A watchful
-  escalation held back this way is sent when the device is next seen, not by
-  the per-tick retry. An alert that is acknowledged first is not pushed.
+  within the same hour. When lynceus stops, the Bluetooth bridge starts no push
+  more than 3 seconds after the stop. It saves the remaining alerts unsent, and
+  that counts as one attempt. A watchful escalation held back this way is sent
+  when the device is next seen, not by the per-tick retry. An alert that is
+  acknowledged first is not pushed.
   Whatever is still undelivered is counted on `/settings` and in the heartbeat.
 
 ## Recommended setup for first deployment
