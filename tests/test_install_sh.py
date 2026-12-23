@@ -27,6 +27,7 @@ disposable instead of the test runner's real home.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1010,3 +1011,356 @@ def test_install_sh_removes_the_old_lynceus_distribution_first(tmp_path, old_ins
     assert r.returncode == 0, f"stderr:\n{r.stderr}\nstdout:\n{r.stdout}"
     out = r.stdout + r.stderr
     assert ("uninstall -y lynceus" in out) is old_installed, out
+
+
+# ---- --uninstall --system for real, in a throwaway root -------------------
+#
+# The scripts under test are copies whose absolute paths point into tmp_path,
+# with a fake systemctl. The real script never runs against /.
+
+_SYSTEM_PATHS = (
+    "/etc/lynceus",
+    "/var/lib/lynceus",
+    "/var/log/lynceus",
+    "/opt/lynceus",
+    "/usr/local/bin",
+    "/etc/systemd/system",
+)
+_DATA_FOLDERS = ("etc/lynceus", "var/lib/lynceus", "var/log/lynceus")
+
+
+def _stub(path: Path, body: str) -> None:
+    path.write_text("#!/usr/bin/env bash\n" + body)
+    path.chmod(0o755)
+
+
+class _Sandbox:
+    def __init__(self, tmp_path: Path):
+        self.tmp = tmp_path
+        self.root = tmp_path / "root"
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        for folder in ("etc/systemd/system", "usr/local/bin", "opt", "var/lib", "var/log"):
+            (self.root / folder).mkdir(parents=True)
+
+        pattern = r"(?<![\w./}])(" + "|".join(map(re.escape, _SYSTEM_PATHS)) + ")"
+        for name in ("install.sh", "uninstall.sh"):
+            text = (REPO_ROOT / name).read_text()
+            text = re.sub(pattern, lambda m: f"{self.root}{m.group(1)}", text)
+            # A path the rewrite missed would reach the real machine.
+            assert not re.search(pattern, text)
+            (repo / name).write_text(text)
+            (repo / name).chmod(0o755)
+        self.install_sh = repo / "install.sh"
+        self.uninstall_sh = repo / "uninstall.sh"
+
+        self.bin = tmp_path / "fakebin"
+        self.bin.mkdir()
+        self.removals = tmp_path / "removals.log"
+        _stub(self.bin / "systemctl", '[[ "$1" == daemon-reload ]]\n')
+        _stub(self.bin / "id", "echo 0\n")
+        self.fail_on()
+
+    def fail_on(self, command: str = "", path: str = "") -> None:
+        """Log every rm and rmdir, and make ``command`` fail on ``path``."""
+        for name in ("rm", "rmdir"):
+            real = shutil.which(name)
+            refuse = ""
+            if name == command:
+                refuse = f'[[ "${{!#}}" == "{self.root / path}" ]] && exit 1\n'
+            _stub(
+                self.bin / name,
+                f'printf " %q" {name} "$@" >> "{self.removals}"\n'
+                f'echo >> "{self.removals}"\n{refuse}exec {real} "$@"\n',
+            )
+
+    def run(self, *args, script=None):
+        env = os.environ.copy()
+        env["PATH"] = f"{self.bin}{os.pathsep}{env.get('PATH', '')}"
+        env["HOME"] = str(self.tmp / "home")
+        if script is None:
+            script, args = self.install_sh, ("--uninstall", "--system", *args)
+        return subprocess.run(
+            [shutil.which("bash"), str(script), *args],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+        )
+
+    def file(self, path: str, text: str = "x") -> Path:
+        full = self.root / path
+        full.parent.mkdir(parents=True, exist_ok=True)
+        full.write_text(text)
+        return full
+
+    def install(self) -> None:
+        self.file("opt/lynceus/.venv/bin/lynceus")
+        self.file("etc/lynceus/lynceus.yaml")
+        self.file("var/lib/lynceus/lynceus.db")
+        self.file("var/log/lynceus/daemon.log")
+        self.file("etc/systemd/system/lynceus.service")
+        (self.root / "usr/local/bin/lynceus").symlink_to(
+            self.root / "opt/lynceus/.venv/bin/lynceus"
+        )
+
+    def exists(self, path: str) -> bool:
+        full = self.root / path
+        return full.exists() or full.is_symlink()
+
+    def snapshot(self) -> list[str]:
+        return sorted(str(p) for p in self.tmp.rglob("*") if p != self.removals)
+
+
+@pytest.fixture
+def sandbox(tmp_path):
+    if sys.platform != "linux":
+        pytest.skip("install.sh is Linux-only")
+    return _Sandbox(tmp_path)
+
+
+def _outside(tmp_path: Path, name: str = "-kept data dir") -> Path:
+    """A folder that is not ours, with a name that trips careless quoting."""
+    target = tmp_path / name
+    (target / ".venv").mkdir(parents=True)
+    (target / ".venv" / "keep").write_text("keep")
+    (target / "keep me").write_text("keep")
+    return target
+
+
+def _assert_untouched(target: Path) -> None:
+    assert (target / ".venv" / "keep").read_text() == "keep"
+    assert (target / "keep me").read_text() == "keep"
+
+
+def test_system_purge_removes_everything_the_installer_made(sandbox):
+    sandbox.install()
+    neighbours = ["var/log/other/a", "opt/other/a", "etc/other/a", "var/lib/lynceus-x/a"]
+    for path in neighbours:
+        sandbox.file(path)
+    r = sandbox.run("--purge")
+    assert r.returncode == 0, r.stdout + r.stderr
+    for gone in (*_DATA_FOLDERS, "opt/lynceus", "usr/local/bin/lynceus",
+                 "etc/systemd/system/lynceus.service"):
+        assert not sandbox.exists(gone), gone
+    for kept in neighbours:
+        assert sandbox.exists(kept), kept
+
+
+@pytest.mark.parametrize("empty_after", [True, False])
+def test_system_uninstall_without_purge_removes_only_the_venv(sandbox, empty_after):
+    sandbox.install()
+    if not empty_after:
+        sandbox.file("opt/lynceus/notes")
+    r = sandbox.run()
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not sandbox.exists("opt/lynceus/.venv")
+    for kept in (*_DATA_FOLDERS, "opt/lynceus"):
+        assert sandbox.exists(kept), kept
+
+
+@pytest.mark.parametrize("folder", [*_DATA_FOLDERS, "opt/lynceus"])
+def test_system_purge_removes_a_linked_folder_but_not_its_target(sandbox, folder):
+    sandbox.install()
+    shutil.rmtree(sandbox.root / folder)
+    target = _outside(sandbox.tmp)
+    (sandbox.root / folder).symlink_to(target)
+    r = sandbox.run("--purge")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not sandbox.exists(folder)
+    _assert_untouched(target)
+    assert f"{sandbox.root / folder} is a link to {target}" in r.stdout
+
+
+def test_system_uninstall_keeps_a_linked_prefix_and_its_venv(sandbox):
+    target = _outside(sandbox.tmp)
+    (sandbox.root / "opt/lynceus").symlink_to(target)
+    r = sandbox.run()
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (sandbox.root / "opt/lynceus").is_symlink()
+    _assert_untouched(target)
+    assert f"is a link to {target}" in r.stdout
+
+
+@pytest.mark.parametrize("purge", [[], ["--purge"]], ids=["keep", "purge"])
+def test_system_uninstall_removes_a_linked_venv_but_not_its_target(sandbox, purge):
+    target = _outside(sandbox.tmp)
+    (sandbox.root / "opt/lynceus").mkdir()
+    (sandbox.root / "opt/lynceus/.venv").symlink_to(target)
+    r = sandbox.run(*purge)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not sandbox.exists("opt/lynceus/.venv")
+    assert sandbox.exists("opt/lynceus") is not bool(purge)
+    _assert_untouched(target)
+    assert f"is a link to {target}" in r.stdout
+
+
+def test_system_purge_does_not_follow_links_inside_a_folder(sandbox):
+    sandbox.install()
+    target = _outside(sandbox.tmp)
+    for folder in (*_DATA_FOLDERS, "opt/lynceus/.venv"):
+        (sandbox.root / folder / "-a link").symlink_to(target)
+    r = sandbox.run("--purge")
+    assert r.returncode == 0, r.stdout + r.stderr
+    _assert_untouched(target)
+
+
+@pytest.mark.parametrize("name", ["foreign", ".hidden", "..two", "-rf", "two words"])
+def test_system_purge_leaves_a_foreign_file_in_the_prefix(sandbox, name):
+    sandbox.install()
+    foreign = sandbox.file(f"opt/lynceus/{name}")
+    r = sandbox.run("--purge")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert foreign.read_text() == "x"
+    assert not sandbox.exists("opt/lynceus/.venv")
+    assert f"  {foreign}\n" in r.stdout
+
+
+@pytest.mark.parametrize("path", [*_DATA_FOLDERS, "opt/lynceus", "opt/lynceus/.venv"])
+def test_system_purge_leaves_a_file_where_a_folder_should_be(sandbox, path):
+    odd = sandbox.file(path)
+    r = sandbox.run("--purge")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert odd.read_text() == "x"
+    assert f"{odd} is not a folder" in r.stdout
+
+
+def test_system_purge_with_nothing_installed_succeeds(sandbox):
+    r = sandbox.run("--purge")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not sandbox.removals.exists()
+
+
+@pytest.mark.parametrize(
+    ("command", "path"),
+    [
+        ("rm", "etc/systemd/system/lynceus.service"),
+        ("rm", "usr/local/bin/lynceus"),
+        ("rm", "opt/lynceus/.venv"),
+        ("rm", "etc/lynceus"),
+        ("rm", "var/lib/lynceus"),
+        ("rm", "var/log/lynceus"),
+        ("rmdir", "opt/lynceus"),
+    ],
+)
+def test_system_purge_finishes_and_reports_a_failed_removal(sandbox, command, path):
+    sandbox.install()
+    sandbox.fail_on(command, path)
+    r = sandbox.run("--purge")
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert f"Could not remove:\n  {sandbox.root / path}\n" in r.stderr
+    assert "Uninstall complete" not in r.stdout
+    stays = {path}
+    if path == "opt/lynceus/.venv":
+        stays.add("opt/lynceus")
+    for other in (*_DATA_FOLDERS, "opt/lynceus/.venv", "opt/lynceus",
+                  "usr/local/bin/lynceus", "etc/systemd/system/lynceus.service"):
+        assert sandbox.exists(other) is (other in stays or path.startswith(other + "/")), other
+
+
+@pytest.mark.parametrize("purge", [[], ["--purge"]], ids=["keep", "purge"])
+@pytest.mark.parametrize("layout", ["plain", "foreign", "linked-prefix", "linked-venv"])
+def test_system_dry_run_prints_the_real_removals_and_removes_nothing(sandbox, layout, purge):
+    if layout == "linked-prefix":
+        (sandbox.root / "opt/lynceus").symlink_to(_outside(sandbox.tmp))
+        sandbox.file("etc/lynceus/lynceus.yaml")
+    else:
+        sandbox.install()
+    if layout == "foreign":
+        sandbox.file("opt/lynceus/notes")
+    if layout == "linked-venv":
+        shutil.rmtree(sandbox.root / "opt/lynceus/.venv")
+        (sandbox.root / "opt/lynceus/.venv").symlink_to(_outside(sandbox.tmp))
+
+    before = sandbox.snapshot()
+    dry = sandbox.run("--dry-run", *purge)
+    assert dry.returncode == 0, dry.stdout + dry.stderr
+    assert sandbox.snapshot() == before
+    assert not sandbox.removals.exists()
+    planned = [
+        line.removeprefix("DRY-RUN:")
+        for line in dry.stdout.splitlines()
+        if line.startswith(("DRY-RUN: rm ", "DRY-RUN: rmdir "))
+    ]
+
+    real = sandbox.run(*purge)
+    assert real.returncode == 0, real.stdout + real.stderr
+    log = sandbox.removals
+    assert planned == (log.read_text().splitlines() if log.exists() else [])
+
+
+def test_system_purge_stays_on_each_folders_own_filesystem(sandbox):
+    sandbox.install()
+    r = sandbox.run("--purge", "--dry-run")
+    for folder in (*_DATA_FOLDERS, "opt/lynceus/.venv"):
+        assert f"rm -rf --one-file-system {sandbox.root / folder}\n" in r.stdout
+
+
+def test_uninstall_wrapper_purges_the_same_folders(sandbox):
+    sandbox.install()
+    r = sandbox.run("--system", "--purge", script=sandbox.uninstall_sh)
+    assert r.returncode == 0, r.stdout + r.stderr
+    for gone in (*_DATA_FOLDERS, "opt/lynceus"):
+        assert not sandbox.exists(gone), gone
+
+
+@_NEEDS_BASH
+@pytest.mark.parametrize("script", ["install.sh", "uninstall.sh"])
+def test_help_names_every_folder_purge_removes(script):
+    out = subprocess.run(
+        ["bash", str(REPO_ROOT / script), "--help"],
+        capture_output=True, text=True, timeout=15, check=True,
+    ).stdout
+    for folder in _SYSTEM_PATHS[:4]:
+        assert folder in out, folder
+
+
+# ---- the documented manual steps ------------------------------------------
+
+
+def _shell_commands(document: str):
+    """Each command in a document's code spans and blocks, split into words."""
+    text = (REPO_ROOT / document).read_text(encoding="utf-8")
+    snippets = []
+    for i, part in enumerate(text.split("```")):
+        snippets += part.splitlines() if i % 2 else re.findall(r"`([^`\n]+)`", part)
+    for snippet in snippets:
+        for command in re.split(r"&&|\|\||;|\|", snippet):
+            words = command.split("#")[0].split()
+            if words[:1] == ["sudo"]:
+                words = words[1:]
+            if words:
+                yield words
+
+
+def test_manual_steps_use_the_same_owner_and_mode_for_etc_lynceus_as_install_sh():
+    folder = "/etc/lynceus"
+    script = INSTALL_SH.read_text()
+    owner = re.search(rf"run chown (\S+) {folder}\n", script).group(1)
+    mode = re.search(rf"run chmod (\S+) {folder}\n", script).group(1)
+
+    created = 0
+    for document in ("deploy/README.md", "docs/DEPLOYMENT.md"):
+        for words in _shell_commands(document):
+            shown = f"{document}: {' '.join(words)}"
+            targets = [w.rstrip("/") or "/" for w in words[1:] if w.startswith("/")]
+            flags = [w for w in words[1:] if w.startswith("-")]
+            recursive = "--recursive" in flags or any(
+                re.fullmatch(r"-\w*R\w*", f) for f in flags
+            )
+            if words[0] == "chmod" and recursive:
+                assert not {folder, "/etc", "/"} & set(targets), shown
+            if words[0] == "find" and "chmod" in words and folder in targets:
+                assert "-type f" in " ".join(words), shown
+            if folder not in targets:
+                continue
+            if words[0] == "install" and "-d" in words:
+                options = dict(zip(words, words[1:], strict=False))
+                got = f"{options.get('-o', 'root')}:{options.get('-g', 'root')}"
+                assert (got, options.get("-m", "0755")) == (owner, mode), shown
+                created += 1
+            elif words[0] == "chown":
+                assert owner in words, shown
+            elif words[0] == "chmod":
+                assert mode in words, shown
+    assert created, f"deploy/README.md no longer creates {folder}"
