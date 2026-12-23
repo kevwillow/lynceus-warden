@@ -493,7 +493,10 @@ def _build_readme(plan: ExportPlan, manifest: dict) -> str:
         lines.append("")
         idx = 3 if not plan.include_secrets else 2
         lines.append(
-            f"  {idx}. Copy state/lynceus.db (and the -shm / -wal sidecars when"
+            f"  {idx}. Unpack this archive into a new, empty folder. Copy state/lynceus.db"
+        )
+        lines.append(
+            "     (and the -shm / -wal sidecars when"
         )
         lines.append(
             "     present) to the canonical data dir on the target:"
@@ -503,6 +506,9 @@ def _build_readme(plan: ExportPlan, manifest: dict) -> str:
         )
         lines.append(
             "       system scope : /var/lib/lynceus/lynceus.db"
+        )
+        lines.append(
+            "     (stop Lynceus there first, and delete any old -wal and -shm files)"
         )
         lines.append(
             "     Stop the daemon before overwriting an existing DB."
@@ -723,6 +729,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--include-state",
         action="store_true",
         help=(
+            "stop all Lynceus programs first; "
             "include the SQLite database and any WAL sidecars under "
             "state/ in the archive (off by default — DB can be large and "
             "carries observed MAC addresses)"
