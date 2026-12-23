@@ -116,8 +116,11 @@ def _get_or_insert_watchlist_id(
     pattern_type: str,
     severity: str,
     description: str | None,
+    metadata: dict | None,
 ) -> tuple[int, bool]:
     """Return (watchlist_id, was_inserted). Inserts only when row absent.
+
+    ``metadata`` is saved with the row, or neither is.
 
     Delegates to ``Database.add_watchlist`` rather than issuing its own INSERT.
     This was a byte-for-byte duplicate of that method's SQL, and the two had
@@ -133,6 +136,7 @@ def _get_or_insert_watchlist_id(
         pattern_type=pattern_type,
         severity=severity,
         description=description,
+        metadata=metadata,
     )
 
 
@@ -229,9 +233,15 @@ def seed_from_yaml(db: Database, yaml_path: str) -> tuple[int, int]:
                 skipped += 1
                 continue
 
+        md_fields = None
+        if metadata is not None:
+            md_fields = {k: v for k, v in metadata.items() if k in METADATA_ALLOWED_FIELDS}
+            if not md_fields.get("argus_record_id"):
+                md_fields["argus_record_id"] = _synthetic_argus_record_id(pattern, pattern_type)
+
         try:
-            watchlist_id, was_inserted = _get_or_insert_watchlist_id(
-                db, pattern, pattern_type, severity, description
+            _, was_inserted = _get_or_insert_watchlist_id(
+                db, pattern, pattern_type, severity, description, md_fields
             )
         except ValueError as exc:
             # add_watchlist now refuses a mac_range pattern it cannot derive
@@ -248,11 +258,7 @@ def seed_from_yaml(db: Database, yaml_path: str) -> tuple[int, int]:
             logger.debug("skipping existing entry %s/%s", pattern_type, pattern)
             skipped += 1
 
-        if metadata is not None:
-            md_fields = {k: v for k, v in metadata.items() if k in METADATA_ALLOWED_FIELDS}
-            if not md_fields.get("argus_record_id"):
-                md_fields["argus_record_id"] = _synthetic_argus_record_id(pattern, pattern_type)
-            db.upsert_metadata(watchlist_id, md_fields)
+        if md_fields is not None:
             logger.info(
                 "upserted metadata for %s/%s (argus_record_id=%s)",
                 pattern_type,

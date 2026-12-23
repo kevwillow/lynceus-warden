@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -627,3 +628,115 @@ def test_preexisting_v02_row_attaches_metadata_on_reseed_with_block(tmp_path, db
     assert skipped == 1
     assert _watchlist_count(db) == 1
     assert _metadata_count(db) == 1
+
+
+# ---------------------------------------------------------------------------
+# A row and its metadata are saved together.
+# ---------------------------------------------------------------------------
+
+
+def _one_entry(tmp_path, pattern="02:00:5e:00:00:01", argus_id="made-up-1", **md):
+    return _write_yaml(
+        tmp_path,
+        "one.yaml",
+        {
+            "entries": [
+                {
+                    "pattern": pattern,
+                    "pattern_type": "mac",
+                    "severity": "high",
+                    "description": "made up",
+                    "metadata": {
+                        "argus_record_id": argus_id,
+                        "device_category": "tracker",
+                        **md,
+                    },
+                }
+            ]
+        },
+    )
+
+
+def _break_metadata_writes(db: Database) -> None:
+    for verb in ("INSERT", "UPDATE"):
+        db._conn.execute(
+            f"CREATE TRIGGER broken_{verb} BEFORE {verb} ON watchlist_metadata "
+            "BEGIN SELECT RAISE(ABORT, 'forced metadata failure'); END"
+        )
+    db._conn.commit()
+
+
+def _mend_metadata_writes(db: Database) -> None:
+    for verb in ("INSERT", "UPDATE"):
+        db._conn.execute(f"DROP TRIGGER broken_{verb}")
+    db._conn.commit()
+
+
+def _dump(db: Database) -> tuple[list, list]:
+    return tuple(
+        [tuple(r) for r in db._conn.execute(f"SELECT * FROM {t} ORDER BY id")]
+        for t in ("watchlist", "watchlist_metadata")
+    )
+
+
+def test_failed_metadata_save_leaves_no_new_row_and_the_next_run_saves_both(tmp_path, db):
+    path = _one_entry(tmp_path)
+    _break_metadata_writes(db)
+    with pytest.raises(sqlite3.IntegrityError, match="forced metadata failure"):
+        seed_from_yaml(db, path)
+    assert _dump(db) == ([], [])
+    _mend_metadata_writes(db)
+    assert seed_from_yaml(db, path) == (1, 0)
+    assert (_watchlist_count(db), _metadata_count(db)) == (1, 1)
+
+
+@pytest.mark.parametrize("had_metadata", [False, True])
+def test_failed_metadata_save_leaves_an_existing_row_unchanged(tmp_path, db, had_metadata):
+    pattern = "02:00:5e:00:00:01"
+    if had_metadata:
+        seed_from_yaml(db, _one_entry(tmp_path, notes="old"))
+    else:
+        db.add_watchlist(pattern=pattern, pattern_type="mac", severity="low")
+    before = _dump(db)
+    path = _one_entry(tmp_path, notes="new")
+    _break_metadata_writes(db)
+    with pytest.raises(sqlite3.IntegrityError, match="forced metadata failure"):
+        seed_from_yaml(db, path)
+    assert _dump(db) == before
+    _mend_metadata_writes(db)
+    assert seed_from_yaml(db, path) == (0, 1)
+    row = db.get_watchlist_with_metadata(1)
+    assert row["notes"] == "new"
+    assert row["severity"] == ("high" if had_metadata else "low")
+
+
+def test_an_argus_record_id_already_in_use_leaves_no_half_saved_entry(tmp_path, db):
+    seed_from_yaml(db, _one_entry(tmp_path))
+    before = _dump(db)
+    path = _one_entry(tmp_path, pattern="02:00:5e:00:00:02")
+    with pytest.raises(sqlite3.IntegrityError):
+        seed_from_yaml(db, path)
+    assert _dump(db) == before
+
+
+def test_add_watchlist_refuses_bad_metadata_and_stores_nothing(db):
+    with pytest.raises(ValueError, match="device_category"):
+        db.add_watchlist(
+            pattern="02:00:5e:00:00:01",
+            pattern_type="mac",
+            severity="low",
+            metadata={"argus_record_id": "made-up-1"},
+        )
+    assert _dump(db) == ([], [])
+
+
+def test_unchanged_reseed_needs_no_write_lock(tmp_path, db, db_path):
+    path = _one_entry(tmp_path)
+    seed_from_yaml(db, path)
+    db._conn.execute("PRAGMA busy_timeout = 100")
+    other = sqlite3.connect(db_path)
+    try:
+        other.execute("BEGIN IMMEDIATE")
+        assert seed_from_yaml(db, path) == (0, 1)
+    finally:
+        other.close()

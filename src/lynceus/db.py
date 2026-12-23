@@ -4277,6 +4277,7 @@ class Database:
         pattern_type: str,
         severity: str,
         description: str | None = None,
+        metadata: dict | None = None,
     ) -> tuple[int, bool]:
         """Insert a watchlist row, idempotent on ``(pattern, pattern_type)``
         **for any pattern this method will store at all**.
@@ -4286,7 +4287,7 @@ class Database:
         it cannot derive columns from, or an `oui` on a reserved prefix, raises
         `ValueError` **even when an identical row is already present** — such
         rows exist in every deployment because `cli/import_argus.py` inserts
-        with direct SQL and bypasses this method entirely (221 of the 444
+        through ``insert_watchlist_if_absent`` and bypasses this method entirely (221 of the 444
         bundled `oui` rows are on locally-administered prefixes; see
         docs/AUDIT_REGISTER.md Finding 37).
 
@@ -4308,6 +4309,10 @@ class Database:
         is writing. A new row is checked again and inserted in one ``unit()``,
         so two writers cannot both insert. That also means a new row cannot be
         added inside an open ``transaction()`` or ``unit()``.
+
+        ``metadata`` is what ``upsert_metadata`` takes. A new row and its
+        metadata are saved in the same unit, or neither is. An existing row
+        gets the metadata too.
 
         This is the sanctioned write surface for the device-detail
         "add to watchlist" operator action. It mirrors the CLI seed
@@ -4359,8 +4364,8 @@ class Database:
             # FOUND the row and the guard discarded it afterwards.
             #
             # ⚠️ This does NOT replace that guard and must not be read as
-            # doing so. `cli/import_argus.py` inserts watchlist rows with
-            # direct SQL, bypassing this method entirely. This closes the
+            # doing so. `cli/import_argus.py` inserts watchlist rows through
+            # `insert_watchlist_if_absent`, bypassing this method entirely. This closes the
             # OPERATOR-facing paths (web UI, seeder) so a person is told
             # immediately instead of being silently ignored later.
             #
@@ -4402,9 +4407,11 @@ class Database:
         with self._lock:
             existing = self.get_watchlist_entry_by_pattern(pattern, pattern_type)
         if existing is not None:
+            if metadata is not None:
+                self.upsert_metadata(int(existing["id"]), metadata)
             return int(existing["id"]), False
         with self.unit() as conn:
-            return insert_watchlist_if_absent(
+            watchlist_id, inserted = insert_watchlist_if_absent(
                 conn,
                 (
                     pattern,
@@ -4415,6 +4422,9 @@ class Database:
                     mac_range_prefix_length,
                 ),
             )
+            if metadata is not None:
+                self._write_metadata(conn, watchlist_id, metadata)
+        return watchlist_id, inserted
 
     def get_watchlist_entry_by_pattern(
         self, pattern: str, pattern_type: str
@@ -4491,6 +4501,13 @@ class Database:
     )
 
     def upsert_metadata(self, watchlist_id: int, fields: dict) -> int:
+        with self._lock, self._conn:
+            return self._write_metadata(self._conn, watchlist_id, fields)
+
+    def _write_metadata(
+        self, conn: sqlite3.Connection, watchlist_id: int, fields: dict
+    ) -> int:
+        """``upsert_metadata``'s check and write, on the caller's connection."""
         if not isinstance(watchlist_id, int) or isinstance(watchlist_id, bool):
             raise ValueError("watchlist_id must be int")
         if not isinstance(fields, dict):
@@ -4504,49 +4521,48 @@ class Database:
             raise ValueError(f"unknown metadata fields: {sorted(unknown)}")
 
         now_ts = int(time.time())
-        with self._lock, self._conn:
-            existing = self._conn.execute(
-                "SELECT id FROM watchlist_metadata WHERE watchlist_id = ?",
-                (watchlist_id,),
-            ).fetchone()
-            if existing is None:
-                cols = ["watchlist_id", *fields.keys(), "created_at", "updated_at"]
-                values = [watchlist_id, *fields.values(), now_ts, now_ts]
-                placeholders = ", ".join("?" for _ in cols)
-                cur = self._conn.execute(
-                    f"INSERT INTO watchlist_metadata({', '.join(cols)}) VALUES ({placeholders})",
-                    values,
-                )
-                return int(cur.lastrowid)
-            # Content-equality short-circuit: fetch the stored row's
-            # values for exactly the requested field set and skip the
-            # UPDATE when every requested field already matches. Excludes
-            # ``id`` / ``created_at`` / ``updated_at`` by construction
-            # — they are never in the caller-provided ``fields`` dict
-            # (rejected at the _METADATA_ALLOWED_FIELDS whitelist check
-            # above). This makes the function idempotent against an
-            # unchanged row — no UPDATE fires, ``updated_at`` does not
-            # bump — as layered defense behind the import_argus
-            # peer-collide and within-import dup gates. ``fields.keys()``
-            # is whitelist-validated above, so direct interpolation into
-            # the SELECT column list is safe.
-            select_cols = ", ".join(fields.keys())
-            stored = self._conn.execute(
-                f"SELECT {select_cols} FROM watchlist_metadata WHERE id = ?",
-                (existing["id"],),
-            ).fetchone()
-            if stored is not None and all(
-                stored[k] == v for k, v in fields.items()
-            ):
-                return int(existing["id"])
-            set_clause = ", ".join(f"{k} = ?" for k in fields)
-            values = [*fields.values(), now_ts, watchlist_id]
-            self._conn.execute(
-                f"UPDATE watchlist_metadata SET {set_clause}, updated_at = ? "
-                f"WHERE watchlist_id = ?",
+        existing = conn.execute(
+            "SELECT id FROM watchlist_metadata WHERE watchlist_id = ?",
+            (watchlist_id,),
+        ).fetchone()
+        if existing is None:
+            cols = ["watchlist_id", *fields.keys(), "created_at", "updated_at"]
+            values = [watchlist_id, *fields.values(), now_ts, now_ts]
+            placeholders = ", ".join("?" for _ in cols)
+            cur = conn.execute(
+                f"INSERT INTO watchlist_metadata({', '.join(cols)}) VALUES ({placeholders})",
                 values,
             )
+            return int(cur.lastrowid)
+        # Content-equality short-circuit: fetch the stored row's
+        # values for exactly the requested field set and skip the
+        # UPDATE when every requested field already matches. Excludes
+        # ``id`` / ``created_at`` / ``updated_at`` by construction
+        # — they are never in the caller-provided ``fields`` dict
+        # (rejected at the _METADATA_ALLOWED_FIELDS whitelist check
+        # above). This makes the function idempotent against an
+        # unchanged row — no UPDATE fires, ``updated_at`` does not
+        # bump — as layered defense behind the import_argus
+        # peer-collide and within-import dup gates. ``fields.keys()``
+        # is whitelist-validated above, so direct interpolation into
+        # the SELECT column list is safe.
+        select_cols = ", ".join(fields.keys())
+        stored = conn.execute(
+            f"SELECT {select_cols} FROM watchlist_metadata WHERE id = ?",
+            (existing["id"],),
+        ).fetchone()
+        if stored is not None and all(
+            stored[k] == v for k, v in fields.items()
+        ):
             return int(existing["id"])
+        set_clause = ", ".join(f"{k} = ?" for k in fields)
+        values = [*fields.values(), now_ts, watchlist_id]
+        conn.execute(
+            f"UPDATE watchlist_metadata SET {set_clause}, updated_at = ? "
+            f"WHERE watchlist_id = ?",
+            values,
+        )
+        return int(existing["id"])
 
     def get_metadata_by_watchlist_id(self, watchlist_id: int) -> dict | None:
         row = self._conn.execute(
