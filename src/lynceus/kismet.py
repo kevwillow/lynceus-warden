@@ -924,6 +924,12 @@ KISMET_REPLY_MAX_BYTES = 64 * 1024 * 1024
 #: The same for system status and the datasource list, which are a few KiB each.
 KISMET_SMALL_REPLY_MAX_BYTES = 4 * 1024 * 1024
 
+#: Most ``{``, ``[`` and ``,`` a reply may hold, which bounds how many values
+#: parsing it makes. 64 MiB of the captured records hold under 2 million. Each
+#: costs up to about 60 bytes once parsed, so a few hundred bytes of compressed
+#: reply could otherwise become gigabytes.
+KISMET_REPLY_MAX_ITEMS = 3_000_000
+
 # Total time for one request: every retry, the backoff and the whole body.
 # ``timeout`` only limits each wait, so without this a reply that trickles never
 # ends. The device reply gets long enough for a full 64 MiB at under 0.5 MB/s,
@@ -941,10 +947,11 @@ KISMET_MAX_STUCK_REQUESTS = 4
 class KismetReplyTooLarge(requests.RequestException):
     """A reply is over its size limit, so the request fails."""
 
-    def __init__(self, read: int, limit: int | None = None) -> None:
+    def __init__(self, read: int, limit: int | None = None, *, message: str = "") -> None:
         limit = KISMET_REPLY_MAX_BYTES if limit is None else limit
         super().__init__(
-            f"Kismet reply is over the {limit} byte limit (stopped after reading {read} bytes)"
+            message
+            or f"Kismet reply is over the {limit} byte limit (stopped after reading {read} bytes)"
         )
 
 
@@ -985,6 +992,11 @@ def _read_limited(response: requests.Response, limit: int) -> bytearray:
             body += chunk
             if len(body) > limit:
                 raise KismetReplyTooLarge(len(body), limit)
+        if sum(body.count(c) for c in (b"{", b"[", b",")) > KISMET_REPLY_MAX_ITEMS:
+            raise KismetReplyTooLarge(
+                len(body),
+                message=f"Kismet reply holds more than {KISMET_REPLY_MAX_ITEMS} values",
+            )
     except BaseException:
         # The error's traceback keeps this frame, so empty the body now.
         body.clear()

@@ -3737,9 +3737,9 @@ class Poller:
             if self._too_large_notice is None:
                 self._too_large_notice = _Notice(
                     "Lynceus: Kismet reply too large",
-                    "Kismet's device list is over the "
-                    f"{KISMET_REPLY_MAX_BYTES // (1024 * 1024)} MiB limit, so the poll "
-                    "fails. Lynceus sees no new Wi-Fi devices until this ends. "
+                    "Kismet's device list is too large to read (over "
+                    f"{KISMET_REPLY_MAX_BYTES // (1024 * 1024)} MiB, or too many values), "
+                    "so the poll fails. Lynceus sees no new Wi-Fi devices until this ends. "
                     "Restart Kismet or clear its device list.",
                     "sent the reply-too-large notification",
                 )
