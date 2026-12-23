@@ -5,5 +5,5 @@
 <p><small>The login you typed must be typed again.</small></p>
 {% endif %}
 {% if stored_login %}
-<label><input type="checkbox" name="remove_login"> Remove the stored login</label>
+<label><input type="checkbox" name="remove_login"{% if remove_ticked %} checked{% endif %}> Remove the stored login</label>
 {% endif %}

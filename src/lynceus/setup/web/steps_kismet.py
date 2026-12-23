@@ -106,14 +106,15 @@ async def kismet_url_post(request: Request) -> HTMLResponse:
     kismet_url = (form.get("kismet_url") or "").strip()
     session = _session(request)
     stored = session.answers.get("kismet_url", "")
-    kismet_url = submitted_url(kismet_url, stored, remove_login="remove_login" in form)
+    ticked = "remove_login" in form
+    kismet_url = submitted_url(kismet_url, stored, remove_login=ticked)
     if not kismet_url:
         return _render(
             request,
             "kismet_url.html",
             step_index=1,
             kismet_url=kismet_url,
-            **login_notes(stored, box=kismet_url),
+            **login_notes(stored, box=kismet_url, ticked=ticked),
             error="URL is required.",
         )
     if not _is_valid_url(kismet_url):
@@ -127,7 +128,7 @@ async def kismet_url_post(request: Request) -> HTMLResponse:
             "kismet_url.html",
             step_index=1,
             kismet_url=box,
-            **login_notes(stored, kismet_url, box=box),
+            **login_notes(stored, %(v)s, box=box, ticked=ticked),
             error=error,
         )
     session.answers["kismet_url"] = kismet_url

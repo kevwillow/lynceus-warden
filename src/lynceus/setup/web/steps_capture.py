@@ -148,7 +148,8 @@ async def ntfy_url_post(request: Request) -> HTMLResponse:
     form = await request.form()
     ntfy_url = (form.get("ntfy_url") or "").strip()
     stored = session.answers.get("ntfy_url", "")
-    ntfy_url = submitted_url(ntfy_url, stored, remove_login="remove_login" in form)
+    ticked = "remove_login" in form
+    ntfy_url = submitted_url(ntfy_url, stored, remove_login=ticked)
     if not ntfy_url:
         # Skip ntfy entirely. Clear topic too so a stale value from a
         # prior visit doesn't sneak into the final Config.
@@ -166,7 +167,7 @@ async def ntfy_url_post(request: Request) -> HTMLResponse:
             "ntfy_url.html",
             step_index=7,
             ntfy_url=box,
-            **login_notes(stored, ntfy_url, box=box),
+            **login_notes(stored, %(v)s, box=box, ticked=ticked),
             default_broker=DEFAULT_NTFY_BROKER,
             error=error,
         )

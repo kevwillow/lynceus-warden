@@ -76,6 +76,8 @@ NOTE = (
 )
 RETYPE = "The login you typed must be typed again."
 BOX = 'name="remove_login"'
+TICKED = 'name="remove_login" checked'
+AFTER_HOST = "http://watcher:12/made-up-word@pi.invalid:2501"
 
 
 def _text(html: str) -> str:
@@ -105,10 +107,23 @@ def test_a_stored_login_is_mentioned_and_can_be_removed(name):
 
 
 @pytest.mark.parametrize("name", PAGES)
-def test_the_checkbox_drops_a_typed_login_too(name):
+def test_the_checkbox_keeps_a_login_typed_with_it(name):
+    other = "http://other:made-up-word@pi.invalid:2502"
     with _page(name) as page:
         page.accepts(STORED)
-        assert page.accepts(STORED, remove_login="on") == SHOWN
+        assert page.accepts(other, remove_login="on") == other
+
+
+@pytest.mark.parametrize("name", PAGES)
+@pytest.mark.parametrize("typed", ["ftp://pi.invalid", AFTER_HOST], ids=["scheme", "at-sign"])
+def test_a_ticked_checkbox_is_still_ticked_on_the_error_page(name, typed):
+    with _page(name) as page:
+        page.accepts(STORED)
+        shown = _text(page.post(typed, remove_login="on").text)
+        # Leaving the box as it is would not keep the login now.
+        assert TICKED in shown and NOTE not in shown
+        assert page.stored() == STORED
+        assert TICKED not in _text(page.get())
 
 
 @pytest.mark.parametrize("name", PAGES)
@@ -158,9 +173,6 @@ def test_a_cleared_ntfy_box_skips_ntfy():
         resp = page.post("")
         assert resp.headers["location"].startswith("/step/10")
         assert page.stored() == ""
-
-
-AFTER_HOST = "http://watcher:12/made-up-word@pi.invalid:2501"
 
 
 @pytest.mark.parametrize("name", PAGES)

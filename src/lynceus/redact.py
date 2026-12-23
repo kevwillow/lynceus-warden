@@ -51,18 +51,21 @@ def url_without_password(url: str) -> str:
     return re.sub(r"^\s*((?:[A-Za-z][A-Za-z0-9+.-]*:)?//)?.*@", r"\1", url)
 
 
-def login_notes(stored: str, typed: str = "", *, box: str | None = None) -> dict[str, bool]:
+def login_notes(
+    stored: str, typed: str = "", *, box: str | None = None, ticked: bool = False
+) -> dict[str, bool]:
     """What a form says about logins it does not show.
 
     ``typed`` is a refused entry and ``box`` what the box now holds; None means
-    the stored address, as shown. "Leave the address as it is to keep it" is
-    said only where the box holds that.
+    the stored address, as shown. ``ticked`` is the "remove" checkbox. "Leave
+    the address as it is to keep it" is said only where doing that keeps it.
     """
     shown = url_without_password(stored)
     stored_login = shown != stored
     return {
-        "login_note": stored_login and box in (None, shown),
+        "login_note": stored_login and not ticked and box in (None, shown),
         "stored_login": stored_login,
+        "remove_ticked": ticked,
         "retype_login": url_without_password(typed) != typed,
     }
 
@@ -72,7 +75,7 @@ def submitted_url(typed: str, stored: str, *, remove_login: bool = False) -> str
     without the login: submitted unchanged, the stored address stays.
     """
     if remove_login:
-        return url_without_password(typed)
+        return typed
     return stored if typed == url_without_password(stored) else typed
 
 
