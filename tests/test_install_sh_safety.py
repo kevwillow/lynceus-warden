@@ -474,7 +474,7 @@ def test_a_dry_run_install_says_it_cannot_see_the_venv(closed_prefix):
     assert known in r.stdout
     assert "A real run reuses a venv that is there" in r.stdout
     assert "if it has bin/pip" in r.stdout
-    assert "Otherwise it makes the venv anew:\nDRY-RUN: python3 -m venv " in r.stdout
+    assert "Otherwise it rebuilds the venv:\nDRY-RUN: python3 -m venv " in r.stdout
     assert "Installing fresh" not in r.stdout
     assert "Creating venv" not in r.stdout
 
@@ -1038,37 +1038,74 @@ def test_a_failed_step_stops_the_install_with_its_exit_code(box, scope):
 
 # ---- a half-made venv -------------------------------------------------------
 
+_PARTS = ("bin", "include", "lib", "lib64", "pyvenv.cfg")
+_AGAIN = "Modules you added to it by hand have to be installed again."
 
-@pytest.mark.parametrize("linked", ["", "venv", "prefix"])
-def test_a_venv_without_pip_is_made_anew_but_never_through_a_link(box, linked):
+
+def _half_made(venv: Path) -> list[Path]:
+    """A venv without bin/pip, with things of the operator's beside its parts."""
+    for folder in ("bin", "include", "lib/site-packages"):
+        (venv / folder).mkdir(parents=True)
+    (venv / "lib/site-packages/by-hand.py").write_text("x")
+    (venv / "lib64").symlink_to("lib")
+    (venv / "pyvenv.cfg").write_text("old")
+    kept = [venv / "notes", venv / "my folder/a", venv / ".hidden"]
+    for path in kept:
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("keep")
+    return kept
+
+
+def test_only_the_parts_of_a_venv_are_removed_to_rebuild_it(box):
+    _installable(box)
+    venv = box.root / "opt/lynceus/.venv"
+    kept = _half_made(venv)
+    elsewhere = box.tmp / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "keep").write_text("keep")
+    shutil.rmtree(venv / "include")
+    (venv / "include").symlink_to(elsewhere)
+    r = _install(box)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _AGAIN in r.stdout
+    assert [path.read_text() for path in kept] == ["keep"] * 3
+    assert (elsewhere / "keep").read_text() == "keep"
+    assert (venv / "bin/pip").exists()
+    for part in _PARTS[1:]:
+        assert not os.path.lexists(venv / part), part
+
+
+def test_a_real_venv_is_whole_again_over_what_was_kept(tmp_path):
+    venv = tmp_path / ".venv"
+    kept = tmp_path / ".venv/notes"
+    subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
+    kept.write_text("keep")
+    for part in _PARTS:
+        path = venv / part
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        else:
+            shutil.rmtree(path, ignore_errors=True)
+    subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
+    assert (venv / "bin/pip").exists() and kept.read_text() == "keep"
+
+
+@pytest.mark.parametrize("linked", ["venv", "prefix"])
+def test_nothing_of_a_venv_is_removed_through_a_link(box, linked):
     _installable(box)
     prefix = box.root / "opt/lynceus"
     real = box.tmp / "real"
     if linked == "prefix":
-        (real / ".venv").mkdir(parents=True)
+        kept = _half_made(real / ".venv")
         prefix.symlink_to(real)
-    elif linked == "venv":
-        real.mkdir()
+    else:
+        kept = _half_made(real)
         prefix.mkdir()
         (prefix / ".venv").symlink_to(real)
-    else:
-        (prefix / ".venv/bin").mkdir(parents=True)
-    asked = box.tmp / "venv-args"
-    stub = box.bin / "python3"
-    stub.write_text(stub.read_text().replace("sleep 0\n", f'echo "$*" > "{asked}"\n'))
-    r = _install(box)
-    assert r.returncode == 0, r.stdout + r.stderr
-    clear = "" if linked else "--clear "
-    assert asked.read_text() == f"-m venv {clear}{prefix / '.venv'}\n"
-
-
-def test_a_real_half_made_venv_is_repaired(tmp_path):
-    venv = tmp_path / ".venv"
-    subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
-    for pip in venv.glob("bin/pip*"):
-        pip.unlink()
-    subprocess.run([sys.executable, "-m", "venv", "--clear", str(venv)], check=True)
-    assert (venv / "bin/pip").exists()
+    before = box.snapshot()
+    _install(box)
+    assert all(path.exists() for path in kept)
+    assert [p for p in before if p not in box.snapshot()] == []
 
 
 # ---- more dry runs without root ---------------------------------------------

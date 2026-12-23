@@ -545,14 +545,19 @@ create_or_update_venv() {
     local editable="${2:-0}"
     if cannot_reach "${venv%/*/*}" || cannot_see_into "${venv%/*}" \
        || cannot_see_into "$venv" || cannot_see_into "$venv/bin"; then
-        log "Cannot see inside $venv or a folder above it. A real run reuses a venv that is there if it has bin/pip, and removes an old 'lynceus' distribution from it. Otherwise it makes the venv anew:"
+        log "Cannot see inside $venv or a folder above it. A real run reuses a venv that is there if it has bin/pip, and removes an old 'lynceus' distribution from it. Otherwise it rebuilds the venv:"
         run python3 -m venv "$venv"
     elif [[ -d "$venv" && -x "$venv/bin/pip" ]]; then
         log "Reusing existing venv at $venv"
     elif [[ -d "$venv" && ! -L "$venv" && ! -L "${venv%/*}" ]]; then
-        # An install that was stopped halfway. Without --clear pip is not put back.
-        log "Making the venv at $venv anew, it has no bin/pip"
-        run python3 -m venv --clear "$venv"
+        # An install that was stopped halfway. pip is only put back into a venv
+        # that is not there, so its parts go first. The rest of the folder stays.
+        log "Rebuilding the venv at $venv, it has no bin/pip. Modules you added to it by hand have to be installed again."
+        local part
+        for part in bin include lib lib64 pyvenv.cfg; do
+            run rm -rf --one-file-system -- "$venv/$part"
+        done
+        run python3 -m venv "$venv"
     else
         log "Creating venv at $venv"
         run python3 -m venv "$venv"
