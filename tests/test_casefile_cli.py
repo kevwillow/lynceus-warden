@@ -271,7 +271,7 @@ def _spoil(path, table, column, value):
     assert n == 1
 
 
-@pytest.mark.parametrize("value", ["yesterday", math.inf, -math.inf])
+@pytest.mark.parametrize("value", ["yesterday", b"x", math.inf, -math.inf])
 @pytest.mark.parametrize(("table", "column"), _NUMBERS)
 def test_a_wrong_kind_of_value_names_the_table_and_row(
     seeded, tmp_path, capsys, table, column, value
@@ -372,4 +372,28 @@ def test_another_devices_bad_time_that_is_not_read_does_not_block(seeded, tmp_pa
     else:
         _spoil_other(seeded, "yesterday", location="elsewhere")
         args = _co_obs_args(seeded, tmp_path)
+    assert main(args) == 0, capsys.readouterr().err
+
+
+def test_another_devices_bad_alert_does_not_block(seeded, tmp_path, capsys):
+    conn = sqlite3.connect(seeded)
+    conn.execute(
+        "INSERT INTO alerts (ts, rule_name, mac, message, severity)"
+        " VALUES ('yesterday', 'r', ?, 'm', 'low')",
+        (WATCHLISTED_NEIGHBOUR,),
+    )
+    conn.commit()
+    conn.close()
+    assert main(_args(seeded, tmp_path)) == 0, capsys.readouterr().err
+
+
+def test_a_mac_typed_in_capitals_is_checked_too(seeded, tmp_path, capsys):
+    _spoil(seeded, "sightings", "gps_lat", "north")
+    args = [TARGET.upper(), *_args(seeded, tmp_path)[1:]]
+    assert "column gps_lat" in _one_line_failure(args, capsys)
+
+
+def test_a_bad_value_after_the_until_date_does_not_block(seeded, tmp_path, capsys):
+    _spoil(seeded, "sightings", "gps_lat", "north")
+    args = [*_args(seeded, tmp_path), "--until", "2000-01-01"]
     assert main(args) == 0, capsys.readouterr().err

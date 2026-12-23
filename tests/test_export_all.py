@@ -469,10 +469,10 @@ def _fail_renames(monkeypatch, *which, error=OSError, after=False):
         calls.append(target)
         hit = len(calls) in which
         if hit and not after:
-            raise error("planted")
+            raise error(f"planted {len(calls)}")
         result = real(self, target)
         if hit:
-            raise error("planted")
+            raise error(f"planted {len(calls)}")
         return result
 
     monkeypatch.setattr(Path, "rename", rename)
@@ -518,6 +518,7 @@ def test_when_the_way_back_fails_too_the_earlier_export_is_kept_and_named(
     work = _kept(out)
     assert err.count("\n") == 1 and str(work / "old") in err
     assert _tree(work / "old") == before
+    assert "planted 2" in err  # why the swap failed, not why the way back did
     assert [p.name for p in work.iterdir()] == ["old"]  # no half-finished new one
     assert work.stat().st_mode & 0o777 == 0o700
     assert (work / "old").stat().st_mode & 0o777 == 0o700
@@ -961,3 +962,27 @@ def test_the_commands_do_not_load_the_web_framework(command):
     """It took most of their start time again."""
     code = f"import sys, lynceus.cli.{command}; sys.exit('fastapi' in sys.modules)"
     assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0
+
+
+def test_a_line_break_in_a_rows_name_stays_one_line(db, tmp_path, capsys):
+    db.upsert_device("two\nlines", "wifi", None, 1, T0 - DAY)  # the oldest, so _spoil takes it
+    conn = sqlite3.connect(tmp_path / "x.db")
+    conn.execute("UPDATE devices SET first_seen = 'x' WHERE mac = ?", ("two\nlines",))
+    conn.commit()
+    conn.close()
+    err = _one_line(["--db", str(tmp_path / "x.db"), "--out", str(tmp_path / "out")], capsys)
+    assert "row two lines, column first_seen" in err
+
+
+def test_the_folder_holding_the_name_is_readable_only_by_its_owner(db, tmp_path, monkeypatch):
+    real, modes = Path.rename, []
+    root = tmp_path / "out" / export_all.bundle_name(NOW)
+
+    def rename(self, target):
+        if target == root:
+            modes.append(os.stat(target).st_mode & 0o777)
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    export_all.write_directory(db, tmp_path / "out", now_ts=NOW)
+    assert modes == [0o700]
