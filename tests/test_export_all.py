@@ -849,10 +849,10 @@ def test_a_bad_time_is_found_with_any_window(db, web, tmp_path, capsys, table, v
     assert "content-disposition" not in r.headers
 
 
-def test_a_time_past_any_date_names_the_device_it_was_summed_from(db, tmp_path, capsys):
+def test_a_time_past_any_date_names_the_sighting_not_the_sum(db, tmp_path, capsys):
     _spoil(tmp_path / "x.db", "sightings", "ts", 10**15)
     err = _one_line(["--db", str(tmp_path / "x.db"), "--out", str(tmp_path / "out")], capsys)
-    assert f"table sightings, row of device {A}, column ts" in err
+    assert "table sightings, row 1, column ts" in err
 
 
 def test_the_export_is_not_hashed_while_it_is_without_its_name(db, tmp_path, monkeypatch):
@@ -1164,3 +1164,37 @@ def test_anything_else_under_the_name_is_still_refused(db, tmp_path, monkeypatch
     before = _tree(root), os.lstat(root).st_ino
     assert _force(tmp_path, out) == 1
     assert (_tree(root), os.lstat(root).st_ino) == before
+
+
+# --- a time that can be no date ------------------------------------------------
+
+FIRST_TS, LAST_TS = -62135596800, 253402300799  # years 1 and 9999
+_NO_DATE = [1e300, -1e300, 2**62, LAST_TS + 1, FIRST_TS - 1]
+
+
+@pytest.mark.parametrize("dates", _DATES, ids=["all", "since", "until"])
+@pytest.mark.parametrize("value", _NO_DATE)
+@pytest.mark.parametrize("table", ["sightings", "alerts"])
+def test_a_time_past_any_date_is_found_with_any_window(
+    db, web, tmp_path, capsys, table, value, dates
+):
+    _spoil(tmp_path / "x.db", table, "ts", value)
+    flags = [a for k, v in dates.items() for a in (f"--{k}", v)]
+    out = tmp_path / "out"
+    err = _one_line(["--db", str(tmp_path / "x.db"), "--out", str(out), *flags], capsys)
+    assert f"table {table}, row 1, column ts" in err
+    assert list(out.iterdir()) == []
+
+    _spoil(web.app.state.db._path, table, "ts", value)
+    r = web.get("/export.zip", params=dates)
+    assert r.status_code == 500 and "column ts" in r.text
+    assert "content-disposition" not in r.headers
+
+
+@pytest.mark.parametrize("value", [FIRST_TS, LAST_TS])
+def test_both_ends_of_the_dates_still_export(db, tmp_path, capsys, value):
+    for table in ("sightings", "alerts"):
+        _spoil(tmp_path / "x.db", table, "ts", value)
+    assert cli.main(["--db", str(tmp_path / "x.db"), "--out", str(tmp_path / "out")]) == 0, (
+        capsys.readouterr().err
+    )

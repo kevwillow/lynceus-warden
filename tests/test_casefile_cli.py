@@ -423,3 +423,44 @@ def test_bad_times_elsewhere_do_not_make_the_co_observer_check_slow(seeded):
     )
     assert steps() < 3 * clean + 10
     conn.close()
+
+
+FIRST_TS, LAST_TS = -62135596800, 253402300799  # years 1 and 9999
+_DATE_FLAGS = [[], ["--since", "2000-01-01"], ["--until", "2100-01-01"]]
+
+
+@pytest.mark.parametrize("dates", _DATE_FLAGS, ids=["all", "since", "until"])
+@pytest.mark.parametrize("value", [1e300, -1e300, 2**62, LAST_TS + 1, FIRST_TS - 1])
+@pytest.mark.parametrize("table", ["sightings", "alerts"])
+def test_a_time_past_any_date_is_found_with_any_window(
+    seeded, tmp_path, capsys, table, value, dates
+):
+    _spoil(seeded, table, "ts", value)
+    err = _one_line_failure([*_args(seeded, tmp_path), *dates], capsys)
+    assert f"table {table}" in err and "column ts" in err
+    assert not (tmp_path / "cases").exists()
+
+
+@pytest.mark.parametrize(
+    ("table", "column"),
+    [
+        ("devices", "first_seen"),
+        ("devices", "last_seen"),
+        ("evidence_snapshots", "captured_at"),
+        ("evidence_snapshots", "gps_captured_at"),
+    ],
+)
+def test_every_other_time_in_a_case_file_must_be_a_date_too(
+    seeded, tmp_path, capsys, table, column
+):
+    _spoil(seeded, table, column, LAST_TS + 1)
+    err = _one_line_failure(_args(seeded, tmp_path), capsys)
+    assert f"table {table}" in err and f"column {column}" in err
+
+
+@pytest.mark.parametrize("value", [FIRST_TS, LAST_TS])
+def test_both_ends_of_the_dates_still_export(seeded, tmp_path, capsys, value):
+    for table, column in [("devices", "first_seen"), ("sightings", "ts"), ("alerts", "ts"),
+                          ("evidence_snapshots", "captured_at")]:
+        _spoil(seeded, table, column, value)
+    assert main(_args(seeded, tmp_path)) == 0, capsys.readouterr().err

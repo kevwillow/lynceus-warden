@@ -175,3 +175,12 @@ def test_a_wrong_kind_of_value_gives_a_clear_page_and_no_file(client, value):
     assert resp.status_code == 500
     assert resp.headers["content-type"].startswith("text/html")
     assert "table sightings" in resp.text and "content-disposition" not in resp.headers
+
+
+def test_a_time_past_any_date_gives_a_clear_page_and_no_file(client):
+    db = client.app.state.db
+    with db.unit() as conn:
+        conn.execute("UPDATE sightings SET ts = 1e300 WHERE mac = ?", (TARGET,))
+    resp = client.get(f"/devices/{TARGET}/case-file.zip")
+    assert resp.status_code == 500
+    assert "column ts" in resp.text and "content-disposition" not in resp.headers

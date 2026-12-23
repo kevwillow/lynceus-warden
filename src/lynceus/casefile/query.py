@@ -98,15 +98,29 @@ class BadValue(Exception):
         )
 
 
-def check_times(conn, table: str, where: str = "1", params: dict | None = None) -> None:
-    """Raise ``BadValue`` for a ``ts`` that is text, a blob or infinity.
+#: The first and last second that is a date, in the years 1 and 9999.
+_FIRST_TS, _LAST_TS = -62135596800, 253402300799
+_TIME_COLUMNS = frozenset({"ts", "first_seen", "last_seen", "captured_at", "gps_captured_at"})
 
-    Such a time is inside no date window, so an export with dates would leave the
-    row out without a word. This looks at every row that matches ``where``.
+
+def _unusable(column: str) -> tuple[str, str]:
+    """The two ranges a number column must not be in.
+
+    Text and blobs sort above every number, so the upper range finds them too.
     """
-    # SQLite sorts text and blobs above every number. Asked as two ranges, the
-    # index on ts answers without reading the good rows.
-    for bad_end in ("ts >= 9e999", "ts <= -9e999"):
+    if column in _TIME_COLUMNS:
+        return f"{column} >= {_LAST_TS + 1}", f"{column} <= {_FIRST_TS - 1}"
+    return f"{column} >= 9e999", f"{column} <= -9e999"
+
+
+def check_times(conn, table: str, where: str = "1", params: dict | None = None) -> None:
+    """Raise ``BadValue`` for a ``ts`` that is no date: text, a blob, or out of range.
+
+    A date window would leave such a row out without a word. This looks at every
+    row that matches ``where``.
+    """
+    # Asked as two ranges, the index on ts answers without reading the good rows.
+    for bad_end in _unusable("ts"):
         bad = conn.execute(
             f"SELECT id FROM {table} WHERE {bad_end} AND ({where}) LIMIT 1", params or {}
         ).fetchone()
@@ -152,8 +166,7 @@ def _check_numbers(conn, mac: str, since_ts, until_ts, *, co_observers: bool) ->
     bounds = [("ts >= :since", since_ts), ("ts <= :until", until_ts)]
     window = " AND ".join(sql for sql, value in bounds if value is not None) or "1"
     for table, key, columns, where in _NUMBER_COLUMNS:
-        # Text and blobs sort above every number, so two ranges find all three.
-        bad = [f"({c} >= 9e999 OR {c} <= -9e999)" for c in columns]
+        bad = ["({} OR {})".format(*_unusable(c)) for c in columns]
         row = conn.execute(
             f"SELECT {key}, {', '.join(bad)} FROM {table} "
             f"WHERE ({where.format(w=window)}) AND ({' OR '.join(bad)}) LIMIT 1",

@@ -114,14 +114,6 @@ def _utc(ts) -> str:
     return datetime.fromtimestamp(int(ts), tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _bad_time(table: str, row, column: str) -> BadValue:
-    """Name the stored value behind a time that would not convert."""
-    who = row["id"] if table != "devices" else row["mac"]
-    if column in ("exported_first", "exported_last"):  # summed up from sightings
-        return BadValue("sightings", f"of device {who}", "ts")
-    return BadValue(table, who, column)
-
-
 def _write_csv(out, cursor, table: str) -> int:
     columns = [d[0] for d in cursor.description]
     writer = csv.writer(out, lineterminator="\n")
@@ -138,7 +130,8 @@ def _write_csv(out, cursor, table: str) -> int:
                 try:
                     cells.append(_utc(value))
                 except (ValueError, TypeError, OverflowError, OSError):
-                    raise _bad_time(table, row, c) from None
+                    who = row["mac" if table == "devices" else "id"]
+                    raise BadValue(table, who, c) from None
         writer.writerow(cells)
         n += 1
     return n
