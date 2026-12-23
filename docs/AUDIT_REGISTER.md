@@ -2482,6 +2482,8 @@ same shape as sweeping most of a class. The four above plus:
   introduced by #86** — but #86 routed the seeder through `add_watchlist`, so a seed run concurrent
   with operator clicks now shares the window. Not patched: a UNIQUE constraint is a migration and
   changes what an importer collision does.
+  **Since closed, without a constraint:** `add_watchlist` now checks and inserts in one `unit()`.
+  The Argus importer still writes its own rows.
 
 ### ⭐ What this round is evidence for
 

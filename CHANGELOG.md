@@ -104,6 +104,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Shadow rule counts no longer lose hits when the poller and the Bluetooth bridge
   count at the same time.
 - The GPS switch is now checked in the same step as the write.
+- **Services starting together after an update no longer damage the database.** Two
+  of them could run the same upgrade at once and lose a table, column or index,
+  or fail to start. Now one upgrades and the others wait.
+- The web page and `lynceus-seed-watchlist` adding the same watchlist pattern at
+  once now store one row.
 
 ### Changed
 

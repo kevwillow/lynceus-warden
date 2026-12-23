@@ -1587,8 +1587,8 @@ the leaks, the bypasses, the lost-alert retry and the other higher items; these 
 - ~~**`systemd/lynceus.service` has no `SupplementaryGroups=bluetooth`** (glm 12.5). Plausible
   D-Bus denial for the BLE bridge under system scope.~~ Decided 2026-12-22: not added, see
   `deploy/README.md`, "Bluetooth". Not run on a Pi.
-- **Migrations:** the column-loss check runs after `executescript` has committed, and the two
-  daemons can migrate concurrently on upgrade (glm 5.3, 5.4).
+- **Migrations:** the column-loss check runs after `executescript` has committed.
+  ~~The two daemons can migrate concurrently on upgrade~~ (glm 5.3, 5.4): that half is done, 2026-12-22.
 - **The CSRF cookie parser doesn't strip quotes like the session parser does** (opus). It
   fails closed.
 - **Doc drift:** ~~the README badge and status say v1.2.0 (the package is 1.5.1)~~ Done
@@ -1725,6 +1725,17 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
 - **Operator notices waiting for delivery are not kept across a restart.**
 - **After an "unreachable" notice was given up**, a too-large reply in between keeps it given up until
   a poll works. "Reachable again" can stay unsent after it was given up once.
+
+## Database upgrades and watchlist duplicates (2026-12-22)
+
+- **`lynceus-validate rollback` (`rollback_to`) takes no upgrade lock.** Stop the services first.
+- **A kill between a migration's SQL and its stamp stops every later start** (1 to 6, 9, 12, 15 to 18,
+  23 to 27 and 29); for 16, 24 and 25 a kill inside the SQL can't be mended by adding the stamp.
+- **Anyone who can open `/var/lib/lynceus` can lock it and hold up an upgrade**; limit its mode.
+- **A program that is stopped, not dead, while it upgrades** (Ctrl+Z, a frozen container) holds up
+  every later start. Each one says so once and then waits. It could repeat the line every minute.
+- **The watchlist has no UNIQUE constraint on (pattern, pattern_type)**, and databases already damaged
+  or duplicated by the old race are not repaired.
 
 ## Full export and GPS with every sighting (2026-12-21)
 
