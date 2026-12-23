@@ -11,9 +11,9 @@ log of the operator's movements, kept as long as the sightings themselves
 
 from __future__ import annotations
 
-from .db import Database
+from .db import SIGHTING_GPS_KEY, Database
 
-KEY = "sighting_gps"
+KEY = SIGHTING_GPS_KEY
 
 
 def is_enabled(db: Database) -> bool:
