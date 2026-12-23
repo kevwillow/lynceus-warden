@@ -459,7 +459,8 @@ prior user-install can leave residual `0600 root:root` bits.
 
 ```sh
 sudo chown -R root:lynceus /etc/lynceus
-sudo chmod -R 0640 /etc/lynceus
+sudo chmod 0750 /etc/lynceus
+sudo find /etc/lynceus -type f -exec chmod 0640 {} +
 sudo chown -R lynceus:lynceus /var/lib/lynceus /var/log/lynceus
 sudo systemctl restart lynceus lynceus-ui
 ```

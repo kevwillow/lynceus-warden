@@ -11,7 +11,11 @@ A Linux host (Raspberry Pi OS or any systemd-based distro), Python 3.11+, and a 
 ## Install steps
 
 1. `sudo useradd --system --home /var/lib/lynceus --shell /usr/sbin/nologin lynceus`
-2. `sudo install -d -o lynceus -g lynceus -m 0750 /var/lib/lynceus /etc/lynceus`
+2. Create the data and config folders:
+   - `sudo install -d -o lynceus -g lynceus -m 0750 /var/lib/lynceus`
+   - `sudo install -d -o root -g lynceus -m 0750 /etc/lynceus`
+
+   For an existing manual install: `sudo chown root:lynceus /etc/lynceus && sudo chmod 0750 /etc/lynceus`
 3. `sudo pip install /path/to/lynceus-*.whl` (installs `/usr/local/bin/lynceus`)
 4. `sudo install -m 0640 -o root -g lynceus config/lynceus.example.yaml /etc/lynceus/lynceus.yaml` and edit it
 5. `sudo install -m 0644 deploy/lynceus.env.example /etc/lynceus/lynceus.env` (optional; uncomment as needed)
