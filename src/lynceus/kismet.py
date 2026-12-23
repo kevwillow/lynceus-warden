@@ -1249,7 +1249,6 @@ class KismetClient:
             if isinstance(error, requests.RequestException) and len(str(error)) > (
                 KISMET_ERROR_MAX_CHARS
             ):
-                # "from None": the causes quote the same text in full.
                 raise type(error)(
                     _cut(str(error)), response=error.response, request=error.request
                 ) from None

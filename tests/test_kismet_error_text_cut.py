@@ -60,3 +60,14 @@ def test_a_short_error_is_left_alone():
     with _server(_whole(_head("500 Oh no", "Content-Length: 0"))) as (url, _):
         error = KismetClient(url, timeout=2.0).health_check()["error"]
     assert error == f"500 Server Error: Oh no for url: {url}/system/status.json"
+
+
+@pytest.mark.parametrize("length", [0, 80, 200, 201, 60_000])
+def test_the_cut_leaves_what_fits_and_never_exceeds_the_limit(length):
+    from lynceus.kismet import _cut
+
+    text = "abcdefgh"[:length] if length < 8 else ("abcdefgh" * length)[:length]
+    if length <= 200:
+        assert _cut(text) == text
+    else:
+        assert len(_cut(text)) == 200
