@@ -9,6 +9,7 @@ import socket
 import threading
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -17,7 +18,7 @@ from urllib3.util.retry import Retry
 from lynceus.config import Config
 from lynceus.kismet import KismetClient
 from lynceus.notify import NtfyNotifier, build_notifier
-from lynceus.redact import redact_topic_in_url, url_without_password
+from lynceus.redact import redact_topic_in_url
 
 # Taken at import, before conftest's autouse fixture turns retries off.
 _REAL_INCREMENT = Retry.increment
@@ -208,7 +209,66 @@ def test_redact_topic_in_url_hides_both(url):
     "password", [PASSWORD, f"p@{PASSWORD}", f"{PASSWORD}/a", f"{PASSWORD}#a", f"a b{PASSWORD}"]
 )
 def test_url_without_password(password):
+    from lynceus.redact import url_without_password
+
     assert url_without_password(f"https://watcher:{password}@pi.invalid/k") == (
         "https://pi.invalid/k"
     )
     assert url_without_password("http://pi.invalid:2501") == "http://pi.invalid:2501"
+
+
+WIZARD_URL = f"http://watcher:{PASSWORD}@pi.invalid:2501"
+
+
+def test_the_cli_wizard_prints_no_password_and_writes_it(monkeypatch, tmp_path, capsys):
+    from tests import test_setup_wizard as tw
+
+    target = tw._stub_path_resolution(monkeypatch, tmp_path)
+    tw._stub_bundled_import(monkeypatch)
+    monkeypatch.setattr(tw.wiz, "enumerate_wireless_interfaces", lambda: None)
+    inputs = [f"ftp://watcher:{PASSWORD}@pi.invalid", *tw._full_input_sequence()]
+    inputs[1] = WIZARD_URL
+    rc = tw.wiz.run_wizard(
+        tw._args(skip_probes=True),
+        input_fn=tw._input_seq(inputs),
+        getpass_fn=tw._getpass_seq(["tok"]),
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "You typed: ftp://pi.invalid" in out
+    assert PASSWORD not in out
+    written = list(tmp_path.rglob("lynceus.yaml"))
+    assert written and WIZARD_URL in written[0].read_text(), target
+
+
+def test_the_web_wizard_review_and_preview_show_no_password():
+    from lynceus.setup.web import review
+
+    answers = {"kismet_url": WIZARD_URL, "ntfy_url": WIZARD_URL, "ntfy_topic": TOPIC}
+    assert PASSWORD not in str(review._summarize(answers, None))
+    data = review._build_config_from_session(answers).model_dump(mode="json")
+    assert PASSWORD not in str(review._redact_config_dict(data))
+
+
+def test_the_web_wizard_url_step_shows_no_password_and_keeps_it():
+    from fastapi.testclient import TestClient
+
+    from lynceus.setup.web.app import create_wizard_app
+
+    token = "made-up-setup-token-for-this-test-1234567890"
+    app = create_wizard_app(setup_token=token, scope="user", target_path=Path("unused.yaml"))
+    with TestClient(app, follow_redirects=False, cookies={"lynceus_setup_token": token}) as web:
+        web.get(f"/step/1?token={token}")
+        csrf = web.cookies.get("lynceus_csrf")
+
+        def post(url):
+            return web.post(f"/step/1?token={token}", data={"kismet_url": url, "_csrf": csrf})
+
+        bad = post(f"ftp://watcher:{PASSWORD}@pi.invalid")
+        assert bad.status_code == 200 and PASSWORD not in bad.text
+        assert post(WIZARD_URL).status_code == 303
+        page = web.get("/step/1").text
+        assert PASSWORD not in page and 'value="http://pi.invalid:2501"' in page
+        # Submitting the pre-filled form keeps the stored password.
+        assert post("http://pi.invalid:2501").status_code == 303
+        assert app.state.session_store.get(token).answers["kismet_url"] == WIZARD_URL
