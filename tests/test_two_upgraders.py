@@ -14,6 +14,7 @@ import subprocess
 import sys
 import textwrap
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -143,12 +144,18 @@ class FolderLock:
 
 
 def lock_is_free(folder: Path) -> bool:
+    """Tries for a second: the kernel can close a dead process's copy late."""
     fd = os.open(folder, os.O_RDONLY)
+    deadline = time.monotonic() + 1
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return True
-    except BlockingIOError:
-        return False
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.01)
     finally:
         os.close(fd)
 
@@ -170,7 +177,8 @@ SLOW_UPGRADE = """
 STALLED_UPGRADE = """
     def stall(self):
         print("holding", file=sys.stderr, flush=True)
-        time.sleep(60)
+        for _ in range(600):  # short, so Ctrl+C is never left waiting
+            time.sleep(0.1)
     Database._table_column_sets = stall
     Database(PATH)
 """
@@ -201,7 +209,10 @@ def test_the_applied_list_is_read_again_after_the_wait(tmp_path):
     path = tmp_path / "l.db"
     build_old(path, 19)
     with FolderLock(tmp_path):
-        child = start("Database(PATH).close()", path)
+        # Only warnings show, as in a CLI that set up no logging.
+        child = start(
+            "logging.getLogger().setLevel(logging.WARNING)\nDatabase(PATH).close()", path
+        )
         wait_for_line(child, child.stderr, WAITING)
         # The child has seen old migrations pending. Someone else runs them.
         conn = sqlite3.connect(path)
@@ -471,3 +482,86 @@ def test_the_switch_to_wal_still_gives_up(monkeypatch, message, attempts):
     with pytest.raises(sqlite3.OperationalError, match=message):
         db._set_wal_mode()
     assert len(calls) == attempts
+
+
+def test_adding_an_existing_pattern_does_not_need_the_write_lock(tmp_path):
+    path = tmp_path / "l.db"
+    with Database(str(path)) as db:
+        row_id, _ = db.add_watchlist(pattern=MAC, pattern_type="mac", severity="low")
+        db._conn.execute("PRAGMA busy_timeout = 100")
+        other = sqlite3.connect(path, isolation_level=None)
+        other.execute("BEGIN IMMEDIATE")
+        try:
+            again = db.add_watchlist(pattern=MAC, pattern_type="mac", severity="high")
+        finally:
+            other.close()
+    assert again == (row_id, False)
+
+
+def test_another_threads_unfinished_insert_is_not_taken_as_present(tmp_path):
+    added = []
+    with Database(str(tmp_path / "l.db")) as db:
+
+        def add() -> None:
+            added.append(db.add_watchlist(pattern=MAC, pattern_type="mac", severity="low"))
+
+        thread = threading.Thread(target=add)
+        with pytest.raises(RuntimeError, match="undo"):
+            with db.unit() as conn:
+                conn.execute(
+                    "INSERT INTO watchlist(pattern, pattern_type, severity) "
+                    "VALUES (?, 'mac', 'low')",
+                    (MAC,),
+                )
+                thread.start()
+                thread.join(0.5)  # it must still be waiting for us
+                raise RuntimeError("undo")
+        thread.join(10)
+        assert added and added[0][1], added
+
+
+def test_waiting_programs_take_turns_when_the_upgrader_dies(tmp_path):
+    alone = tmp_path / "alone" / "l.db"
+    shared = tmp_path / "shared" / "l.db"
+    for path in (alone, shared):
+        path.parent.mkdir()
+        build_old(path, 19)
+    Database(str(alone)).close()
+
+    holder = start(STALLED_UPGRADE, shared)
+    wait_for_line(holder, holder.stderr, "holding")
+    waiters = [start(SLOW_UPGRADE, shared) for _ in range(2)]
+    for waiter in waiters:
+        wait_for_line(waiter, waiter.stdout, "ready")
+        waiter.stdin.write("go\n")
+        waiter.stdin.flush()
+    for waiter in waiters:
+        wait_for_line(waiter, waiter.stderr, WAITING)
+    holder.kill()
+    holder.communicate(timeout=30)
+    for waiter in waiters:
+        finish(waiter)
+
+    assert snapshot(shared) == snapshot(alone)
+
+
+def test_a_thread_forgets_a_lock_it_has_given_back(tmp_path):
+    first = tmp_path / "l.db"
+    second = tmp_path / "second.db"
+    build_old(first, 19)
+    build_old(second, 19)
+    child = start(
+        """
+        Database(PATH).close()
+        print("ready", flush=True)
+        sys.stdin.readline()
+        Database(os.path.join(os.path.dirname(PATH), "second.db")).close()
+        """,
+        first,
+    )
+    wait_for_line(child, child.stdout, "ready")
+    with FolderLock(tmp_path):
+        child.stdin.write("go\n")
+        child.stdin.flush()
+        wait_for_line(child, child.stderr, WAITING)
+    finish(child)

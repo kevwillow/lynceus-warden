@@ -459,8 +459,7 @@ def _upgrade_lock(path: str) -> Iterator[None]:
         if fd is not None:
             # Unlock first: a forked child would keep the lock past the close.
             with contextlib.suppress(OSError):
-                if fcntl is not None:
-                    fcntl.flock(fd, fcntl.LOCK_UN)
+                fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
 
 
@@ -4284,9 +4283,11 @@ class Database:
         existed: its id is returned and severity is left untouched -- a
         re-add never silently downgrades an existing entry. The table
         has no UNIQUE constraint on the pair (migration 001), so the
-        check-then-insert is the dedup. Both run in one ``unit()``, so two
-        writers cannot both insert. That also means this cannot be called
-        inside an open ``transaction()`` or ``unit()``.
+        check-then-insert is the dedup. A row that is already there is
+        returned without the write lock, so that works while another program
+        is writing. A new row is checked again and inserted in one ``unit()``,
+        so two writers cannot both insert. That also means a new row cannot be
+        added inside an open ``transaction()`` or ``unit()``.
 
         This is the sanctioned write surface for the device-detail
         "add to watchlist" operator action. It mirrors the CLI seed
@@ -4377,6 +4378,11 @@ class Database:
                     f"oui pattern {pattern!r} is {why}; lynceus never matches "
                     f"one against an observation, so this row could never fire"
                 )
+        # Our lock, so another thread's unfinished insert is not read here.
+        with self._lock:
+            existing = self.get_watchlist_entry_by_pattern(pattern, pattern_type)
+        if existing is not None:
+            return int(existing["id"]), False
         with self.unit() as conn:
             return insert_watchlist_if_absent(
                 conn,
