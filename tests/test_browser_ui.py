@@ -1211,6 +1211,7 @@ def test_settings_does_not_scroll_sideways_on_a_phone(
             cut_off = page.evaluate(CUT_OFF_JS)
             label = page.locator("dt", has_text=LONG_RULE_NAME)
             value_width = label.locator("xpath=following-sibling::dd[1]").bounding_box()["width"]
+            label_width = label.bounding_box()["width"]
             grid_width = label.locator("xpath=..").bounding_box()["width"]
             browser.close()
     finally:
@@ -1240,6 +1241,9 @@ def test_settings_does_not_scroll_sideways_on_a_phone(
     assert width <= PHONE_WIDTH, f"/settings is {width}px wide on a {PHONE_WIDTH}px screen"
     assert not cut_off, f"text runs off the screen or is clipped: {cut_off}"
     # A share of the grid, because the gap between the columns grows with the text.
+    assert label_width >= 0.35 * grid_width, (
+        f"the long label has only {label_width}px of {grid_width}px"
+    )
     assert value_width >= 0.35 * grid_width, (
         f"the long label left its value {value_width}px of {grid_width}px"
     )
