@@ -1,6 +1,6 @@
 # lw1222 T12: LoRa link, small reliability fixes
 
-Status: DONE
+Status: WORKING
 
 Model: claude-sonnet-5-6. Base: `9ecd446`. Last code commit: `b91d204`. Branch: `claude/lw1222-lora`.
 
