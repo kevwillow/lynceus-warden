@@ -366,7 +366,7 @@ def _pass(poller, db, obs, now: int, notifier) -> None:
 def test_a_second_thread_during_the_first_send_does_not_push_again(tmp_path, monkeypatch, window):
     """The BLE bridge handles the address right after the poll loop's claim."""
     from lynceus.db import Database
-    from lynceus.poller import Poller
+    from lynceus.poller import _NEW_IN_FLIGHT, Poller
 
     _write_inputs(tmp_path)
     poller = Poller(_config(tmp_path, window))
@@ -375,6 +375,7 @@ def test_a_second_thread_during_the_first_send_does_not_push_again(tmp_path, mon
     sent = _recorder(tmp_path / "pushes.txt")
     real_claim = poller.db.record_alert_notify_attempt
     errors: list[BaseException] = []
+    held: list[bool] = []
 
     def other_thread() -> None:
         db = Database(str(tmp_path / "lynceus.db"))
@@ -391,6 +392,8 @@ def test_a_second_thread_during_the_first_send_does_not_push_again(tmp_path, mon
         thread.start()
         thread.join(timeout=30)
         assert not thread.is_alive()
+        # Recorded, not asserted: a raise here is caught and the send goes on.
+        held.append(_NEW_IN_FLIGHT.get(MAC) == threading.get_ident())
         return result
 
     monkeypatch.setattr(poller.db, "record_alert_notify_attempt", claim_then_other_thread)
@@ -399,6 +402,7 @@ def test_a_second_thread_during_the_first_send_does_not_push_again(tmp_path, mon
     finally:
         poller.db.close()
     assert errors == []
+    assert held == [True], "the second thread freed an address it did not take"
     assert len(_pushes(tmp_path)) == 1
 
 
