@@ -348,3 +348,32 @@ def test_the_splitter_keeps_a_trigger_and_a_quoted_semicolon_whole():
     for statement in statements:
         conn.execute(statement)
     assert len(conn.execute("SELECT * FROM sqlite_master").fetchall()) == 2
+
+
+def test_a_stuck_database_with_a_later_row_is_refused(tmp_path):
+    """Row 29 is there and its columns are not: adding row 27 would hide that."""
+    path = tmp_path / "l.db"
+    old_release_stopped(path, 27, None)
+    conn = sqlite3.connect(path)
+    conn.execute("INSERT INTO schema_migrations VALUES (29, 1)")
+    conn.commit()
+    conn.close()
+    before = snapshot(path)
+    with pytest.raises(sqlite3.OperationalError, match="Restore a backup"):
+        upgrade(path)
+    assert snapshot(path) == before
+
+
+def test_a_migration_another_program_just_ran_is_skipped(tmp_path, monkeypatch):
+    """With no upgrade lock, the list of pending migrations can be out of date."""
+    path = tmp_path / "l.db"
+    upgrade(path)
+    before = snapshot(path)
+    stale = [
+        (int(p.name[:3]), p)
+        for p in sorted(db_module._find_migrations_dir().glob("*.sql"))
+        if not p.name.endswith("_down.sql")
+    ]
+    monkeypatch.setattr(Database, "_pending_migrations", lambda self: stale)
+    upgrade(path)
+    assert snapshot(path) == before
