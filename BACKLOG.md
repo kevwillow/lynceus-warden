@@ -440,7 +440,7 @@ evidence; these are gaps *between* well-tested units, on failure paths.
   and the column-adding migration has not run yet. The state (*schema ahead of stamp*) is real but
   reachable only via `rollback_to`'s skip-but-unstamp branches. #37 closes the accidental one.
 - ~~**The real Kismet HTTP client.**~~ ✅ **PINNED 2026-08-14 (#29).**
-- **`cli/bootstrap_kismet.py` (now 1,759 lines), PARTIALLY covered.** ✅ File modes (#25) and
+- **`cli/bootstrap_kismet.py` (now 1,780 lines), 95% covered.** ✅ File modes (#25) and
   ✅ the named case above, `--interface` pointing at a device that is not present, which now warns
   rather than silently configuring a source Kismet cannot open (#36).
   ⚠️ ~~**Still unpinned:** distro detection, source-line generation, backup/atomic patching and
@@ -453,11 +453,10 @@ evidence; these are gaps *between* well-tested units, on failure paths.
   `detect_bluetooth_interfaces`, `_shell_quote`, `backup_kismet_site_conf`,
   `find_stale_kismet_lockfiles`, `_build_parser`) were then pinned by 44 tests in
   `tests/test_bootstrap_kismet_probes.py`, taking it to **59%** (263 missed).
-  ⚠️ **Still uncovered, counted rather than estimated** (statements missed, measured 2026-08-25):
-  `run` 86, `install_kismet_apt_repo` 58, `_select_interfaces` 32, `install_kismet_package` 26,
-  `detect_wifi_monitor_capable` 25, `print_unsupported_pointer` 15, `_prompt_yes_no` 13, `main` 12.
-  These want subprocess mocking and an `input_fn` harness rather than pure-function
-  input/output, which is why they were left: a different kind of test, not more of the same.
+  ✅ **Measured again 2026-12-22 at `0b0594f`: 95%**, 31 of 651 statements missed. The install,
+  prompt and `run` paths are now covered by `tests/test_bootstrap_kismet_subprocess.py` and
+  `tests/test_bootstrap_kismet_flows.py`. Most missed: `_warn_if_interface_absent` 8,
+  `describe_interface` 7, `_user_in_group` 3, `find_lingering_kismon_vifs` 3.
   🪤 `tests/test_bootstrap_kismet.py` is **gitignored** (it embeds the rig adapter MAC and account
   name), so anything written there is invisible to CI. New cover belongs in a tracked file with
   synthetic fixtures only.
@@ -1674,7 +1673,6 @@ the ntfy non-ASCII crash (#300), `?token=` in the Referer (#301).
   Part of the `systemd/` versus `deploy/` drift above. Kev's call on the values.
 - **The Argus import does not verify a checksum or signature.** The size cap and ref check landed;
   Argus publishes no checksum to verify against yet.
-- **GitHub Actions are pinned by tag (`@v4`, `@v7`), not by commit SHA.** Kev's call.
 - **Checked, no change:** `/static/../<route>` matches the wizard's static exemption, but
   the router then answers 404; no wizard route is reached without the token.
 
@@ -1716,11 +1714,11 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
   checks, no force-push), which also feeds Scorecard's Code-Review check. With one maintainer,
   Code-Review stays low unless PRs get a second approver.
 
-## Settings page overflows on a phone (2026-12-21)
+## Settings page with large text on a phone (2026-12-22)
 
-- **`/settings` is 157 px wider than a 390 px screen**, so it scrolls sideways. The Kismet
-  connection card causes it (`dd` and `code` that do not wrap). Measured the same on `main` at
-  `57d03dd`, so it predates GPS with every sighting.
+- **With browser text at 150% or more, `/settings` still scrolls sideways at 390 px** (421 px wide at
+  150%). Long setting names in the "severity overrides" list are `code` in an `li`, and the wrapping
+  rule covers only `p code`. Possible fix, not tried: `.settings-card :is(p, li) code`.
 
 ## Full export and GPS with every sighting (2026-12-21)
 
