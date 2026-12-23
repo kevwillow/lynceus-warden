@@ -1716,11 +1716,11 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
   checks, no force-push), which also feeds Scorecard's Code-Review check. With one maintainer,
   Code-Review stays low unless PRs get a second approver.
 
-## Settings page overflows on a phone (2026-12-21)
+## Settings page with large text on a phone (2026-12-22)
 
-- **`/settings` is 157 px wider than a 390 px screen**, so it scrolls sideways. The Kismet
-  connection card causes it (`dd` and `code` that do not wrap). Measured the same on `main` at
-  `57d03dd`, so it predates GPS with every sighting.
+- **With browser text at 150% or more, `/settings` still scrolls sideways at 390 px** (421 px wide at
+  150%). Long setting names in the "severity overrides" list are `code` in an `li`, and the wrapping
+  rule covers only `p code`. Possible fix, not tried: `.settings-card :is(p, li) code`.
 
 ## Full export and GPS with every sighting (2026-12-21)
 

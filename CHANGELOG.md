@@ -72,6 +72,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   front of every negative value, so signal strengths in a case file read `'-50`
   to anything but a spreadsheet. Real numbers are now written as numbers; text
   cells are still guarded.
+- **Settings page on a phone.** `/settings` no longer scrolls sideways on a 390px
+  screen. Long file paths, error messages and rule names now wrap.
 
 ### Changed
 
