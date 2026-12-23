@@ -972,10 +972,15 @@ def _read_limited(response: requests.Response, limit: int) -> bytearray:
     if (response.raw.length_remaining or 0) > limit:
         raise KismetReplyTooLarge(0, limit)
     body = bytearray()
-    for chunk in response.iter_content(64 * 1024):
-        body += chunk
-        if len(body) > limit:
-            raise KismetReplyTooLarge(len(body), limit)
+    try:
+        for chunk in response.iter_content(64 * 1024):
+            body += chunk
+            if len(body) > limit:
+                raise KismetReplyTooLarge(len(body), limit)
+    except BaseException:
+        # The error's traceback keeps this frame, so empty the body now.
+        body.clear()
+        raise
     return body
 
 
@@ -1099,7 +1104,10 @@ class KismetClient:
                     # Hand the bytes back to requests, so json() picks the encoding
                     # and raises the same errors as for a reply it read itself.
                     response._content = _read_limited(response, limit)
-                    outcome["response"] = response
+                    # The reply refers back to ``outcome`` through its hook, so
+                    # nothing may stay there that the caller will not take out.
+                    if not given_up.is_set():
+                        outcome["response"] = response
             except BaseException as e:  # handed to the caller below
                 outcome["error"] = e
 
@@ -1117,17 +1125,20 @@ class KismetClient:
             except (KeyError, ValueError, RuntimeError, OSError):
                 pass  # no reply yet, or its connection is already gone
             raise requests.ReadTimeout(f"Kismet request passed its {deadline:g}s total deadline")
-        error = outcome.get("error")
+        error = outcome.pop("error", None)
         if error is None:
-            return outcome["response"]
-        # An "@" left in the address means it did not split cleanly, and the
-        # error text may quote part of a password.
-        if "@" in self.base_url and isinstance(error, requests.RequestException):
-            raise type(error)(
-                f"{type(error).__name__} for {url_without_password(url)}",
-                response=error.response,
-            ) from None
-        raise error
+            return outcome.pop("response")
+        try:
+            # An "@" left in the address means it did not split cleanly, and the
+            # error text may quote part of a password.
+            if "@" in self.base_url and isinstance(error, requests.RequestException):
+                raise type(error)(
+                    f"{type(error).__name__} for {url_without_password(url)}",
+                    response=error.response,
+                ) from None
+            raise error
+        finally:
+            del error  # its traceback holds this frame
 
     def health_check(self) -> dict:
         url = f"{self.base_url}/system/status.json"
