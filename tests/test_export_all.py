@@ -111,6 +111,15 @@ def test_readme_says_what_it_is_and_is_not(db):
     assert "have not changed since" in readme
 
 
+def test_readme_says_which_columns_are_not_checked(db, tmp_path):
+    _spoil(tmp_path / "x.db", "sightings", "rssi", "loud")
+    art = _build(db, now_ts=NOW)
+    assert "loud" in art["data/sightings.csv"].decode()
+    readme = " ".join(art["README.txt"].decode().split())
+    assert "Only the time columns are checked" in readme
+    assert "written as it is stored" in readme
+
+
 def test_count_rows_matches_the_window(db):
     assert export_all.count_rows(db) == {"devices": 2, "sightings": 3, "alerts": 2}
     assert export_all.count_rows(db, since_ts=T0 + 4 * DAY) == {

@@ -171,7 +171,10 @@ Files
   data/locations.csv   the names behind each location_id
   manifest.json        a SHA-256 hash of each file above and one digest over them all
 
-Times are unix seconds, with a UTC copy in the column after each one.
+Times are unix seconds, with a UTC copy in the column after each one. Only the time
+columns are checked. Every other column, such as rssi, the positions, sighting_count,
+acknowledged, matched_watchlist_id and is_randomized, is written as it is stored,
+even if that is not a number.
 
 Text that starts with = + - @, a tab or a line break has a ' put in front of it, so
 that a spreadsheet shows it instead of running it as a formula. The ' is not part of
