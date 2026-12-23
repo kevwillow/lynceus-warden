@@ -129,7 +129,7 @@ _NUMBER_COLUMNS = (
 )
 
 
-def _check_numbers(conn, mac: str, since_ts, until_ts) -> None:
+def _check_numbers(conn, mac: str, since_ts, until_ts, *, co_observers: bool) -> None:
     """Raise ``BadValue`` for text, a blob or infinity in a number column.
 
     SQLite stores any of them in any column. They end in a traceback further on,
@@ -138,6 +138,16 @@ def _check_numbers(conn, mac: str, since_ts, until_ts) -> None:
     params = {"mac": mac, "since": since_ts, "until": until_ts}
     for table in ("sightings", "alerts"):
         check_times(conn, table, "mac = :mac", params)
+    if co_observers:
+        # Another device's bad time drops it out of the comparison, and a
+        # watchlisted neighbour would be gone from the file without a word.
+        check_times(
+            conn,
+            "sightings",
+            "EXISTS (SELECT 1 FROM sightings a WHERE a.mac = :mac"
+            " AND a.location_id = sightings.location_id)",
+            params,
+        )
     # Only the bounds that were asked for, so a short window reads by the index.
     bounds = [("ts >= :since", since_ts), ("ts <= :until", until_ts)]
     window = " AND ".join(sql for sql, value in bounds if value is not None) or "1"
@@ -228,7 +238,13 @@ def build_case_file(
     # position with no matching sighting, or counts that do not add up, would
     # go out under a manifest that vouches for them.
     with db.unit(readonly=True) as conn:
-        _check_numbers(conn, normalize_mac(mac), since_ts, until_ts)
+        _check_numbers(
+            conn,
+            normalize_mac(mac),
+            since_ts,
+            until_ts,
+            co_observers=_co_observation_enabled(config),
+        )
         return _build_case_file(
             db,
             mac,
@@ -319,9 +335,7 @@ def _build_case_file(db, mac, *, now_ts, since_ts, until_ts, sighting_limit, con
     # must not be a way round it. Read from the config both entry points pass,
     # so the CLI and the web route still disclose the same thing. No config
     # means not enabled.
-    include_co_observers = bool(
-        getattr(getattr(config, "co_observation", None), "enabled", False)
-    )
+    include_co_observers = _co_observation_enabled(config)
     if include_co_observers:
         named, aggregate, co_obs_meta = _resolve_co_observers(
             db, norm, now_ts=now_ts, since_ts=since_ts, until_ts=until_ts
@@ -510,6 +524,10 @@ def _resolve_co_observers(db, norm, *, now_ts, since_ts, until_ts):
         "proximity_seconds": result["proximity_seconds"],
         "gap_seconds": result["gap_seconds"],
     }
+
+
+def _co_observation_enabled(config) -> bool:
+    return bool(getattr(getattr(config, "co_observation", None), "enabled", False))
 
 
 def _retention_days(config):

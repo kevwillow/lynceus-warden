@@ -22,7 +22,7 @@ import pytest
 from lynceus.cli import export_case
 from lynceus.cli.export_case import main
 from lynceus.retention import STATE_KEY_LAST_SIGHTINGS_PRUNE
-from tests.test_casefile_query import TARGET, _add_evidence, _seed
+from tests.test_casefile_query import TARGET, WATCHLISTED_NEIGHBOUR, _add_evidence, _seed
 
 
 @pytest.fixture
@@ -330,3 +330,46 @@ def test_a_bad_time_is_found_with_any_window(seeded, tmp_path, capsys, table, va
     err = _one_line_failure([*_args(seeded, tmp_path), *dates], capsys)
     assert f"table {table}" in err and "column ts" in err
     assert not (tmp_path / "cases").exists()
+
+
+def _co_obs_args(db_path, tmp_path, *extra):
+    config = tmp_path / "lynceus.yaml"
+    config.write_text("co_observation:\n  enabled: true\n")
+    return [*_args(db_path, tmp_path), "--config", str(config), *extra]
+
+
+def _spoil_other(path, value, *, mac=WATCHLISTED_NEIGHBOUR, location=None):
+    """Put ``value`` in one of another device's sighting times; return the row id."""
+    conn = sqlite3.connect(path)
+    row = conn.execute("SELECT MIN(id) FROM sightings WHERE mac = ?", (mac,)).fetchone()[0]
+    conn.execute("UPDATE sightings SET ts = ? WHERE id = ?", (value, row))
+    if location:
+        conn.execute("INSERT INTO locations (id, label) VALUES (?, ?)", (location, location))
+        conn.execute("UPDATE sightings SET location_id = ? WHERE id = ?", (location, row))
+    conn.commit()
+    conn.close()
+    return row
+
+
+@pytest.mark.parametrize("dates", [[], ["--since", "2000-01-01"], ["--until", "2100-01-01"]],
+                         ids=["all", "since", "until"])
+@pytest.mark.parametrize("value", ["yesterday", b"x", math.inf, -math.inf],
+                         ids=["text", "blob", "inf", "-inf"])
+def test_a_bad_time_on_another_device_cannot_drop_a_co_observer(
+    seeded, tmp_path, capsys, value, dates
+):
+    row = _spoil_other(seeded, value)
+    err = _one_line_failure(_co_obs_args(seeded, tmp_path, *dates), capsys)
+    assert f"table sightings, row {row}, column ts" in err
+    assert WATCHLISTED_NEIGHBOUR not in err
+
+
+@pytest.mark.parametrize("why", ["co-observation off", "a place this device never was"])
+def test_another_devices_bad_time_that_is_not_read_does_not_block(seeded, tmp_path, capsys, why):
+    if why == "co-observation off":
+        _spoil_other(seeded, "yesterday")
+        args = _args(seeded, tmp_path)
+    else:
+        _spoil_other(seeded, "yesterday", location="elsewhere")
+        args = _co_obs_args(seeded, tmp_path)
+    assert main(args) == 0, capsys.readouterr().err
