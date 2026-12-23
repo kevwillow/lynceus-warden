@@ -25,7 +25,12 @@ from .allowlist import (
 from .config import Config, load_config
 from .db import FIRST_SEEN_OWED_PREFIX, Database, WatchfulRecurrence
 from .evidence import capture_evidence, maybe_prune_evidence
-from .kismet import FakeKismetClient, KismetClient
+from .kismet import (
+    KISMET_REPLY_MAX_BYTES,
+    FakeKismetClient,
+    KismetClient,
+    KismetReplyTooLarge,
+)
 from .notify import (
     Notifier,
     NullNotifier,
@@ -3095,6 +3100,48 @@ class ClockAnchor:
         return False
 
 
+def _send_operator_notice(notifier: Notifier, title: str, message: str) -> bool:
+    """Send a notice about Lynceus itself. A send that raises counts as failed."""
+    try:
+        return notifier.send("high", title, message, priority_override=4)
+    except Exception:  # noqa: BLE001
+        logger.warning("sending %r raised", title, exc_info=True)
+        return False
+
+
+class _Notice:
+    """One operator notice: one send per ``try_send``, NOTIFY_MAX_ATTEMPTS in all."""
+
+    def __init__(self, title: str, message: str, sent_log: str) -> None:
+        self.title = title
+        self.message = message
+        self.sent_log = sent_log
+        self.attempts = 0
+        self.done = False  # delivered, or given up
+
+    def try_send(self, notifier: Notifier) -> None:
+        if self.done:
+            return
+        self.attempts += 1
+        if _send_operator_notice(notifier, self.title, self.message):
+            self.done = True
+            logger.info(self.sent_log)
+        elif self.attempts >= NOTIFY_MAX_ATTEMPTS:
+            self.done = True
+            logger.error(
+                "%r FAILED all %d delivery attempts — the operator has NOT been told",
+                self.title,
+                self.attempts,
+            )
+        else:
+            logger.warning(
+                "%r delivery failed (attempt %d of %d) — will retry next tick",
+                self.title,
+                self.attempts,
+                NOTIFY_MAX_ATTEMPTS,
+            )
+
+
 class Poller:
     def __init__(self, config: Config, config_path: str | None = None) -> None:
         self.config = config
@@ -3238,6 +3285,7 @@ class Poller:
             self.db, config.watchlist_staleness_warn_days, now_ts=int(time.time())
         )
         self.notifier: Notifier = build_notifier(config)
+        self._allowlist_notice: _Notice | None = None
         if self._allowlist_startup_degraded is not None:
             # Deferred from the startup allowlist load above — the notifier
             # did not yet exist there. NullNotifier (no ntfy configured) makes
@@ -3245,15 +3293,17 @@ class Poller:
             # signal — the accepted fallback. priority_override=4 mirrors the
             # Kismet-loss operator alerts (below the 5 reserved for watchlist
             # hits), so it does not pose as an opted-in device alert.
-            self.notifier.send(
-                "high",
+            # run_forever retries it once per tick until it is delivered,
+            # given up, or the file loads.
+            self._allowlist_notice = _Notice(
                 "Lynceus: allowlist failed to load — suppression DISABLED",
                 f"The primary allowlist {self._allowlist_primary_path} could "
                 f"not be parsed at startup; Lynceus started with ZERO "
                 f"suppression. Every previously allowlisted device can raise "
                 f"alerts until the file is fixed and the daemon reloads it.",
-                priority_override=4,
+                "sent the allowlist failure notification",
             )
+            self._allowlist_notice.try_send(self.notifier)
         self._stop_flag = False
         # Runtime Kismet-loss alert state (0.9.1). In-memory by design: the
         # alert is for a daemon that STAYS UP while Kismet disappears mid-run,
@@ -3274,6 +3324,10 @@ class Poller:
         #: cannot announce the end of an outage the operator never heard about.
         self._kismet_down_delivered = False
         self._kismet_down_attempts = 0
+        #: "Reachable again", while it waits to be delivered.
+        self._recovery_notice: _Notice | None = None
+        #: Set from the first too-large reply until a poll works again.
+        self._too_large_notice: _Notice | None = None
         # Rule_type snooze suppression accumulator. Cumulative across
         # poll cycles; flushed to an INFO summary every
         # SUPPRESSION_LOG_INTERVAL_SECONDS. Initialized to "log on the
@@ -3558,6 +3612,8 @@ class Poller:
             return
         self.allowlist = merged
         self._allowlist_mtimes = current
+        # The file loads now, so a notice still waiting would be false.
+        self._allowlist_notice = None
         logger.info(
             "allowlist reloaded: %d operator entries + %d UI entries",
             primary_count,
@@ -3632,14 +3688,18 @@ class Poller:
                 return
             time.sleep(1)
 
-    def _note_kismet_poll_result(self, poll_failed: bool) -> None:
+    def _note_kismet_poll_result(
+        self, poll_failed: bool, *, reply_too_large: bool = False
+    ) -> None:
         """Drive the runtime Kismet-loss paired alert state machine for one tick.
 
         Paired + de-duped: exactly one "Kismet unreachable" infra alert once
         ``RUNTIME_KISMET_LOSS_THRESHOLD`` consecutive failed ticks confirm
         Kismet is genuinely gone, and exactly one paired "reachable again"
         alert on the next good tick — but only if a "down" was sent. Never
-        repeats while down.
+        repeats while down. A reply over the size limit gets its own notice,
+        once until a poll works again. Each notice gets one attempt per tick
+        and NOTIFY_MAX_ATTEMPTS in all. None of this state survives a restart.
 
         Called ONLY from ``run_forever``, never from ``_startup_health_check``
         or ``run_once``, so it cannot fire on the startup / crash-loop path
@@ -3663,17 +3723,33 @@ class Poller:
             # the operator there was a gap in capture they were never warned
             # about, and gives them no way to learn how long it lasted.
             if self._kismet_down_delivered:
-                self.notifier.send(
-                    "high",
+                self._recovery_notice = _Notice(
                     "Lynceus: Kismet reachable again",
                     "Kismet is reachable again — RF capture resumed.",
-                    priority_override=4,
+                    "Kismet reachable again; sent recovery notification",
                 )
-                logger.info("Kismet reachable again; sent recovery notification")
             self._kismet_down_alerted = False
             self._kismet_down_delivered = False
             self._kismet_down_attempts = 0
             self._consecutive_poll_failures = 0
+            self._too_large_notice = None
+            if self._recovery_notice is not None:
+                self._recovery_notice.try_send(self.notifier)
+            return
+        if reply_too_large:
+            # Kismet answered, so this is not an outage. It is not a recovery
+            # either: nothing was read.
+            self._consecutive_poll_failures = 0
+            if self._too_large_notice is None:
+                self._too_large_notice = _Notice(
+                    "Lynceus: Kismet reply too large",
+                    "Kismet's device list is over the "
+                    f"{KISMET_REPLY_MAX_BYTES // (1024 * 1024)} MiB limit, so the poll "
+                    "fails. Lynceus sees no new Wi-Fi devices until this ends. "
+                    "Restart Kismet or clear its device list.",
+                    "sent the reply-too-large notification",
+                )
+            self._too_large_notice.try_send(self.notifier)
             return
         self._consecutive_poll_failures += 1
         if self._kismet_down_alerted:
@@ -3684,6 +3760,13 @@ class Poller:
         if health.get("reachable"):
             return
         error = health.get("error") or "no response"
+        if self._recovery_notice is not None:
+            # A new outage: "reachable again" would now be false. If it never
+            # arrived, the operator still believes the old "unreachable", so
+            # this outage's end must be told even if its own notice fails.
+            if not self._recovery_notice.done:
+                self._kismet_down_delivered = True
+            self._recovery_notice = None
         # ⛔ The send's result IS the state transition. It used to be discarded,
         # so a False return still logged "sent down notification" and latched
         # `_kismet_down_alerted = True`, which the guard above then used to
@@ -3696,12 +3779,11 @@ class Poller:
         # inherited that fix. It is the worse of the two instances: a missed
         # device alert loses one sighting; a missed "Kismet unreachable" means
         # every subsequent sighting is lost and nothing says so.
-        delivered = self.notifier.send(
-            "high",
+        delivered = _send_operator_notice(
+            self.notifier,
             "Lynceus: Kismet unreachable",
             f"Kismet at {self.config.kismet_url} is unreachable — "
             f"RF capture stopped. Last error: {error}",
-            priority_override=4,
         )
         self._kismet_down_attempts += 1
         if delivered:
@@ -3717,7 +3799,7 @@ class Poller:
         # notifier every tick for the length of the outage would slow the
         # capture loop exactly when it matters. Retry while attempts remain,
         # then latch to stop retrying -- but leave `_kismet_down_delivered`
-        # False, so the recovery edge stays honest about what was actually said.
+        # as it was, so the recovery edge stays honest about what was actually said.
         if self._kismet_down_attempts >= NOTIFY_MAX_ATTEMPTS:
             logger.error(
                 "Kismet unreachable for %d consecutive polls and the down "
@@ -3828,6 +3910,7 @@ class Poller:
                 # work cleanly — the outer ``finally`` still runs and closes
                 # the DB before the signal is re-raised.
                 poll_failed = False
+                reply_too_large = False
                 try:
                     self._maybe_reload_allowlist()
                     now_ts = int(time.time())
@@ -3856,19 +3939,24 @@ class Poller:
                     )
                     self._maybe_clear_source_alias_map_on_drops()
                     self._maybe_flush_suppression_summary(now_ts=now_ts)
-                except Exception:
+                except Exception as exc:
                     logger.error("poll_once raised; continuing", exc_info=True)
                     poll_failed = True
+                    reply_too_large = isinstance(exc, KismetReplyTooLarge)
                 # Runtime Kismet-loss paired alert (0.9.1). Guarded separately
                 # so a misbehaving notifier can't kill the poll loop — the same
                 # loop-survival invariant the poll_once boundary above protects.
                 try:
-                    self._note_kismet_poll_result(poll_failed)
+                    self._note_kismet_poll_result(
+                        poll_failed, reply_too_large=reply_too_large
+                    )
                 except Exception:
                     logger.error(
                         "Kismet-loss alert handling raised; continuing",
                         exc_info=True,
                     )
+                if self._allowlist_notice is not None:
+                    self._allowlist_notice.try_send(self.notifier)
                 self._interruptible_sleep(self.config.poll_interval_seconds)
         finally:
             if bridge is not None:
