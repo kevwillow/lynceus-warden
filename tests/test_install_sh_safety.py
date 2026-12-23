@@ -1170,6 +1170,25 @@ def test_a_dry_run_install_says_it_cannot_see_into_a_closed_venv(open_box, close
     assert "Creating venv" not in r.stdout
 
 
+@_needs_root
+@pytest.mark.parametrize("pip", ["closed to others", "a link into a closed folder"])
+def test_a_dry_run_does_not_guess_about_a_pip_it_cannot_run(open_box, pip):
+    box = open_box
+    path = box.file("opt/lynceus/.venv/bin/pip")
+    if pip == "closed to others":
+        path.chmod(0o700)
+    else:
+        (box.tmp / "closed").mkdir(mode=0o700)
+        path.unlink()
+        path.symlink_to(box.tmp / "closed/pip")
+    box.user(uid=65534)
+    r = _as_outsider(box)("--system", "--dry-run", script=box.install_sh)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Cannot tell whether" in r.stdout
+    assert "A real run reuses a venv that has it, and otherwise rebuilds it." in r.stdout
+    assert "has no bin/pip" not in r.stdout and "rm -rf" not in r.stdout
+
+
 @pytest.mark.parametrize("action", ["install", "uninstall"])
 @pytest.mark.parametrize("parent", ["opt", "etc/systemd/system", "var/lib"])
 def test_a_dry_run_names_a_closed_parent_folder(open_box, parent, action):

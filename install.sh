@@ -566,6 +566,10 @@ create_or_update_venv() {
         run python3 -m venv "$venv"
     elif [[ -d "$venv" && -x "$venv/bin/pip" ]]; then
         log "Reusing existing venv at $venv"
+    elif [[ "$DRY_RUN" -eq 1 && ( -L "$venv/bin/pip" || ( -e "$venv/bin/pip" && ! -O "$venv/bin/pip" ) ) ]]; then
+        # There, but not for this account to run. Root may well be able to.
+        log "Cannot tell whether $venv/bin/pip can be run. A real run reuses a venv that has it, and otherwise rebuilds it."
+        run python3 -m venv "$venv"
     elif [[ -d "$venv" ]] && link_on_the_way "$venv" "$top" \
          && [[ -e "$venv/bin" || -e "$venv/lib" || -e "$venv/pyvenv.cfg" ]]; then
         local why="$venv has no bin/pip and is reached through a link, so nothing in it is removed. Remove the folder $venv by hand, then run this again."
