@@ -40,14 +40,15 @@ def new_database(path: Path, version: int) -> sqlite3.Connection:
     return conn
 
 
-def filled(path: Path, version: int, rows: int = 3) -> Path:
-    """Data written at version 1, then upgraded to ``version``."""
-    conn = new_database(path, 1)
+def add_rows(conn: sqlite3.Connection, rows: int = 3) -> None:
+    """Rows that fit the version 1 schema and every later one."""
     conn.execute("INSERT INTO locations VALUES ('lab', 'Lab')")
     for n in range(rows):
         mac = f"02:00:00:{n >> 16 & 255:02x}:{n >> 8 & 255:02x}:{n & 255:02x}"
         conn.execute(
-            "INSERT INTO devices VALUES (?, 'ble', 1, ?, 1, 'Acme', 0, 'note')", (mac, n + 2)
+            "INSERT INTO devices(mac, device_type, first_seen, last_seen, sighting_count, "
+            "oui_vendor, is_randomized, notes) VALUES (?, 'ble', 1, ?, 1, 'Acme', 0, 'note')",
+            (mac, n + 2),
         )
         conn.execute(
             "INSERT INTO sightings(mac, ts, rssi, ssid, location_id) "
@@ -64,6 +65,12 @@ def filled(path: Path, version: int, rows: int = 3) -> Path:
         "('AA-BB-CC-DD-EE-FF', 'mac', 'low'), ('Cafe', 'ssid', 'high'), ('ABCD', 'ble_uuid', 'med')"
     )
     conn.commit()
+
+
+def filled(path: Path, version: int, rows: int = 3) -> Path:
+    """Data written at version 1, then upgraded to ``version``."""
+    conn = new_database(path, 1)
+    add_rows(conn, rows)
     finish_upgrade(conn, up_to=version)
     conn.close()
     return path
@@ -142,11 +149,11 @@ def upgrade_states(start: Path | None, tmp_path: Path) -> dict[int, dict]:
     return states
 
 
-def sweep_upgrade(start: Path | None, tmp_path: Path) -> int:
+def sweep_upgrade(start: Path | None, tmp_path: Path, skip: tuple[str, ...] = READS) -> int:
     states = upgrade_states(start, tmp_path)
     for at in itertools.count(1):
         path = copy(start, tmp_path / "killed")
-        if not killed(path, at, upgrade):
+        if not killed(path, at, upgrade, skip):
             assert snapshot(path) == states[HEAD]
             return at - 1
         if path.exists():
@@ -164,8 +171,7 @@ def test_a_kill_at_any_statement_of_an_upgrade(tmp_path, version):
     assert sweep_upgrade(start, tmp_path) > (5 if version == 28 else 100)
 
 
-def test_a_kill_at_any_statement_of_a_rollback(tmp_path):
-    start = filled(tmp_path / "start.db", HEAD)
+def sweep_rollback(start: Path, tmp_path: Path, skip: tuple[str, ...] = READS) -> int:
     states = {}
     for target in range(HEAD + 1):
         path = copy(start, tmp_path / "states")
@@ -173,8 +179,9 @@ def test_a_kill_at_any_statement_of_a_rollback(tmp_path):
         states[target] = snapshot(path)
     for at in itertools.count(1):
         path = copy(start, tmp_path / "killed")
-        if not killed(path, at, roll_back):
-            break
+        if not killed(path, at, roll_back, skip):
+            assert snapshot(path) == states[0]
+            return at - 1
         done = stamps(path)
         assert snapshot(path) == states[len(done)], f"half a step, kill {at}"
         if at % 10 == 0:  # the next start upgrades again, then roll back again
@@ -182,7 +189,10 @@ def test_a_kill_at_any_statement_of_a_rollback(tmp_path):
             assert stamps(path) == []
             upgrade(path)
             assert stamps(path)[-1] == HEAD
-    assert at > 80
+
+
+def test_a_kill_at_any_statement_of_a_rollback(tmp_path):
+    assert sweep_rollback(filled(tmp_path / "start.db", HEAD), tmp_path) > 80
 
 
 def test_a_full_disk_leaves_a_database_that_opens_later(tmp_path):
