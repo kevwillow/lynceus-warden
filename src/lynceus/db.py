@@ -428,6 +428,10 @@ def _upgrade_lock(path: str) -> Iterator[None]:
 
     If the system cannot take the lock, warn and carry on without it. A thread
     that already holds it goes straight on, so it never waits for itself.
+
+    Never open another database while holding it: two programs that each open
+    the other's database from inside an upgrade would wait for each other for
+    ever.
     """
     if path in ("", ":memory:"):
         yield
@@ -1363,6 +1367,9 @@ class Database:
 
         SQLite does not call the busy handler for this switch: two programs
         starting on a new database would leave one with "database is locked".
+
+        The wait can be up to 10 s: tries are made for 5 s, and the last one
+        may itself sit in SQLite's own 5 s wait.
         """
         deadline = time.monotonic() + 5.0
         while True:

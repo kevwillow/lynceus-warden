@@ -565,3 +565,53 @@ def test_a_thread_forgets_a_lock_it_has_given_back(tmp_path):
         child.stdin.flush()
         wait_for_line(child, child.stderr, WAITING)
     finish(child)
+
+
+def test_ctrl_c_stops_a_program_that_is_waiting_for_the_lock(tmp_path):
+    path = tmp_path / "l.db"
+    build_old(path, 19)
+    before = snapshot(path)
+    with FolderLock(tmp_path):
+        child = start(
+            "import signal\n"
+            "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+            "Database(PATH)",
+            path,
+        )
+        wait_for_line(child, child.stderr, WAITING)
+        time.sleep(0.2)  # let it get from the line into the wait
+        child.send_signal(signal.SIGINT)
+        try:
+            child.communicate(timeout=10)
+        finally:
+            child.kill()
+        assert child.returncode != 0
+        assert snapshot(path) == before
+
+
+def test_the_wait_for_the_lock_has_no_time_limit(tmp_path):
+    path = tmp_path / "l.db"
+    build_old(path, 19)
+    before = snapshot(path)
+    with FolderLock(tmp_path):
+        child = start("Database(PATH).close()", path)
+        wait_for_line(child, child.stderr, WAITING)
+        time.sleep(12)
+        assert child.poll() is None
+        assert snapshot(path) == before
+    finish(child)
+    assert snapshot(path) != before
+
+
+def test_a_column_added_by_one_migration_cannot_be_dropped_by_the_next(tmp_path, monkeypatch):
+    migrations = tmp_path / "migrations"
+    migrations.mkdir()
+    for name, sql in (
+        ("001_table.sql", "CREATE TABLE t(a);"),
+        ("002_add.sql", "ALTER TABLE t ADD COLUMN b;"),
+        ("003_drop.sql", "ALTER TABLE t DROP COLUMN b;"),
+    ):
+        (migrations / name).write_text(sql, encoding="utf-8")
+    monkeypatch.setattr(db_module, "_find_migrations_dir", lambda: migrations)
+    with pytest.raises(RuntimeError, match="removed columns"):
+        Database(str(tmp_path / "l.db"))
