@@ -175,6 +175,8 @@ SLOW_UPGRADE = """
 
 # Stops while holding the lock, before the first migration has changed anything.
 STALLED_UPGRADE = """
+    import signal
+    signal.signal(signal.SIGINT, signal.default_int_handler)  # it may be ignored
     def stall(self):
         print("holding", file=sys.stderr, flush=True)
         for _ in range(600):  # short, so Ctrl+C is never left waiting

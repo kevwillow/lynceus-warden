@@ -1252,7 +1252,7 @@ def test_new_apply_routes_require_token(path, method):
 
 
 @pytest.mark.webui
-def test_apply_stream_reports_a_cancelled_apply_instead_of_going_silent():
+def test_apply_stream_reports_a_cancelled_apply_instead_of_going_silent(tmp_path):
     """A CANCELLED apply must still say so on the stream, not just in the report.
 
     ⛔ The regression this pins is a disagreement between two surfaces
@@ -1276,7 +1276,7 @@ def test_apply_stream_reports_a_cancelled_apply_instead_of_going_silent():
     refactor that changes how the step is enqueued still has to keep the
     operator-visible promise: a terminal apply says which way it ended.
     """
-    app = _make_app()
+    app = _make_app(tmp_path)
     session = app.state.session_store.get_or_create(TOKEN)
     session.answers.update(_valid_answers())
     with _client(app) as c:

@@ -193,7 +193,7 @@ def test_a_damaged_schema_page_fails_cleanly(seeded, tmp_path, capsys):
     conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     conn.close()
     data = bytearray(seeded.read_bytes())
-    data[data.index(b"CREATE TABLE schema_migrations") + 7] = 0xFF
+    data[data.rindex(b"CREATE TABLE schema_migrations") + 7] = 0xFF
     seeded.write_bytes(data)
 
     assert "could not read" in _one_line_failure(_args(seeded, tmp_path), capsys)
