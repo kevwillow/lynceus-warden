@@ -109,7 +109,9 @@ def _child(tmp: Path, point: str, mode: str, window: int, offset: int) -> None:
     elif point == "evidence":
         after(poller_mod, "build_type_suffix")
     elif point == "evidence_insert":
-        Database._insert_evidence_row = lambda *args, **kwargs: fail()
+        import lynceus.db as db_mod
+
+        db_mod.insert_evidence_row = lambda *args, **kwargs: fail()
 
     poller = poller_mod.Poller(_config(tmp, window))
     poller.notifier = _recorder(tmp / "pushes.txt")

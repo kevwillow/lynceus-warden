@@ -23,6 +23,19 @@ logger = logging.getLogger(__name__)
 #: through ``process_observation``.
 FIRST_SEEN_OWED_PREFIX = "first_seen_owed:"
 
+
+def insert_evidence_row(conn: sqlite3.Connection, alert_id: int, row: tuple) -> int:
+    """The bare evidence INSERT, inside the caller's transaction. ``row`` is
+    what ``evidence.capture_evidence(db, None, ...)`` returns."""
+    cur = conn.execute(
+        "INSERT INTO evidence_snapshots("
+        "alert_id, mac, captured_at, kismet_record_json, "
+        "rssi_history_json, gps_lat, gps_lon, gps_alt, gps_captured_at"
+        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (alert_id, *row),
+    )
+    return int(cur.lastrowid)
+
 #: Return type of the callable passed to ``Database.run``.
 _T = TypeVar("_T")
 
@@ -1881,7 +1894,7 @@ class Database:
                     alert_id = insert()
                     if alert_id is not None and evidence is not None:
                         try:
-                            self._insert_evidence_row(alert_id, evidence)
+                            insert_evidence_row(self._conn, alert_id, evidence)
                         except Exception as exc:
                             evidence_error = exc
                             raise
@@ -1897,17 +1910,6 @@ class Database:
             with self._conn:
                 return insert()
 
-    def _insert_evidence_row(self, alert_id: int, row: tuple) -> int:
-        """The bare evidence INSERT. The caller holds the lock and a transaction.
-        ``row`` is what ``evidence.capture_evidence(db, None, ...)`` returns."""
-        cur = self._conn.execute(
-            "INSERT INTO evidence_snapshots("
-            "alert_id, mac, captured_at, kismet_record_json, "
-            "rssi_history_json, gps_lat, gps_lon, gps_alt, gps_captured_at"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (alert_id, *row),
-        )
-        return int(cur.lastrowid)
 
     def _insert_alert_row(
         self,

@@ -21,7 +21,7 @@ import time
 from typing import Any
 
 from .config import CaptureConfig
-from .db import Database, PruneResult
+from .db import Database, PruneResult, insert_evidence_row
 from .kismet import _PROBED_SSID_MAP_FIELD, _PROBED_SSID_RECORD_FIELD, _TYPE_MAP
 
 logger = logging.getLogger(__name__)
@@ -294,8 +294,8 @@ def capture_evidence(
         )
         if alert_id is None:
             return row
-        with db.transaction():
-            return db._insert_evidence_row(alert_id, row)
+        with db.transaction() as conn:
+            return insert_evidence_row(conn, alert_id, row)
     except Exception as exc:
         # Only the exception type name is safe to log unconditionally:
         # the formatted exception body can contain field values from
