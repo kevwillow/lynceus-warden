@@ -170,6 +170,12 @@ If notifications aren't arriving:
   when the device is next seen, not by the per-tick retry. An alert that is
   acknowledged first is not pushed.
   Whatever is still undelivered is counted on `/settings` and in the heartbeat.
+- **One summary for what will never be pushed.** Alerts that are past those
+  limits get one push between them once ntfy works again, saying how many there
+  were and when the last one was. It waits until the newest of them is an hour
+  old, or longer (at most a day) while `alert_dedup_window_seconds` still lets a
+  repeat of the hit retry one. Acknowledged alerts are not counted, nor are
+  alerts older than a day when this is first run.
 
 ## Recommended setup for first deployment
 

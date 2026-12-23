@@ -3116,6 +3116,54 @@ class Database:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def summarise_unpushed_alerts(
+        self,
+        *,
+        after_id: int | None,
+        floor_ts: int,
+        recent_since_ts: int,
+        retry_since_ts: int,
+        until_ts: int,
+        max_attempts: int,
+    ) -> dict:
+        """What the summary of unpushed alerts needs to know, in one row.
+
+        Counts undelivered, unacknowledged, unabandoned alerts with an id above
+        ``after_id``. ``None`` starts after the newest alert older than
+        ``floor_ts``. ``pending`` is how many of them are too recent to report:
+        stamped between ``recent_since_ts`` and ``until_ts``, or, for a row the
+        repeat of its hit can still retry, since ``retry_since_ts``.
+        """
+        with self._lock:
+            if after_id is None:
+                after_id = self._conn.execute(
+                    "SELECT COALESCE(MAX(id), 0) FROM alerts WHERE ts < ?", (int(floor_ts),)
+                ).fetchone()[0]
+            # "+id" keeps SQLite on the small index of undelivered rows.
+            row = self._conn.execute(
+                "SELECT COUNT(*), MAX(id), MAX(ts), COALESCE(SUM(ts <= ? AND ts >= "
+                "CASE WHEN notify_attempts < ? "
+                "AND COALESCE(rule_type, '') != 'watchful_recurrence' "
+                "THEN ? ELSE ? END), 0) "
+                "FROM alerts "
+                "WHERE notified_at IS NULL AND notify_abandoned_at IS NULL "
+                "AND acknowledged = 0 AND +id > ?",
+                (
+                    int(until_ts),
+                    int(max_attempts),
+                    int(retry_since_ts),
+                    int(recent_since_ts),
+                    int(after_id),
+                ),
+            ).fetchone()
+        return {
+            "after_id": int(after_id),
+            "count": int(row[0]),
+            "max_id": row[1],
+            "last_ts": row[2],
+            "pending": int(row[3]),
+        }
+
     #: Highest alert id that existed when the poller started; 0 elsewhere.
     _leftover_alert_max_id = 0
 
