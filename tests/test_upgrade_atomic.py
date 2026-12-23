@@ -10,6 +10,7 @@ from __future__ import annotations
 import itertools
 import logging
 import os
+import re
 import shutil
 import signal
 import sqlite3
@@ -19,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from lynceus import db as db_module
+from lynceus.cli import validate
 from lynceus.db import Database
 from tests.test_two_upgraders import finish_upgrade, snapshot
 
@@ -349,14 +351,16 @@ def test_the_splitter_keeps_a_trigger_and_a_quoted_semicolon_whole():
         "PRAGMA foreign_keys = OFF;\nBEGIN TRANSACTION;\n-- a; comment\n"
         "CREATE TABLE t(a DEFAULT ';');\n"
         "CREATE TRIGGER g AFTER INSERT ON t BEGIN DELETE FROM t; SELECT 1; END;\n"
-        "COMMIT;\nPRAGMA foreign_keys = ON;\n-- the end\nCREATE TABLE u(b)"
+        "COMMIT;\nPRAGMA foreign_keys = ON;\n-- the end"
     )
     assert foreign_keys is False
-    assert len(statements) == 3
+    assert len(statements) == 2
+    last, _ = db_module._migration_statements("CREATE TABLE t(a);\n-- the end\nCREATE TABLE u(b)")
+    assert len(last) == 2
     conn = sqlite3.connect(":memory:")
     for statement in statements:
         conn.execute(statement)
-    assert len(conn.execute("SELECT * FROM sqlite_master").fetchall()) == 3
+    assert len(conn.execute("SELECT * FROM sqlite_master").fetchall()) == 2
 
 
 def test_a_stuck_database_with_a_later_row_is_refused(tmp_path):
@@ -461,10 +465,22 @@ def test_off_is_honoured_however_it_is_laid_out(tmp_path, monkeypatch, line):
 
 
 def test_every_shipped_migration_file_still_parses():
+    """And every table rebuild in them turns foreign keys off.
+
+    With keys on, dropping the old table deletes the rows that point at it.
+    """
     files = sorted(db_module._find_migrations_dir().glob("*.sql"))
     assert len(files) == 2 * HEAD
-    total = sum(len(db_module._migration_statements(p.read_text("utf-8"))[0]) for p in files)
-    assert total == 182
+    rebuilds = 0
+    for file in files:
+        statements, foreign_keys = db_module._migration_statements(file.read_text("utf-8"))
+        code = "\n".join(db_module._sql_without_comments(s) for s in statements)
+        dropped = re.findall(r"\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(\w+)", code, re.I)
+        renamed_to = re.findall(r"\bRENAME\s+TO\s+(\w+)", code, re.I)
+        if set(dropped) & set(renamed_to):
+            rebuilds += 1
+            assert not foreign_keys, f"{file.name} rebuilds a table with foreign keys on"
+    assert rebuilds >= 17, "the check no longer finds the table rebuilds"
 
 
 def test_a_stuck_database_with_an_index_of_its_own_is_refused(tmp_path):
@@ -501,3 +517,43 @@ def test_a_migration_holds_the_write_lock_from_the_start(tmp_path, monkeypatch):
     monkeypatch.setattr(Database, "_table_column_sets", another_writer_arrives)
     upgrade(path)
     assert others == ["database is locked"]
+
+
+DELETE_ONE = "DELETE FROM watchlist WHERE id = 1;\n"
+OFF, ON = "PRAGMA foreign_keys = OFF;", "PRAGMA foreign_keys = ON;"
+
+
+@pytest.mark.parametrize(
+    "order",
+    ["statement before OFF", "statement after ON", "OFF after the rebuild", "ON before it"],
+)
+def test_foreign_keys_pragmas_in_the_wrong_order_change_nothing(tmp_path, monkeypatch, order):
+    sql = rebuild_watchlist(OFF)
+    assert sql.count(ON) == 1
+    wrong = {
+        "statement before OFF": DELETE_ONE + sql,
+        "statement after ON": sql + "\n" + DELETE_ONE,
+        "OFF after the rebuild": rebuild_watchlist("") + "\n" + OFF,
+        "ON before it": rebuild_watchlist(f"{OFF}\n{ON}"),
+    }[order]
+    path = with_metadata(tmp_path / "l.db")
+    before = snapshot(path)
+    add_migration_030(tmp_path, monkeypatch, wrong)
+    with pytest.raises(RuntimeError, match="030_made_up.sql"):
+        upgrade(path)
+    assert snapshot(path) == before
+    assert stamps(path)[-1] == HEAD
+
+
+def test_a_refused_down_file_gives_one_line_and_exit_1(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "l.db"
+    upgrade(path)
+    add_migration_030(tmp_path, monkeypatch, "CREATE TABLE made_up(a);")
+    down = tmp_path / "migrations" / "030_made_up_down.sql"
+    down.write_text("PRAGMA foreign_keys = 0;\nDROP TABLE made_up;", encoding="utf-8")
+    code = validate.main(["rollback", "--db", str(path), "--target-version", "29", "--yes"])
+    err = capsys.readouterr().err
+    assert code == 1
+    assert err.count("\n") == 1, err
+    assert "030_made_up_down.sql" in err
+    assert stamps(path)[-1] == 30

@@ -741,8 +741,10 @@ def _guard_not_prod(db_path: str, config_db_path: str | None) -> None:
         if prod and target == os.path.realpath(os.path.expanduser(prod)):
             sys.exit(
                 f"REFUSING TO RUN: --db resolves to a prod DB ({prod}). This bridge "
-                "WRITES devices/sightings. Copy it first, e.g.:\n"
+                "WRITES devices/sightings. Copy it first: with all Lynceus programs "
+                "stopped, copy the file and its -wal file if there is one, e.g.:\n"
                 f"  cp {prod} /tmp/ble_bridge_smoke.db\n"
+                f"  cp {prod}-wal /tmp/ble_bridge_smoke.db-wal\n"
                 "then re-run with --db /tmp/ble_bridge_smoke.db (or omit --db to use a "
                 "throwaway temp copy)."
             )

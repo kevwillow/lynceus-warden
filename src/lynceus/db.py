@@ -486,10 +486,13 @@ def _migration_statements(sql: str, name: str = "migration") -> tuple[list[str],
 
     Writing a migration: to turn foreign keys off, write exactly ``PRAGMA
     foreign_keys = OFF``; any other use of ``foreign_keys`` but ``= ON``, and
-    any ``ROLLBACK``, raises before the file runs.
+    any ``ROLLBACK``, raises before the file runs. ``OFF`` covers the whole
+    file, so it goes before the first statement, and an ``ON`` after it goes
+    after the last.
     """
     statements: list[str] = []
     foreign_keys = True
+    back_on = False
     pending = ""
     pieces = sql.split(";")
     for number, piece in enumerate(pieces, 1):
@@ -500,14 +503,22 @@ def _migration_statements(sql: str, name: str = "migration") -> tuple[list[str],
         code = _sql_without_comments(pending).strip().rstrip(";").strip()
         first = code.split(maxsplit=1)[0].upper() if code else ""
         setting = re.fullmatch(r"PRAGMA\s+foreign_keys\s*=\s*(ON|OFF)", code, re.IGNORECASE)
-        if setting:
-            foreign_keys = foreign_keys and setting[1].upper() == "ON"
+        if setting and setting[1].upper() == "OFF":
+            if statements:
+                raise RuntimeError(f"{name}: foreign_keys = OFF must come before every statement.")
+            foreign_keys = False
+        elif setting:
+            back_on = not foreign_keys
         elif first == "ROLLBACK" or re.search(r"\bforeign_keys\b", code, re.IGNORECASE):
             raise RuntimeError(
                 f"{name}: the migration runner cannot run {code!r}. Use exactly "
                 f"PRAGMA foreign_keys = OFF or ON, and no ROLLBACK."
             )
         elif first not in ("", "BEGIN", "COMMIT", "END"):
+            if back_on:
+                raise RuntimeError(
+                    f"{name}: no statement may follow the foreign_keys = ON that ends an OFF."
+                )
             statements.append(pending)
         pending = ""
     return statements, foreign_keys

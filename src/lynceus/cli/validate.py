@@ -1374,7 +1374,7 @@ def _run_rollback(args: argparse.Namespace) -> int:
         before = db.applied_versions()
         try:
             rolled = db.rollback_to(args.target_version)
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, RuntimeError) as exc:  # RuntimeError: a refused down file
             print(
                 f"lynceus-validate: rollback: SQL error during rollback: "
                 f"{exc}. See log output above for the failing step.",

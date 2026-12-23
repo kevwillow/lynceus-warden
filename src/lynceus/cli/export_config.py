@@ -505,6 +505,9 @@ def _build_readme(plan: ExportPlan, manifest: dict) -> str:
             "       system scope : /var/lib/lynceus/lynceus.db"
         )
         lines.append(
+            "     (stop Lynceus there first, and delete any old -wal and -shm files)"
+        )
+        lines.append(
             "     Stop the daemon before overwriting an existing DB."
         )
     lines.append("")
