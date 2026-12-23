@@ -32,6 +32,8 @@ from lynceus.cli.setup import (
     probe_ntfy,
 )
 from lynceus.redact import (
+    AT_SIGN_ADVICE,
+    at_sign_after_host,
     login_notes,
     redact_topic_in_url,
     submitted_url,
@@ -154,6 +156,9 @@ async def ntfy_url_post(request: Request) -> HTMLResponse:
         session.answers["ntfy_topic"] = ""
         return _redirect(request, "/step/10")
     if not _is_valid_url(ntfy_url):
+        error = "URL must include scheme (http:// or https://) and a host."
+        if at_sign_after_host(ntfy_url):
+            error, ntfy_url = f"URL {AT_SIGN_ADVICE}", ""  # show none of it
         return _render(
             request,
             "ntfy_url.html",
@@ -161,7 +166,7 @@ async def ntfy_url_post(request: Request) -> HTMLResponse:
             ntfy_url=url_without_password(ntfy_url),
             **login_notes(stored, ntfy_url),
             default_broker=DEFAULT_NTFY_BROKER,
-            error="URL must include scheme (http:// or https://) and a host.",
+            error=error,
         )
     session.answers["ntfy_url"] = ntfy_url
     return _redirect(request, "/step/8")

@@ -11,7 +11,12 @@ from urllib.parse import urlsplit
 import yaml
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
-from lynceus.redact import HidesPassword, url_without_password
+from lynceus.redact import (
+    AT_SIGN_ADVICE,
+    HidesPassword,
+    at_sign_after_host,
+    url_without_password,
+)
 from lynceus.yaml_duplicates import warn_duplicate_keys
 
 logger = logging.getLogger(__name__)
@@ -39,8 +44,14 @@ def _validate_url_scheme_and_host(value: str, field_name: str) -> None:
     wizard at rc1, and the failure surfaced as a cryptic stack trace at
     poll time rather than a clear validation error at config load.
     """
-    parts = urlsplit(value)
-    if parts.scheme not in ("http", "https") or not parts.netloc:
+    # Checked first: such a value must not be quoted by the message below.
+    if at_sign_after_host(value):
+        raise ValueError(f"{field_name} {AT_SIGN_ADVICE}")
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        parts = None  # Python's message can quote the address
+    if parts is None or parts.scheme not in ("http", "https") or not parts.netloc:
         raise ValueError(
             f"{field_name} must include scheme (http:// or https://) and host. "
             f"Got: {url_without_password(value)!r}"

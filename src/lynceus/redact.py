@@ -71,6 +71,17 @@ def submitted_url(typed: str, stored: str, *, remove_login: bool = False) -> str
     return stored if typed == url_without_password(stored) else typed
 
 
+#: What to say about an address that :func:`at_sign_after_host` finds.
+AT_SIGN_ADVICE = "has an @ after the host. In a name or password write / as %2F and @ as %40."
+
+
+def at_sign_after_host(url: str) -> bool:
+    """True for an "@" past the host part, the sign of an unencoded password."""
+    rest = url.partition("://")[2]
+    host = re.split(r"[/?#\\]", rest, maxsplit=1)[0]
+    return "@" in rest[len(host) :]
+
+
 class HidesPassword(str):
     """A configured address holding a password, which printing leaves out.
 

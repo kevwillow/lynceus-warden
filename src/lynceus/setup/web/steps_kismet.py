@@ -37,7 +37,13 @@ from lynceus.cli.setup import (
     probe_kismet_sources,
 )
 from lynceus.config import DEFAULT_KISMET_URL
-from lynceus.redact import login_notes, submitted_url, url_without_password
+from lynceus.redact import (
+    AT_SIGN_ADVICE,
+    at_sign_after_host,
+    login_notes,
+    submitted_url,
+    url_without_password,
+)
 from lynceus.setup.prompts import _is_valid_url
 
 if TYPE_CHECKING:
@@ -111,13 +117,16 @@ async def kismet_url_post(request: Request) -> HTMLResponse:
             error="URL is required.",
         )
     if not _is_valid_url(kismet_url):
+        error = "URL must include scheme (http:// or https://) and a host."
+        if at_sign_after_host(kismet_url):
+            error, kismet_url = f"URL {AT_SIGN_ADVICE}", ""  # show none of it
         return _render(
             request,
             "kismet_url.html",
             step_index=1,
             kismet_url=url_without_password(kismet_url),
             **login_notes(stored, kismet_url),
-            error="URL must include scheme (http:// or https://) and a host.",
+            error=error,
         )
     session.answers["kismet_url"] = kismet_url
     return _redirect(request, "/step/2")
