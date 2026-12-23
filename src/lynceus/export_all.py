@@ -13,12 +13,14 @@ database is. The web download has to be built in memory, so it has two caps.
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import hashlib
 import io
 import json
 import os
 import shutil
+import sys
 import tempfile
 import zipfile
 from datetime import UTC, datetime
@@ -26,8 +28,14 @@ from pathlib import Path
 
 from . import __version__
 from .casefile.manifest import manifest_from_hashes
+from .casefile.query import BadValue, check_times
 from .csv_safety import csv_safe_cell
 from .db import Database, export_query
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
 
 #: The web download is refused above either of these and points to the CLI. The
 #: first is checked before any work; the second catches rows that are few but huge.
@@ -68,6 +76,15 @@ class ExportTooLarge(Exception):
     pass
 
 
+class OldExportKept(OSError):
+    """The swap failed and the earlier export could not go back to its name."""
+
+    def __init__(self, kept: Path, why: BaseException | None) -> None:
+        # A signal has no text of its own worth printing.
+        reason = str(why) if isinstance(why, Exception) else "interrupted"
+        super().__init__(f"{reason}. The earlier export is whole in {kept}")
+
+
 class _HashingWriter:
     """Encodes, hashes and counts what passes through to a binary file."""
 
@@ -97,7 +114,7 @@ def _utc(ts) -> str:
     return datetime.fromtimestamp(int(ts), tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _write_csv(out, cursor) -> int:
+def _write_csv(out, cursor, table: str) -> int:
     columns = [d[0] for d in cursor.description]
     writer = csv.writer(out, lineterminator="\n")
     header: list[str] = []
@@ -110,7 +127,11 @@ def _write_csv(out, cursor) -> int:
         for c, value in zip(columns, row, strict=True):
             cells.append(csv_safe_cell(value))
             if c in _UTC_COLUMNS:
-                cells.append(_utc(value))
+                try:
+                    cells.append(_utc(value))
+                except (ValueError, TypeError, OverflowError, OSError):
+                    who = row["mac" if table == "devices" else "id"]
+                    raise BadValue(table, who, c) from None
         writer.writerow(cells)
         n += 1
     return n
@@ -149,7 +170,10 @@ Files
   data/locations.csv   the names behind each location_id
   manifest.json        a SHA-256 hash of each file above and one digest over them all
 
-Times are unix seconds, with a UTC copy in the column after each one.
+Times are unix seconds, with a UTC copy in the column after each one. Only the time
+columns are checked. Every other column, such as rssi, the positions, sighting_count,
+acknowledged, matched_watchlist_id and is_randomized, is written as it is stored,
+even if that is not a number.
 
 Text that starts with = + - @, a tab or a line break has a ' put in front of it, so
 that a spreadsheet shows it instead of running it as a formula. The ' is not part of
@@ -202,12 +226,14 @@ def _write_bundle(db, open_file, *, now_ts, since_ts, until_ts, max_bytes=None) 
     # One read transaction, so the daemon writing meanwhile cannot leave a
     # sighting in one file whose device is missing from another.
     with db.unit(readonly=True) as conn:
+        for table in ("sightings", "alerts"):
+            check_times(conn, table)
         for table in _TABLES:
             name = f"data/{table}.csv"
             with open_file(name) as fh:
                 out = _HashingWriter(fh, budget)
                 cursor = conn.execute(*export_query(table, since_ts, until_ts))
-                counts[table] = _write_csv(out, cursor)
+                counts[table] = _write_csv(out, cursor, table)
             hashes[name] = out.entry()
         future = 0
         for table in ("sightings", "alerts"):
@@ -263,8 +289,11 @@ def _is_our_bundle(root: Path) -> bool:
     """True only when the directory holds one of these exports, unedited."""
     if root.is_symlink() or not root.is_dir():
         return False
-    found = {str(p.relative_to(root)) for p in root.rglob("*") if not p.is_dir() or p.is_symlink()}
-    if found != _FILES | {MANIFEST_NAME}:
+    entries = list(root.rglob("*"))
+    if any(p.is_symlink() for p in entries):
+        return False
+    # Folders count too: one somebody added would be deleted along with the rest.
+    if {p.relative_to(root).as_posix() for p in entries} != _FILES | {MANIFEST_NAME, "data"}:
         return False
     try:
         manifest = json.loads((root / MANIFEST_NAME).read_text(encoding="utf-8"))
@@ -281,6 +310,105 @@ def _is_our_bundle(root: Path) -> bool:
         return False
 
 
+def _listing(root: Path) -> dict:
+    """Name, kind, size and time of everything under ``root``. Reads no file."""
+    found = {}
+    for p in root.rglob("*"):
+        st = os.lstat(p)
+        found[p.relative_to(root)] = (st.st_mode, st.st_size, st.st_mtime_ns)
+    return found
+
+
+def _lock(folder: Path, *, shared: bool = False) -> int | None:
+    """Lock a work folder, so that another run can tell it is in use.
+
+    A run holds its own, and the kernel lets go when the run dies. None where
+    there are no such locks, and for ``shared``, which does not wait, when the
+    folder is in use.
+    """
+    if fcntl is None:
+        return None
+    try:
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB if shared else fcntl.LOCK_EX)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _is_empty_folder(path: Path) -> bool:
+    try:
+        return not path.is_symlink() and not any(path.iterdir())
+    except OSError:  # not a folder, or one this user cannot read
+        return False
+
+
+def kept_exports(out_dir) -> list[Path]:
+    """Earlier exports still in a hidden folder under ``out_dir``.
+
+    A run that was killed, or could not put one back, leaves them. This only
+    looks. A folder that a running export holds is not listed, and on Windows,
+    which has no such lock, nothing is.
+    """
+    try:
+        works = sorted(Path(os.path.abspath(out_dir)).glob(".lynceus-export-*"))
+    except OSError:  # the export itself says what is wrong with the folder
+        return []
+    found = []
+    for work in works:
+        lock = _lock(work, shared=True)
+        if lock is None:
+            continue
+        try:
+            old = work / "old"
+            if os.path.lexists(old) and not _is_empty_folder(old):
+                found.append(old)
+        finally:
+            os.close(lock)
+    return found
+
+
+def _move_to_free_name(src: Path, dst: Path) -> None:
+    """Rename ``src`` to ``dst``, but only if nothing is there.
+
+    A plain rename replaces an empty folder, so the name is taken with mkdir
+    first. Windows refuses to replace anything, so it needs no help.
+    """
+    if os.name == "nt":
+        src.rename(dst)
+        return
+    theirs = False
+    try:
+        # Inside the outer try, so a signal right after it still removes the folder.
+        try:
+            dst.mkdir(mode=0o700)
+        except FileExistsError:
+            theirs = True
+            raise
+        src.rename(dst)
+    except BaseException:
+        if not theirs:
+            with contextlib.suppress(OSError):
+                dst.rmdir()  # only goes if it is still empty
+        raise
+
+
+def _is_at(path: Path, what: os.stat_result) -> bool:
+    try:
+        return os.path.samestat(os.lstat(path), what)
+    except OSError:
+        return False
+
+
+def _say_if_kept(old: Path, installed: bool) -> None:
+    if not installed and os.path.lexists(old):
+        raise OldExportKept(old, sys.exception())
+
+
 def write_directory(
     db: Database,
     out_dir,
@@ -293,43 +421,90 @@ def write_directory(
     """Write the bundle under ``out_dir``; return its directory and digest.
 
     Built beside its final name and moved into place whole, so a full disk
-    leaves no half-written export and an earlier one survives until the new one
-    is complete. ``overwrite`` replaces an earlier export and nothing else: a
-    directory holding any other file is refused.
+    leaves no half-written export. ``overwrite`` replaces an earlier export and
+    nothing else: a directory holding any other file or folder is refused. An
+    empty folder under the name counts as free.
+
+    The earlier export is deleted only once the new one stands under its final
+    name. If the swap fails and the earlier one cannot be moved back, it stays
+    in a hidden folder beside it and ``OldExportKept`` says where.
     """
     out_dir = Path(out_dir)
     root = out_dir / bundle_name(now_ts)
-    if os.path.lexists(root):
+    if os.path.lexists(root) and not _is_empty_folder(root):
         ours = _is_our_bundle(root)
         if not (overwrite and ours):
             raise BundleExists(root, ours=ours)
     out_dir.mkdir(parents=True, exist_ok=True)
     # mkdtemp makes it 0700: this is personal data.
     work = Path(tempfile.mkdtemp(prefix=f".{root.name}-", dir=out_dir))
+    lock = _lock(work)
+    new, old = work / "new", work / "old"
+    built, installed = None, False
+    # Two layers, so a signal that cuts the cleanup short still reaches the
+    # last one, which says where the earlier export is.
     try:
-        new = work / "new"
-        (new / "data").mkdir(parents=True)
-        digest = _write_bundle(
-            db,
-            lambda name: (new / name).open("wb"),
-            now_ts=now_ts,
-            since_ts=since_ts,
-            until_ts=until_ts,
-        )
-        new.chmod(0o700)
-        old = work / "old"
         try:
-            if os.path.lexists(root):
-                root.rename(old)
-            new.rename(root)
-        except BaseException:  # Ctrl-C too: the cleanup below would delete the old one
-            if old.exists() and not os.path.lexists(root):
-                old.rename(root)
-            raise
+            (new / "data").mkdir(parents=True)
+            digest = _write_bundle(
+                db,
+                lambda name: (new / name).open("wb"),
+                now_ts=now_ts,
+                since_ts=since_ts,
+                until_ts=until_ts,
+            )
+            new.chmod(0o700)
+            built = new.stat()
+            try:
+                with contextlib.suppress(OSError):
+                    root.rmdir()  # goes only if it is an empty folder
+                if overwrite and os.path.lexists(root):
+                    # Look again: it may have changed while the new one was built.
+                    # Hashed here, while it still has its name. Once moved aside it
+                    # is only listed, which takes no time however big it is.
+                    before = _listing(root)
+                    if not _is_our_bundle(root):
+                        raise BundleExists(root, ours=False)
+                    root.rename(old)
+                    if _listing(old) != before:
+                        raise BundleExists(root, ours=False)
+                _move_to_free_name(new, root)
+            except BaseException:  # Ctrl-C too
+                if os.path.lexists(old):
+                    try:
+                        if not _is_at(root, built):
+                            # The new copy is about to go. ext4 hands its inode
+                            # number to the next folder made, which may be the
+                            # way back's own, so nothing may match it now.
+                            built = None
+                            # First, so a full disk has room for the way back.
+                            shutil.rmtree(new, ignore_errors=True)
+                    finally:
+                        with contextlib.suppress(OSError):
+                            _move_to_free_name(old, root)
+                raise
+        finally:
+            # Only the new export under its final name lets the old one go.
+            installed = built is not None and _is_at(root, built)
+            doomed = work if installed else new
+            try:
+                shutil.rmtree(doomed, ignore_errors=True)
+                if not installed:
+                    with contextlib.suppress(OSError):
+                        work.rmdir()  # stays if the old export is still in it
+            except BaseException:  # a signal during the cleanup: finish it first
+                shutil.rmtree(doomed, ignore_errors=True)
+                raise
+            finally:
+                # In here, so that a signal cannot cost the line below.
+                if lock is not None:
+                    os.close(lock)
     finally:
         try:
-            shutil.rmtree(work, ignore_errors=True)
-        except BaseException:  # a signal during the cleanup: finish it first
-            shutil.rmtree(work, ignore_errors=True)
+            _say_if_kept(old, installed)
+        except OldExportKept:
+            raise
+        except BaseException:  # a signal while saying it: say it all the same
+            _say_if_kept(old, installed)
             raise
     return root, digest

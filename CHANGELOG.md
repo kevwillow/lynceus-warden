@@ -34,7 +34,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   on disk, with no size cap. It holds every device heard, bystanders included,
   and leaves out alert evidence. A device's case file has a reduced copy of
   that: at most 1,000 alerts, some fields left out, and nothing you marked do
-  not publish. It is not a backup.
+  not publish. It is not a backup. With `--force` it replaces only an unedited
+  export of the same day, and deletes the old one only once the new one is in
+  place. If a stopped run left an export in a hidden folder, the next run names
+  it.
 
 ### Fixed
 
@@ -55,6 +58,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **The advice on backing up and restoring the database is corrected.** Stop all
   Lynceus programs, and copy the database and its `-wal` file into a new, empty
   folder.
+- **A wrong value in the database is named, not skipped.** `lynceus-export-case`
+  and the web case file download now report text where a number belongs, or a
+  time that can't be a date, in one line with the table and row. Before, this
+  ended in a traceback, or the row was left out of a dated export without a
+  word, or the value was written as stored.
 - **The weekly dependency check can fail now.** It ignored its own result, so a
   package with a known vulnerability never turned it red. It also runs on pull
   requests that change dependencies.

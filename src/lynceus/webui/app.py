@@ -48,7 +48,7 @@ from lynceus.allowlist import (
 )
 from lynceus.ble_bridge_checks import bridge_source_name, collect_bridge_warnings
 from lynceus.casefile.bundle import ExportTooLarge, build_zip_bytes, bundle_name
-from lynceus.casefile.query import build_case_file
+from lynceus.casefile.query import BadValue, build_case_file
 from lynceus.config import Config
 from lynceus.csv_safety import csv_safe_cell as _csv_safe_cell
 from lynceus.db import (
@@ -2816,6 +2816,11 @@ def create_app(
                 "back_href": back_href,
             },
         )
+
+    @app.exception_handler(BadValue)
+    async def _bad_value_handler(request: Request, exc: BadValue):
+        logger.warning("export refused: %s", exc)
+        return await _http_exception_handler(request, HTTPException(500, str(exc)))
 
     # --- Sign in / sign out -------------------------------------------------
     #
