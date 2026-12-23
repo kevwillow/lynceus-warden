@@ -144,8 +144,8 @@ def _check_numbers(conn, mac: str, since_ts, until_ts, *, co_observers: bool) ->
         check_times(
             conn,
             "sightings",
-            "EXISTS (SELECT 1 FROM sightings a WHERE a.mac = :mac"
-            " AND a.location_id = sightings.location_id)",
+            # Read once, and only if there is a bad time to ask about.
+            "location_id IN (SELECT DISTINCT location_id FROM sightings WHERE mac = :mac)",
             params,
         )
     # Only the bounds that were asked for, so a short window reads by the index.

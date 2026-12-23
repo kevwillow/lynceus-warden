@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from lynceus.casefile.query import _check_numbers
 from lynceus.cli import export_case
 from lynceus.cli.export_case import main
 from lynceus.retention import STATE_KEY_LAST_SIGHTINGS_PRUNE
@@ -397,3 +398,28 @@ def test_a_bad_value_after_the_until_date_does_not_block(seeded, tmp_path, capsy
     _spoil(seeded, "sightings", "gps_lat", "north")
     args = [*_args(seeded, tmp_path), "--until", "2000-01-01"]
     assert main(args) == 0, capsys.readouterr().err
+
+
+def test_bad_times_elsewhere_do_not_make_the_co_observer_check_slow(seeded):
+    """The device's places are read once, not once for every bad row."""
+    conn = sqlite3.connect(seeded)
+    conn.execute("INSERT INTO locations (id, label) VALUES ('elsewhere', 'x')")
+    conn.executemany(
+        "INSERT INTO sightings (mac, ts, location_id) VALUES (?, ?, 'loc-a')",
+        [(TARGET, 1_699_000_000 + i) for i in range(5000)],
+    )
+
+    def steps() -> int:
+        ticks = []
+        conn.set_progress_handler(lambda: ticks.append(1), 100)
+        _check_numbers(conn, TARGET, None, None, co_observers=True)
+        conn.set_progress_handler(None, 0)
+        return len(ticks)
+
+    clean = steps()
+    conn.executemany(
+        "INSERT INTO sightings (mac, ts, location_id) VALUES (?, 'x', 'elsewhere')",
+        [(WATCHLISTED_NEIGHBOUR,)] * 100,
+    )
+    assert steps() < 3 * clean + 10
+    conn.close()
