@@ -43,12 +43,23 @@ def stand_in(tmp_path, monkeypatch):
     return record
 
 
+def _is_running(pid: int) -> bool:
+    """False once it has ended, even while nobody has reaped it yet."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
 def _assert_nothing_left(record: Path) -> None:
     pid, home, argv = record.read_text().splitlines()
     assert "--no-autostart" in argv.split(), "gpg may start an agent that outlives it"
     assert not Path(home).exists(), f"{home} was left behind"
-    with pytest.raises(ProcessLookupError):
-        os.kill(int(pid), 0)
+    deadline = time.monotonic() + 10
+    while _is_running(int(pid)):
+        assert time.monotonic() < deadline, f"gpg (pid {pid}) is still running"
+        time.sleep(0.02)
 
 
 @pytest.mark.parametrize("mode, code", [("ok", 0), ("fail", 2)])
