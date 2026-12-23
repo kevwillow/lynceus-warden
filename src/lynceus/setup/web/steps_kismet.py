@@ -37,6 +37,7 @@ from lynceus.cli.setup import (
     probe_kismet_sources,
 )
 from lynceus.config import DEFAULT_KISMET_URL
+from lynceus.redact import url_without_password
 from lynceus.setup.prompts import _is_valid_url
 
 if TYPE_CHECKING:
@@ -88,7 +89,7 @@ async def kismet_url_get(request: Request) -> HTMLResponse:
         request,
         "kismet_url.html",
         step_index=1,
-        kismet_url=session.answers.get("kismet_url", DEFAULT_KISMET_URL),
+        kismet_url=url_without_password(session.answers.get("kismet_url", DEFAULT_KISMET_URL)),
         error=None,
     )
 
@@ -97,6 +98,11 @@ async def kismet_url_post(request: Request) -> HTMLResponse:
     form = await request.form()
     kismet_url = (form.get("kismet_url") or "").strip()
     session = _session(request)
+    # The form is pre-filled without the password: submitted unchanged, the
+    # stored address stays.
+    stored = session.answers.get("kismet_url", "")
+    if kismet_url == url_without_password(stored):
+        kismet_url = stored
     if not kismet_url:
         return _render(
             request,
@@ -110,7 +116,7 @@ async def kismet_url_post(request: Request) -> HTMLResponse:
             request,
             "kismet_url.html",
             step_index=1,
-            kismet_url=kismet_url,
+            kismet_url=url_without_password(kismet_url),
             error="URL must include scheme (http:// or https://) and a host.",
         )
     session.answers["kismet_url"] = kismet_url

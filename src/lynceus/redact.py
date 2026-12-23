@@ -35,22 +35,48 @@ def redact_ntfy_topic(topic: str | None) -> str:
     return topic[:4] + "•••" + topic[-2:]
 
 
+def url_without_password(url: str) -> str:
+    """``url`` with any ``user:pass@`` left out. Works on text that is no valid URL."""
+    # Up to the LAST "@", so a password holding "@", "/" or "#" goes whole.
+    return re.sub(r"^\s*((?:[A-Za-z][A-Za-z0-9+.-]*:)?//)?.*@", r"\1", url)
+
+
+class HidesPassword(str):
+    """A configured address holding a password, which printing leaves out.
+
+    str(), repr(), f-strings, %-formatting and templates show it without the
+    password. str methods (rstrip, replace) still give the real text, which is
+    what the request and the config writer use.
+    """
+
+    def __str__(self) -> str:
+        return url_without_password(self)
+
+    def __repr__(self) -> str:
+        return repr(url_without_password(self))
+
+    def __format__(self, spec: str) -> str:
+        return format(url_without_password(self), spec)
+
+
 def redact_topic_in_url(url: str | None) -> str:
     """Replace the final path segment of a URL with the redacted topic form.
 
     URLs with no path (``https://ntfy.sh``) or a bare-root path
     (``https://ntfy.sh/``) are returned unchanged — there is no topic to
     redact. Query strings and fragments are preserved. Trailing slashes
-    on the topic segment are preserved. Inputs that ``urlsplit`` rejects
-    are returned unchanged so this helper is safe to wrap around any log
-    string without risking a new exception class on the failure path.
+    on the topic segment are preserved. A ``user:pass@`` is left out. An input
+    that ``urlsplit`` rejects still has its last segment masked, without
+    raising, so this helper is safe to wrap around any log string.
     """
     if not url:
         return url or ""
+    url = url_without_password(url)
     try:
         parts = urlsplit(url)
     except ValueError:
-        return url
+        head, sep, tail = url.rstrip("/").rpartition("/")
+        return head + sep + redact_ntfy_topic(tail)
     path = parts.path
     if not path or path == "/":
         return url

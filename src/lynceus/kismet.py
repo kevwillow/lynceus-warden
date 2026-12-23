@@ -6,13 +6,17 @@ import json
 import logging
 import math
 import re
+import threading
 import time
 from typing import Any, Literal
 
 import requests
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 from requests.adapters import HTTPAdapter
+from requests.utils import get_auth_from_url
 from urllib3.util.retry import Retry
+
+from .redact import url_without_password
 
 logger = logging.getLogger(__name__)
 
@@ -917,14 +921,40 @@ def _parse_kismet_device(
 KISMET_REPLY_MAX_BYTES = 64 * 1024 * 1024
 
 
-class KismetReplyTooLarge(requests.RequestException):
-    """The device reply is over KISMET_REPLY_MAX_BYTES, so the poll fails."""
+#: The same for system status and the datasource list, which are a few KiB each.
+KISMET_SMALL_REPLY_MAX_BYTES = 4 * 1024 * 1024
 
-    def __init__(self, read: int) -> None:
+# Total time for one request: every retry, the backoff and the whole body.
+# ``timeout`` only limits each wait, so without this a reply that trickles never
+# ends. The device reply gets long enough for a full 64 MiB at under 0.5 MB/s,
+# which covers a slow Pi building it or a weak Wi-Fi link carrying it. The small
+# replies are answered from memory, so 30 s is already generous. A larger
+# configured ``timeout`` stretches both.
+KISMET_DEVICE_DEADLINE_SECONDS = 180.0
+KISMET_SMALL_DEADLINE_SECONDS = 30.0
+
+#: A request given up at its deadline can leave its thread waiting on the server.
+#: Past this many, a client refuses to start another.
+KISMET_MAX_STUCK_REQUESTS = 4
+
+
+class KismetReplyTooLarge(requests.RequestException):
+    """A reply is over its size limit, so the request fails."""
+
+    def __init__(self, read: int, limit: int) -> None:
         super().__init__(
-            f"Kismet reply is over the {KISMET_REPLY_MAX_BYTES} byte limit "
-            f"(stopped after reading {read} bytes)"
+            f"Kismet reply is over the {limit} byte limit (stopped after reading {read} bytes)"
         )
+
+
+class _Retry(Retry):
+    """urllib3 reads an error reply to its end before retrying. Close it first."""
+
+    def increment(self, *args: Any, **kwargs: Any) -> Retry:
+        response = kwargs.get("response")
+        if response is not None:
+            response.close()
+        return super().increment(*args, **kwargs)
 
 
 def _refuse_redirect(response: requests.Response, **_: Any) -> None:
@@ -935,16 +965,16 @@ def _refuse_redirect(response: requests.Response, **_: Any) -> None:
         raise requests.TooManyRedirects("Exceeded 0 redirects.", response=response)
 
 
-def _read_limited(response: requests.Response) -> bytearray:
+def _read_limited(response: requests.Response, limit: int) -> bytearray:
     # length_remaining is urllib3's reading of Content-Length. It counts the bytes
     # on the wire, so it can only refuse early. The count below decides.
-    if (response.raw.length_remaining or 0) > KISMET_REPLY_MAX_BYTES:
-        raise KismetReplyTooLarge(0)
+    if (response.raw.length_remaining or 0) > limit:
+        raise KismetReplyTooLarge(0, limit)
     body = bytearray()
     for chunk in response.iter_content(64 * 1024):
         body += chunk
-        if len(body) > KISMET_REPLY_MAX_BYTES:
-            raise KismetReplyTooLarge(len(body))
+        if len(body) > limit:
+            raise KismetReplyTooLarge(len(body), limit)
     return body
 
 
@@ -958,18 +988,31 @@ class KismetClient:
         # tick. Auth (4xx) failures are caller's problem — retrying won't
         # change the answer — so they are NOT in status_forcelist.
         self._session = requests.Session()
+        # A name and password in the URL become the session's login, so that no
+        # request URL, and so no error or log line, holds them. requests sends
+        # the same Authorization header either way.
+        auth = get_auth_from_url(self.base_url)
+        if any(auth):
+            self._session.auth = auth
+        head, sep, rest = self.base_url.partition("://")
+        netloc, slash, path = rest.partition("/")
+        if "@" in netloc:
+            self.base_url = head + sep + netloc.rpartition("@")[2] + slash + path
+        self._stuck: list[threading.Thread] = []
         # ⛔ No redirects. The API key rides in a per-request cookie, and
         # requests re-sends those to a redirect target on another host. Kismet
         # does not redirect its API, so a redirect is a misconfiguration or an
         # attack; TooManyRedirects surfaces it as a failed fetch (audit
         # 2026-12-12).
         self._session.max_redirects = 0
-        retry = Retry(
+        retry = _Retry(
             total=3,
             backoff_factor=0.5,
             status_forcelist=(502, 503, 504),
             allowed_methods=("GET",),
             raise_on_status=False,
+            # urllib3 would sleep for as long as the server's Retry-After says.
+            respect_retry_after_header=False,
         )
         adapter = HTTPAdapter(max_retries=retry)
         self._session.mount("http://", adapter)
@@ -990,7 +1033,10 @@ class KismetClient:
         kwargs: dict[str, Any] = {"timeout": self.timeout}
         if self.api_key:
             kwargs["cookies"] = {"KISMET": self.api_key}
-        data = self._get_limited_json(url, kwargs)
+        response = self._get(
+            url, kwargs, KISMET_REPLY_MAX_BYTES, KISMET_DEVICE_DEADLINE_SECONDS, 6
+        )
+        data = response.json()
         if not isinstance(data, list):
             raise ValueError(f"expected list response, got {type(data).__name__}")
         results: list[DeviceObservation] = []
@@ -1010,14 +1056,75 @@ class KismetClient:
             results.append(obs)
         return results
 
-    def _get_limited_json(self, url: str, kwargs: dict[str, Any]) -> Any:
-        hooks = {"response": _refuse_redirect}
-        with self._session.get(url, stream=True, hooks=hooks, **kwargs) as response:
-            response.raise_for_status()
-            # Hand the bytes back to requests, so json() picks the encoding and
-            # raises the same errors as for a reply it read itself.
-            response._content = _read_limited(response)
-            return response.json()
+    def _get(
+        self,
+        url: str,
+        kwargs: dict[str, Any],
+        limit: int,
+        floor_seconds: float,
+        waits: int,
+    ) -> requests.Response:
+        """GET ``url`` and its body, within ``limit`` bytes and a total deadline.
+
+        The deadline is ``floor_seconds``, or ``waits`` times ``timeout`` if that
+        is longer. As in notify.py, the request runs on its own thread so the
+        caller can stop waiting; here the socket is also shut down, which ends a
+        body read at once.
+        """
+        deadline = max(floor_seconds, waits * self.timeout)
+        self._stuck = [t for t in self._stuck if t.is_alive()]
+        if len(self._stuck) >= KISMET_MAX_STUCK_REQUESTS:
+            raise requests.ConnectionError(
+                f"{len(self._stuck)} earlier Kismet requests are still running"
+            )
+        outcome: dict[str, Any] = {}
+        given_up = threading.Event()
+
+        def _on_response(response: requests.Response, **_: Any) -> None:
+            _refuse_redirect(response)
+            outcome["raw"] = response.raw
+            if given_up.is_set():
+                response.close()
+                raise requests.ReadTimeout("given up")
+
+        def _run() -> None:
+            try:
+                with self._session.get(
+                    url, stream=True, hooks={"response": _on_response}, **kwargs
+                ) as response:
+                    response.raise_for_status()
+                    # Hand the bytes back to requests, so json() picks the encoding
+                    # and raises the same errors as for a reply it read itself.
+                    response._content = _read_limited(response, limit)
+                    outcome["response"] = response
+            except BaseException as e:  # handed to the caller below
+                outcome["error"] = e
+
+        thread = threading.Thread(target=_run, name="kismet-get", daemon=True)
+        try:
+            thread.start()
+        except RuntimeError:
+            raise requests.ConnectionError("could not start a thread for the request") from None
+        thread.join(deadline)
+        if thread.is_alive():
+            given_up.set()
+            self._stuck.append(thread)
+            try:
+                outcome["raw"].shutdown()
+            except (KeyError, ValueError, RuntimeError, OSError):
+                pass  # no reply yet, or its connection is already gone
+            raise requests.ReadTimeout(f"Kismet request passed its {deadline:g}s total deadline")
+        error = outcome.get("error")
+        if error is None:
+            return outcome["response"]
+        # An "@" left in the address means it did not split cleanly, and the
+        # error text may quote part of a password.
+        if "@" in self.base_url and isinstance(error, requests.RequestException):
+            raise type(error)(
+                f"{type(error).__name__} for {url_without_password(url)}",
+                response=error.response,
+            ) from None
+        raise error
 
     def health_check(self) -> dict:
         url = f"{self.base_url}/system/status.json"
@@ -1025,8 +1132,9 @@ class KismetClient:
         if self.api_key:
             kwargs["cookies"] = {"KISMET": self.api_key}
         try:
-            response = self._session.get(url, **kwargs)
-            response.raise_for_status()
+            response = self._get(
+                url, kwargs, KISMET_SMALL_REPLY_MAX_BYTES, KISMET_SMALL_DEADLINE_SECONDS, 3
+            )
             data = response.json()
         except requests.RequestException as e:
             # status_code is the HTTP status when Kismet actually answered
@@ -1079,8 +1187,9 @@ class KismetClient:
         kwargs: dict[str, Any] = {"timeout": self.timeout}
         if self.api_key:
             kwargs["cookies"] = {"KISMET": self.api_key}
-        response = self._session.get(url, **kwargs)
-        response.raise_for_status()
+        response = self._get(
+            url, kwargs, KISMET_SMALL_REPLY_MAX_BYTES, KISMET_SMALL_DEADLINE_SECONDS, 3
+        )
         data = response.json()
         if not isinstance(data, list):
             raise ValueError(f"expected list response, got {type(data).__name__}")

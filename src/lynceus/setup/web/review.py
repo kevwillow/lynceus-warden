@@ -57,7 +57,7 @@ from pydantic import ValidationError
 from lynceus import paths
 from lynceus.cli.setup import _redact_kismet_api_key
 from lynceus.config import BleBridgeConfig, CaptureConfig, Config
-from lynceus.redact import redact_ntfy_topic
+from lynceus.redact import redact_ntfy_topic, url_without_password
 from lynceus.setup.core import _previous_heartbeat_enabled, apply_config
 from lynceus.setup.models import ApplyReport, ApplyStep, ArgusChoice
 from lynceus.setup.web.session import WizardSession
@@ -278,6 +278,9 @@ def _redact_config_dict(data: dict[str, Any]) -> dict[str, Any]:
     fields the wizard collects: ``kismet_api_key`` (head/tail
     preview) and ``ntfy_topic`` (head + bullets + tail).
     """
+    for key in ("kismet_url", "ntfy_url"):
+        if data.get(key):
+            data[key] = url_without_password(data[key])
     if data.get("kismet_api_key"):
         data["kismet_api_key"] = _redact_kismet_api_key(data["kismet_api_key"])
     if data.get("ntfy_topic"):
@@ -303,7 +306,7 @@ def _summarize(
     if argus_mode not in ("skip", "bundled", "github", "file"):
         argus_mode = "skip"
     return {
-        "kismet_url": answers.get("kismet_url", "") or "(not set)",
+        "kismet_url": url_without_password(answers.get("kismet_url", "")) or "(not set)",
         "kismet_api_key_preview": (
             _redact_kismet_api_key(answers.get("kismet_api_key", ""))
             if answers.get("kismet_api_key") else "(not set)"
@@ -313,7 +316,7 @@ def _summarize(
         "ble_friendly_names": bool(answers.get("ble_friendly_names", True)),
         "ble_bridge_enabled": bool(answers.get("ble_bridge_enabled", False)),
         "ble_bridge_adapter": answers.get("ble_bridge_adapter") or BleBridgeConfig().adapter,
-        "ntfy_url": answers.get("ntfy_url", "") or "(ntfy skipped)",
+        "ntfy_url": url_without_password(answers.get("ntfy_url", "")) or "(ntfy skipped)",
         "ntfy_topic_preview": (
             redact_ntfy_topic(answers.get("ntfy_topic", ""))
             if answers.get("ntfy_topic") else "(ntfy skipped)"

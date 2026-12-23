@@ -19,6 +19,8 @@ import getpass
 import re
 from urllib.parse import urlsplit
 
+from lynceus.redact import url_without_password
+
 # --- Free-form prompts -----------------------------------------------------
 
 
@@ -110,7 +112,8 @@ def prompt_url(
             return value
         if _is_valid_url(value):
             return value
-        print(f"✗ URL must include a scheme (http:// or https://). You typed: {value}")
+        shown = url_without_password(value)
+        print(f"✗ URL must include a scheme (http:// or https://). You typed: {shown}")
     raise _URLPromptAborted()
 
 

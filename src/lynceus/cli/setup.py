@@ -32,7 +32,7 @@ from ..ble_bridge_checks import collect_bridge_warnings
 from ..config import DEFAULT_KISMET_URL, BleBridgeConfig, CaptureConfig, Config
 from ..kismet import KismetClient
 from ..notify import NtfyNotifier
-from ..redact import redact_ntfy_topic, redact_topic_in_url
+from ..redact import redact_ntfy_topic, redact_topic_in_url, url_without_password
 from ..setup.core import (  # noqa: F401  (test-namespace re-exports)
     _DEFAULT_BLE_ADAPTER,
     BUNDLED_ABSENT_MESSAGE,
@@ -1459,7 +1459,7 @@ deliberately NOT unhealthy.
     # Summary
     print()
     print(f"Config written to: {target}")
-    print(f"  kismet_url:        {answers['kismet_url']}")
+    print(f"  kismet_url:        {url_without_password(answers['kismet_url'])}")
     print(f"  kismet_api_key:    (set, {len(answers['kismet_api_key'])} chars)")
     print(f"  kismet_sources:    {', '.join(answers['kismet_sources'])}")
     print(f"  probe_ssids:       {answers['probe_ssids']}")
@@ -1468,7 +1468,7 @@ deliberately NOT unhealthy.
         f"  ble_bridge:        {answers['ble_bridge_enabled']}"
         f" ({answers['ble_bridge_adapter']})"
     )
-    print(f"  ntfy_url:          {answers['ntfy_url'] or '(skipped)'}")
+    print(f"  ntfy_url:          {url_without_password(answers['ntfy_url']) or '(skipped)'}")
     # Redact the topic in the wizard summary — terminal scrollback and any
     # tee'd install log otherwise capture the shared-secret value. The
     # full topic remains in the config file at ``target`` for the daemon.

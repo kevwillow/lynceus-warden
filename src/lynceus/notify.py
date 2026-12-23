@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Literal
 
 import requests
 
-from .redact import redact_topic_in_url
+from .redact import redact_ntfy_topic, url_without_password
 
 if TYPE_CHECKING:
     from .config import Config
@@ -212,7 +212,9 @@ class NtfyNotifier(Notifier):
         # The exception's __str__() typically embeds the full URL+topic too,
         # so we log only the exception type name and reserve the full
         # traceback for explicit DEBUG operation (mirrors H-7).
-        safe_url = redact_topic_in_url(url)
+        # Built from the parts, so no spelling of the base URL can leave the
+        # topic where a URL parser would not look for it.
+        safe_url = f"{url_without_password(self.base_url)}/{redact_ntfy_topic(self.topic)}"
         # priority_override decouples ntfy notification prominence
         # from the severity literal: the watchful escalation emit
         # site passes severity="high" + priority_override=4 by
@@ -259,7 +261,9 @@ class NtfyNotifier(Notifier):
             )
         except requests.exceptions.RequestException as e:
             logger.warning("ntfy POST to %s failed: %s", safe_url, type(e).__name__)
-            if logger.isEnabledFor(logging.DEBUG):
+            # The detail quotes the address. For one that requests refused, that
+            # is the whole URL, topic and all, so it is left out.
+            if logger.isEnabledFor(logging.DEBUG) and not isinstance(e, ValueError):
                 logger.debug("ntfy POST exception detail", exc_info=True)
             return False, f"{type(e).__name__} ({safe_url})"
         except TimeoutError:
