@@ -15,7 +15,8 @@ A Linux host (Raspberry Pi OS or any systemd-based distro), Python 3.11+, and a 
    - `sudo install -d -o lynceus -g lynceus -m 0750 /var/lib/lynceus`
    - `sudo install -d -o root -g lynceus -m 0750 /etc/lynceus`
 
-   For an existing manual install: `sudo chown root:lynceus /etc/lynceus && sudo chmod 0750 /etc/lynceus`
+   For an existing manual install: `sudo chown -R root:lynceus /etc/lynceus && sudo chmod 0750 /etc/lynceus && sudo find /etc/lynceus -type f -exec chmod 0640 {} +`
+   Then check that the settings in it are the ones you want.
 3. `sudo pip install /path/to/lynceus-*.whl` (installs `/usr/local/bin/lynceus`)
 4. `sudo install -m 0640 -o root -g lynceus config/lynceus.example.yaml /etc/lynceus/lynceus.yaml` and edit it
 5. `sudo install -m 0644 deploy/lynceus.env.example /etc/lynceus/lynceus.env` (optional; uncomment as needed)
