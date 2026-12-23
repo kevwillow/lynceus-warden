@@ -1148,8 +1148,11 @@ def test_an_empty_folder_under_the_name_counts_as_free(db, tmp_path, monkeypatch
     assert [p.name for p in out.iterdir()] == [root.name]
 
 
+@pytest.mark.parametrize("flags", [["--force"], []], ids=["--force", "plain"])
 @pytest.mark.parametrize("kind", ["file", "link to an empty folder", "folder with a folder"])
-def test_anything_else_under_the_name_is_still_refused(db, tmp_path, monkeypatch, kind):
+def test_anything_else_under_the_name_is_still_refused(
+    db, tmp_path, monkeypatch, capsys, kind, flags
+):
     _cli_day(monkeypatch)
     out = tmp_path / "out"
     out.mkdir()
@@ -1162,7 +1165,8 @@ def test_anything_else_under_the_name_is_still_refused(db, tmp_path, monkeypatch
         (tmp_path / "empty").mkdir()
         root.symlink_to(tmp_path / "empty")
     before = _tree(root), os.lstat(root).st_ino
-    assert _force(tmp_path, out) == 1
+    assert cli.main(["--db", str(tmp_path / "x.db"), "--out", str(out), *flags]) == 1
+    assert "not an unmodified lynceus export" in capsys.readouterr().err
     assert (_tree(root), os.lstat(root).st_ino) == before
 
 
