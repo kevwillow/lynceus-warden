@@ -1753,6 +1753,13 @@ def test_wrapper_as_root_asks_for_system_when_only_data_is_left(sandbox, folder,
     assert not sandbox.removals.exists()
 
 
+def test_wrapper_counts_a_data_folder_that_is_a_dangling_link(sandbox):
+    (sandbox.root / "var/log/lynceus").symlink_to(sandbox.tmp / "nowhere")
+    r = sandbox.run("--purge", script=sandbox.uninstall_sh)
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert (sandbox.root / "var/log/lynceus").is_symlink()
+
+
 def test_wrapper_names_every_data_folder_it_found(sandbox):
     for folder in _DATA_FOLDERS:
         sandbox.file(f"{folder}/kept")
