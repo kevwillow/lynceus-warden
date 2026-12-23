@@ -19,6 +19,10 @@ from lynceus.patterns import mac_in_mac_range, parse_mac_range_pattern
 
 logger = logging.getLogger(__name__)
 
+#: poller_state key prefix, followed by the MAC: a device stored but not yet
+#: through ``process_observation``.
+FIRST_SEEN_OWED_PREFIX = "first_seen_owed:"
+
 #: Return type of the callable passed to ``Database.run``.
 _T = TypeVar("_T")
 
@@ -1457,6 +1461,14 @@ class Database:
         ble_device_class: str | None = None,
     ) -> None:
         with self._lock, self._conn:
+            # A NEW device is owed its first-seen alerts until
+            # process_observation returns. Same transaction as the device row,
+            # so a crash cannot keep one and lose the other.
+            self._conn.execute(
+                "INSERT OR IGNORE INTO poller_state(key, value) "
+                "SELECT ?, '1' WHERE NOT EXISTS (SELECT 1 FROM devices WHERE mac = ?)",
+                (FIRST_SEEN_OWED_PREFIX + mac, mac),
+            )
             self._conn.execute(
                 """
                 INSERT INTO devices(
@@ -1748,6 +1760,7 @@ class Database:
         severity: str,
         matched_watchlist_id: int | None = None,
         rule_type: str | None = None,
+        evidence: tuple | None = None,
     ) -> int:
         # rule_type is the categorical RuleHit.rule_type literal
         # ('watchlist_mac', 'watchlist_oui', ...). Migration 015
@@ -1756,8 +1769,8 @@ class Database:
         # the rule_name -> rule_type mapping requires the loaded
         # ruleset and isn't recoverable retroactively. Always
         # passed from poller.py for new alerts.
-        with self._lock, self._conn:
-            return self._insert_alert_row(
+        return self._write_alert(
+            lambda: self._insert_alert_row(
                 ts=ts,
                 rule_name=rule_name,
                 mac=mac,
@@ -1765,7 +1778,9 @@ class Database:
                 severity=severity,
                 matched_watchlist_id=matched_watchlist_id,
                 rule_type=rule_type,
-            )
+            ),
+            evidence,
+        )
 
     def add_alert_if_none_since(
         self,
@@ -1779,6 +1794,7 @@ class Database:
         rule_type: str | None,
         since_ts: int,
         rule_quiet_since: int | None = None,
+        evidence: tuple | None = None,
     ) -> int | None:
         """Write the alert ONLY if no alert for this rule+mac exists since
         ``since_ts``. Returns the new id, or ``None`` when another writer got
@@ -1822,7 +1838,8 @@ class Database:
         for name, value in (("ts", ts), ("since_ts", since_ts)):
             if not isinstance(value, int) or isinstance(value, bool):
                 raise ValueError(f"{name} must be an int (epoch seconds)")
-        with self._lock, self._conn:
+
+        def insert() -> int | None:
             cur = self._conn.execute(
                 """
                 INSERT INTO alerts(ts, rule_name, mac, message, severity,
@@ -1848,6 +1865,49 @@ class Database:
             if cur.rowcount == 0:
                 return None
             return cur.lastrowid
+
+        return self._write_alert(insert, evidence)
+
+    def _write_alert(self, insert, evidence: tuple | None) -> int | None:
+        """Run ``insert`` and save the evidence row in the same transaction.
+
+        Evidence never costs the alert: if its insert fails, the whole
+        transaction rolls back and the alert is written again without it.
+        """
+        with self._lock:
+            evidence_error = None
+            try:
+                with self._conn:
+                    alert_id = insert()
+                    if alert_id is not None and evidence is not None:
+                        try:
+                            self._insert_evidence_row(alert_id, evidence)
+                        except Exception as exc:
+                            evidence_error = exc
+                            raise
+                return alert_id
+            except Exception:
+                if evidence_error is None:
+                    raise
+            # Type name only: the message can carry values from the record.
+            logger.warning(
+                "Failed to save evidence, writing the alert without it: %s",
+                type(evidence_error).__name__,
+            )
+            with self._conn:
+                return insert()
+
+    def _insert_evidence_row(self, alert_id: int, row: tuple) -> int:
+        """The bare evidence INSERT. The caller holds the lock and a transaction.
+        ``row`` is what ``evidence.capture_evidence(db, None, ...)`` returns."""
+        cur = self._conn.execute(
+            "INSERT INTO evidence_snapshots("
+            "alert_id, mac, captured_at, kismet_record_json, "
+            "rssi_history_json, gps_lat, gps_lon, gps_alt, gps_captured_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (alert_id, *row),
+        )
+        return int(cur.lastrowid)
 
     def _insert_alert_row(
         self,
@@ -2758,8 +2818,10 @@ class Database:
     ) -> list[dict]:
         """Undelivered alerts a tick-level retry may claim, oldest first.
 
-        Only rows that already had at least one failed attempt: a row at 0
-        attempts belongs to the writer that just created it. Watchful
+        Rows that already had a failed attempt, and rows at 0 attempts left
+        over from before ``mark_leftover_alerts``: their writer is gone. A
+        newer row at 0 attempts belongs to the writer that just created it.
+        This is by id, not age, because ``ts`` is the start of a tick. Watchful
         escalations are excluded because ``_retry_watchful_escalation`` owns
         their retry, with its own priority. Acknowledged rows are excluded:
         the operator has already seen them.
@@ -2770,13 +2832,29 @@ class Database:
                 "FROM alerts "
                 "WHERE notified_at IS NULL AND notify_abandoned_at IS NULL "
                 "AND acknowledged = 0 "
-                "AND notify_attempts >= 1 AND notify_attempts < ? "
+                "AND (notify_attempts >= 1 OR id <= ?) AND notify_attempts < ? "
                 "AND ts >= ? AND ts <= ? "
                 "AND (rule_type IS NULL OR rule_type != 'watchful_recurrence') "
                 "ORDER BY ts LIMIT ?",
-                (int(max_attempts), int(since_ts), int(until_ts), int(limit)),
+                (
+                    self._leftover_alert_max_id,
+                    int(max_attempts),
+                    int(since_ts),
+                    int(until_ts),
+                    int(limit),
+                ),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    #: Highest alert id that existed when the poller started; 0 elsewhere.
+    _leftover_alert_max_id = 0
+
+    def mark_leftover_alerts(self) -> None:
+        """Call once at poller start, before anything in this process can write
+        an alert."""
+        with self._lock:
+            row = self._conn.execute("SELECT COALESCE(MAX(id), 0) FROM alerts").fetchone()
+        self._leftover_alert_max_id = int(row[0])
 
     def count_undelivered_alerts(self, *, since_ts: int | None = None) -> int:
         """Alerts written, never successfully notified, and not abandoned.
