@@ -113,11 +113,16 @@ def finish(proc: subprocess.Popen, timeout: float = 30) -> str:
     return err
 
 
-def wait_for_line(stream, text: str) -> None:
-    # A child that never says it ends the stream when it exits or is killed.
-    for line in stream:
-        if text in line:
-            return
+def wait_for_line(proc: subprocess.Popen, stream, text: str) -> None:
+    # Killing a silent child ends its stream, so this cannot hang the suite.
+    watchdog = threading.Timer(30, proc.kill)
+    watchdog.start()
+    try:
+        for line in stream:
+            if text in line:
+                return
+    finally:
+        watchdog.cancel()
     pytest.fail(f"child never said {text!r}")
 
 
@@ -129,7 +134,8 @@ class FolderLock:
 
     def __enter__(self):
         self.fd = os.open(self.folder, os.O_RDONLY)
-        fcntl.flock(self.fd, fcntl.LOCK_EX)
+        # Not waiting: a lock left behind should fail the test, not hang it.
+        fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return self
 
     def __exit__(self, *exc):
@@ -181,7 +187,7 @@ def test_processes_upgrading_together_leave_the_database_whole(tmp_path, version
 
     children = [start(SLOW_UPGRADE, shared) for _ in range(3)]
     for child in children:
-        wait_for_line(child.stdout, "ready")
+        wait_for_line(child, child.stdout, "ready")
     for child in children:
         child.stdin.write("go\n")
         child.stdin.flush()
@@ -196,7 +202,7 @@ def test_the_applied_list_is_read_again_after_the_wait(tmp_path):
     build_old(path, 19)
     with FolderLock(tmp_path):
         child = start("Database(PATH).close()", path)
-        wait_for_line(child.stderr, WAITING)
+        wait_for_line(child, child.stderr, WAITING)
         # The child has seen old migrations pending. Someone else runs them.
         conn = sqlite3.connect(path)
         finish_upgrade(conn)
@@ -223,7 +229,7 @@ def test_every_path_to_a_database_locks_the_same_folder(tmp_path, how):
     path, cwd = (other / "link.db", None) if how == "symlink" else ("l.db", real)
     with FolderLock(real):
         child = start("Database(PATH).close()", path, cwd=cwd)
-        wait_for_line(child.stderr, WAITING)
+        wait_for_line(child, child.stderr, WAITING)
         assert child.poll() is None
     finish(child)
 
@@ -233,7 +239,7 @@ def test_a_dead_upgrader_does_not_block_the_next(tmp_path, sig):
     path = tmp_path / "l.db"
     build_old(path, 19)
     holder = start(STALLED_UPGRADE, path)
-    wait_for_line(holder.stderr, "holding")
+    wait_for_line(holder, holder.stderr, "holding")
     assert not lock_is_free(tmp_path)
     holder.send_signal(sig)
     holder.communicate(timeout=30)
@@ -404,7 +410,7 @@ def test_two_processes_adding_one_pattern_store_one_row(tmp_path):
         """,
         path,
     )
-    wait_for_line(other.stdout, "ready")
+    wait_for_line(other, other.stdout, "ready")
 
     fired = threading.Event()
 
@@ -443,3 +449,25 @@ def test_the_switch_to_wal_waits_for_another_writer(tmp_path):
     finally:
         release.join()
         other.close()
+
+
+@pytest.mark.parametrize(
+    ("message", "attempts"), [("disk I/O error", 1), ("database is locked", 5)]
+)
+def test_the_switch_to_wal_still_gives_up(monkeypatch, message, attempts):
+    calls = []
+
+    class Failing:
+        def execute(self, sql):
+            calls.append(sql)
+            assert len(calls) < 50, "it never gave up"
+            raise sqlite3.OperationalError(message)
+
+    clock = iter(range(100))
+    monkeypatch.setattr(db_module.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(db_module.time, "sleep", lambda seconds: None)
+    db = Database.__new__(Database)
+    db._conn = Failing()
+    with pytest.raises(sqlite3.OperationalError, match=message):
+        db._set_wal_mode()
+    assert len(calls) == attempts
