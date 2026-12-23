@@ -6,6 +6,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import sys
 import threading
@@ -447,16 +448,22 @@ def _upgrade_lock(path: str) -> Iterator[None]:
             if fcntl is None:
                 raise OSError("this system has no fcntl")
             fd = os.open(folder, os.O_RDONLY)  # not inherited by programs we start
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                # No time limit: a table rebuild on an SD card can take minutes.
-                logger.warning(
-                    "waiting for the upgrade lock on %s: another Lynceus process "
-                    "is upgrading the database",
-                    folder,
-                )
-                fcntl.flock(fd, fcntl.LOCK_EX)
+            # No time limit: a table rebuild on an SD card can take minutes.
+            next_line = None
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    now = time.monotonic()
+                    if next_line is None or now >= next_line:
+                        logger.warning(
+                            "waiting for the upgrade lock on %s: another Lynceus "
+                            "process is upgrading the database",
+                            folder,
+                        )
+                        next_line = now + 60
+                    time.sleep(0.1)
         except OSError as exc:
             logger.warning("no upgrade lock on %s, upgrading without it: %s", folder, exc)
         held.add(folder)
@@ -468,6 +475,49 @@ def _upgrade_lock(path: str) -> Iterator[None]:
             with contextlib.suppress(OSError):
                 fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
+
+
+def _migration_statements(sql: str) -> tuple[list[str], bool]:
+    """The statements of a migration file, and whether foreign keys stay on.
+
+    The runner owns the transaction, so a file's own ``BEGIN`` and ``COMMIT``
+    are left out. ``PRAGMA foreign_keys`` does nothing inside a transaction, so
+    it is left out too and reported for the runner to set beforehand.
+    """
+    statements: list[str] = []
+    foreign_keys = True
+    pending = ""
+    pieces = sql.split(";")
+    for number, piece in enumerate(pieces, 1):
+        pending += piece + (";" if number < len(pieces) else "")
+        # A semicolon in a string, a comment or a trigger body ends nothing.
+        if number < len(pieces) and not sqlite3.complete_statement(pending):
+            continue
+        code = _sql_without_comments(pending).strip().rstrip(";").strip()
+        words = code.upper().replace("=", " ").split()
+        if words[:2] == ["PRAGMA", "FOREIGN_KEYS"]:
+            foreign_keys = foreign_keys and words[2:] != ["OFF"]
+        elif words and words[0] not in ("BEGIN", "COMMIT", "END"):
+            statements.append(pending)
+        pending = ""
+    return statements, foreign_keys
+
+
+def _sql_without_comments(sql: str) -> str:
+    """For reading SQL only. No migration has ``--`` or ``/*`` inside a string."""
+    return re.sub(r"--[^\n]*|/\*.*?\*/", " ", sql, flags=re.DOTALL)
+
+
+def _schema_of(conn: sqlite3.Connection) -> set[tuple[str, str, str]]:
+    """Every table, index and trigger with its SQL, ignoring layout."""
+    out = set()
+    for kind, name, sql in conn.execute(
+        "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL "
+        "AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'"
+    ):
+        sql = " ".join(_sql_without_comments(sql).split())
+        out.add((kind, name, re.sub(r" ?([(),]) ?", r"\1", sql)))
+    return out
 
 
 # Server-side sort vocabulary for ``Database.list_devices`` (the
@@ -719,7 +769,7 @@ class Database:
         # Reentrant on purpose: several methods call others that take the lock.
         # Migrations and `rollback_to` write outside these blocks; both are
         # admin-time, before traffic, and deliberately out of scope here.
-        # Between processes, migrations take `_upgrade_lock`.
+        # Between processes, both take `_upgrade_lock`.
         self._path = path
         self._lock = threading.RLock()
         self._txn_depth = 0
@@ -1394,15 +1444,92 @@ class Database:
         with _upgrade_lock(self._path):
             # Read again: another process may have upgraded while we waited.
             for version, sql_path in self._pending_migrations():
-                sql = sql_path.read_text(encoding="utf-8")
-                before = self._table_column_sets()
-                self._conn.executescript(sql)
-                self._assert_no_columns_lost(before, version, sql_path.name)
-                self._conn.execute(
-                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
-                    (version, int(time.time())),
+                statements, foreign_keys = _migration_statements(
+                    sql_path.read_text(encoding="utf-8")
                 )
-                self._conn.commit()
+                try:
+                    with self._one_transaction(foreign_keys):
+                        # Read a third time, for a system with no upgrade lock.
+                        if version in self.applied_versions():
+                            continue
+                        before = self._table_column_sets()
+                        for statement in statements:
+                            self._conn.execute(statement)
+                        self._assert_no_columns_lost(before, version, sql_path.name)
+                        self._record_migration(version)
+                except sqlite3.OperationalError as exc:
+                    text = str(exc)
+                    if "already exists" not in text and "duplicate column name" not in text:
+                        raise
+                    self._repair_missing_row(version, sql_path.name, exc)
+
+    @contextlib.contextmanager
+    def _one_transaction(self, foreign_keys: bool) -> Iterator[None]:
+        """Run the body as one transaction: all of it is kept, or none of it.
+
+        A program killed inside leaves the database as it was before.
+        """
+        previous = self._conn.isolation_level
+        self._conn.isolation_level = None  # sqlite3 must not begin or commit for us
+        try:
+            if not foreign_keys:
+                self._conn.execute("PRAGMA foreign_keys = OFF")
+            self._conn.execute("BEGIN IMMEDIATE")
+            yield
+            self._conn.execute("COMMIT")
+        finally:
+            # A full disk can have rolled back already.
+            if self._conn.in_transaction:
+                self._conn.execute("ROLLBACK")
+            self._conn.execute("PRAGMA foreign_keys = ON")
+            self._conn.isolation_level = previous
+
+    def _record_migration(self, version: int) -> None:
+        self._conn.execute(
+            "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
+            (version, int(time.time())),
+        )
+
+    def _repair_missing_row(self, version: int, filename: str, exc: sqlite3.Error) -> None:
+        """Finish a migration that an older release ran but never recorded.
+
+        Those releases wrote the row after the SQL, so a kill in between left
+        the change without its row. Add the row only when that is certain: no
+        later migration is recorded, the migration ends by changing the schema
+        (so its data changes ran before that), and the schema is exactly what
+        the migrations up to this one build. Otherwise raise.
+        """
+        files = {int(p.name.split("_", 1)[0]): p for p in self._iter_up_migration_files()}
+        reference = sqlite3.connect(":memory:")
+        try:
+            for number in sorted(files):
+                if number > version:
+                    break
+                statements, _ = _migration_statements(files[number].read_text(encoding="utf-8"))
+                for statement in statements:
+                    reference.execute(statement)
+            last = _sql_without_comments(statements[-1]).split()[0].upper()
+            certain = (
+                last in ("CREATE", "ALTER")
+                and all(v < version for v in self.applied_versions())
+                and _schema_of(self._conn) == _schema_of(reference)
+            )
+        finally:
+            reference.close()
+        if not certain:
+            raise sqlite3.OperationalError(
+                f"cannot upgrade: migration {version} ({filename}) is not recorded, "
+                f"but some of it is already in the database, and it is not certain "
+                f"that all of it is. Nothing was changed. Restore a backup of the "
+                f"database. ({exc})"
+            ) from exc
+        self._record_migration(version)
+        self._conn.commit()
+        logger.warning(
+            "migration %d (%s) was already applied but not recorded; recorded it now",
+            version,
+            filename,
+        )
 
     def _pending_migrations(self) -> list[tuple[int, Path]]:
         applied = {row[0] for row in self._conn.execute("SELECT version FROM schema_migrations")}
@@ -1479,8 +1606,8 @@ class Database:
 
         Applies the paired ``_down.sql`` for every applied migration
         whose version is strictly greater than ``target_version``, in
-        descending order. After each successful down apply, the
-        corresponding ``schema_migrations`` row is removed.
+        descending order. Each step's SQL and the removal of its
+        ``schema_migrations`` row are one transaction. Holds the upgrade lock.
 
         ``target_version=0`` rolls everything back, leaving an empty
         DB except for the ``schema_migrations`` bookkeeping table.
@@ -1496,8 +1623,8 @@ class Database:
         Conditional-reverse migrations (the table-rebuild downs for
         011, 013, 014, 019) raise ``sqlite3.IntegrityError`` if rows
         of the now-disallowed type exist. That error propagates
-        unchanged; the current step's transaction is rolled back by
-        SQLite, no ``schema_migrations`` row is removed, and the
+        unchanged; the current step's transaction is rolled back,
+        no ``schema_migrations`` row is removed, and the
         operator can either delete the offending rows or restore
         from backup before re-invoking rollback.
 
@@ -1508,28 +1635,27 @@ class Database:
         """
         if target_version < 0:
             raise ValueError(f"target_version must be >= 0, got {target_version}")
-        applied = sorted(
-            (row[0] for row in self._conn.execute("SELECT version FROM schema_migrations")),
-            reverse=True,
-        )
-        to_roll_back = [v for v in applied if v > target_version]
-        rolled: list[int] = []
-        for version in to_roll_back:
-            down_path = self._down_sql_path_for(version)
-            if down_path is None:
-                logger.warning(
-                    "rollback: no _down.sql found for migration %03d; skipping. "
-                    "This is a packaging bug — every migration should ship a "
-                    "paired down file. Removing schema_migrations row anyway so "
-                    "the rollback chain can continue.",
-                    version,
-                )
-                self._conn.execute(
-                    "DELETE FROM schema_migrations WHERE version = ?", (version,)
-                )
-                self._conn.commit()
-                rolled.append(version)
-                continue
+        with _upgrade_lock(self._path):
+            return [
+                self._roll_back_one(version)
+                for version in reversed(self.applied_versions())
+                if version > target_version
+            ]
+
+    def _roll_back_one(self, version: int) -> int:
+        """Undo one migration and remove its row, as one transaction."""
+        down_path = self._down_sql_path_for(version)
+        statements: list[str] = []
+        foreign_keys = True
+        if down_path is None:
+            logger.warning(
+                "rollback: no _down.sql found for migration %03d; skipping. "
+                "This is a packaging bug — every migration should ship a "
+                "paired down file. Removing schema_migrations row anyway so "
+                "the rollback chain can continue.",
+                version,
+            )
+        else:
             sql = down_path.read_text(encoding="utf-8")
             if self._IRREVERSIBLE_MARKER in sql:
                 logger.warning(
@@ -1543,32 +1669,21 @@ class Database:
                     down_path.name,
                     version,
                 )
-                self._conn.execute(
-                    "DELETE FROM schema_migrations WHERE version = ?", (version,)
-                )
-                self._conn.commit()
-                rolled.append(version)
-                continue
-            try:
-                self._conn.executescript(sql)
-            except sqlite3.Error:
-                # SQLite already rolled back the offending transaction;
-                # surface the error to the caller. schema_migrations
-                # row stays in place (the migration is still applied).
-                logger.error(
-                    "rollback: SQL error applying %s; aborting at version %03d. "
-                    "Operator action required: see docs/CONFIGURATION.md "
-                    "rollback section.",
-                    down_path.name,
-                    version,
-                )
-                raise
-            self._conn.execute(
-                "DELETE FROM schema_migrations WHERE version = ?", (version,)
+            else:
+                statements, foreign_keys = _migration_statements(sql)
+        try:
+            with self._one_transaction(foreign_keys):
+                for statement in statements:
+                    self._conn.execute(statement)
+                self._conn.execute("DELETE FROM schema_migrations WHERE version = ?", (version,))
+        except sqlite3.Error:
+            logger.error(
+                "rollback: SQL error at version %03d; that step was not applied. "
+                "Operator action required: see docs/CONFIGURATION.md rollback section.",
+                version,
             )
-            self._conn.commit()
-            rolled.append(version)
-        return rolled
+            raise
+        return version
 
     def applied_versions(self) -> list[int]:
         """Return the sorted ascending list of applied migration versions."""
