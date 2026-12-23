@@ -293,35 +293,56 @@ def test_a_killed_run_leaves_nothing_that_blocks_the_next(box):
         first.wait()
 
 
-@pytest.mark.parametrize("pair", [("install", "uninstall"), ("uninstall", "uninstall")],
-                         ids="-".join)
-def test_parallel_runs_never_overlap(box, pair):
+_USER_WHOLE = (
+    ".local/share/lynceus/.venv/bin/pip",
+    ".local/bin/lynceus",
+    ".config/lynceus",
+    ".local/share/lynceus",
+    ".local/state/lynceus",
+)
+_PAIRS = [("install", "install"), ("install", "uninstall"), ("uninstall", "uninstall")]
+
+
+@pytest.mark.parametrize("scope", ["--system", "--user"])
+@pytest.mark.parametrize("pair", _PAIRS, ids="-".join)
+def test_parallel_runs_never_overlap(box, pair, scope):
     """50 rounds of two runs started together. Each step they take is logged, so
     two successes are only accepted when one run ended before the other began."""
     _installable(box, pause="0.02")
+    if scope == "--user":
+        box.user(uid=1000)
     log = box.tmp / "steps.log"
-    for name in ("systemctl", "chown", "pgrep", "rm", "rmdir", "mkdir"):
+    for name in ("systemctl", "chown", "pgrep", "rm", "rmdir", "mkdir", "ln"):
         stub = box.bin / name
         if stub.exists():
             body = stub.read_text().split("\n", 1)[1]
         else:
             body = f'exec {shutil.which(name)} "$@"\n'
-        _stub(stub, f'echo "$TAG" >> "{log}"\nsleep 0.003\n{body}')
-    env = dict(os.environ, PATH=f"{box.bin}{os.pathsep}{os.environ['PATH']}",
-               HOME=str(box.tmp / "home"))
+        # The folder of the lock file is made before the lock is taken.
+        _stub(
+            stub,
+            f'[[ "${{!#}}" == */.local/state ]] || {{ echo "$TAG" >> "{log}"; sleep 0.003; }}\n'
+            f"{body}",
+        )
+    home = box.tmp / "home"
+    env = dict(os.environ, PATH=f"{box.bin}{os.pathsep}{os.environ['PATH']}", HOME=str(home))
+    flags = {"install": [scope], "uninstall": ["--uninstall", scope, "--purge"]}
+
+    def alone(action):
+        r = box.run(*flags[action], script=box.install_sh, env_extra={"TAG": "setup"})
+        assert r.returncode == 0, r.stdout + r.stderr
+
     refused = 0
     for round_ in range(50):
-        _install(box, env_extra={"TAG": "setup"})
-        if pair[0] == "install" and round_ % 2:
-            box.run("--purge", env_extra={"TAG": "setup"})
+        alone("install")
+        if "install" in pair and round_ % 2:
+            alone("uninstall")
         log.write_text("")
         order = (0, 1) if round_ % 4 < 2 else (1, 0)  # neither one always starts first
         runs = {}
         for i in order:
-            action = pair[i]
-            args = ["--system"] if action == "install" else ["--uninstall", "--system", "--purge"]
             runs[i] = subprocess.Popen(
-                ["bash", str(box.install_sh), *args], env=dict(env, TAG=str(i)),
+                ["bash", str(box.install_sh), *flags[pair[i]]], env=dict(env, TAG=str(i)),
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
         results = {i: (p.communicate(timeout=30)[1], p.returncode) for i, p in runs.items()}
@@ -333,10 +354,15 @@ def test_parallel_runs_never_overlap(box, pair):
         steps = log.read_text().split()
         changes = sum(a != b for a, b in zip(steps, steps[1:], strict=False))
         assert changes <= 1, (round_, "the two runs overlapped", steps)
-        assert set(steps) == {str(i) for i in succeeded}, (round_, steps)
-        present = [box.exists(path) for path in _WHOLE]
-        assert all(present) or not any(present), (round_, dict(zip(_WHOLE, present, strict=True)))
-    print(f"{pair}: {refused} of 50 rounds had a refused run")
+        assert set(steps) <= {str(i) for i in succeeded}, (round_, steps)
+        if scope == "--system":
+            present = [box.exists(path) for path in _WHOLE]
+        else:
+            present = [os.path.lexists(home / path) for path in _USER_WHOLE]
+        assert all(present) or not any(present), (round_, present)
+        if pair == ("install", "install"):
+            assert all(present), (round_, present)
+    print(f"{scope} {pair}: {refused} of 50 rounds had a refused run")
     assert refused, "the runs never met, so nothing was shown"
 
 
