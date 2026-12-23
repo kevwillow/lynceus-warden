@@ -128,13 +128,24 @@ def test_insert_sighting_without_a_fix_stores_nulls(db):
     assert tuple(row) == (None, None, None)
 
 
-@pytest.mark.parametrize("stored", [None, "0", "yes please"])
+@pytest.mark.parametrize("stored", [None, "0", "yes please", "1 ", "01"])
 def test_insert_sighting_keeps_the_row_and_no_position_unless_on(db, stored):
     if stored is not None:
         db.set_state(gps_setting.KEY, stored)
     db.insert_sighting("0a:00:00:00:00:01", T, -50, "net", "default", gps=(42.36, -71.06, 12.5))
     rows = db._conn.execute("SELECT ssid, gps_lat, gps_lon, gps_alt FROM sightings").fetchall()
     assert [tuple(r) for r in rows] == [("net", None, None, None)]
+
+
+def test_the_gps_switch_is_checked_in_the_same_step_as_the_write(db):
+    """The GPS switch is checked in the same step as the write."""
+    gps_setting.set_enabled(db, True)
+    seen: list[str] = []
+    db._conn.set_trace_callback(seen.append)
+    db.insert_sighting("0a:00:00:00:00:01", T, -50, None, "default", gps=(42.36, -71.06, 12.5))
+    db._conn.set_trace_callback(None)
+    steps = [s for s in seen if s.split()[0].upper() not in ("BEGIN", "COMMIT")]
+    assert len(steps) == 1, steps
 
 
 # --- setting and poller -----------------------------------------------------
