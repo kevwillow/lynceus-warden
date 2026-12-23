@@ -62,7 +62,8 @@ def _alert(cfg, *, ts, state="queued"):
     db.upsert_device("02:00:00:00:00:01", "wifi", None, 1, ts)
     alert_id = db.add_alert(ts, "r", "02:00:00:00:00:01", "m", "high", rule_type="watchlist_mac")
     if state == "expired":
-        db.mark_mesh_outbox_expired(db.next_mesh_outbox_row(now_ts=ts, ack_timeout_s=60)["id"])
+        row = db.next_mesh_outbox_row(now_ts=ts, ack_timeout_s=60)
+        db.mark_mesh_outbox_expired(row["id"], now_ts=ts)
     if state == "acked":
         db.mark_mesh_outbox_acked(alert_id, now_ts=ts + 5)
     db.close()

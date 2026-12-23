@@ -149,7 +149,7 @@ def test_mesh_outbox_state_machine_and_counts(db):
     expired_row = db.next_mesh_outbox_row(now_ts=1100, ack_timeout_s=60)
     assert expired_row is not None
     assert expired_row["alert_id"] == expired_alert_id
-    db.mark_mesh_outbox_expired(expired_row["id"])
+    db.mark_mesh_outbox_expired(expired_row["id"], now_ts=1100)
 
     assert db.next_mesh_outbox_row(now_ts=1200, ack_timeout_s=60) is None
     assert db.mesh_outbox_counts() == {"queued": 0, "sent": 0, "acked": 1, "expired": 1}

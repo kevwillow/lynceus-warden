@@ -581,7 +581,7 @@ def _mesh_outbox_health(conn: sqlite3.Connection, now_ts: int) -> dict:
                MIN(CASE WHEN state IN ('queued', 'sent') THEN created_ts END),
                COALESCE(SUM(state = 'acked'), 0),
                MAX(acked_ts),
-               COALESCE(SUM(state = 'expired' AND created_ts > ?), 0)
+               COALESCE(SUM(state = 'expired' AND COALESCE(last_attempt_ts, created_ts) > ?), 0)
         FROM mesh_outbox
         """,
         (now_ts - _MESH_RECENT_SECONDS,),
@@ -2647,16 +2647,20 @@ class Database:
             )
             return cur.rowcount == 1
 
-    def mark_mesh_outbox_expired(self, outbox_id: int) -> None:
-        """Expire a queued or sent outbox row."""
+    def mark_mesh_outbox_expired(self, outbox_id: int, *, now_ts: int) -> None:
+        """Expire a queued or sent outbox row.
+
+        ``last_attempt_ts`` then holds when it was given up, which is what the
+        count of recent give-ups goes by.
+        """
         with self._lock, self._conn:
             self._conn.execute(
                 """
                 UPDATE mesh_outbox
-                SET state = 'expired'
+                SET state = 'expired', last_attempt_ts = ?
                 WHERE id = ? AND state IN ('queued', 'sent')
                 """,
-                (int(outbox_id),),
+                (int(now_ts), int(outbox_id)),
             )
 
     def mesh_outbox_counts(self) -> dict[str, int]:

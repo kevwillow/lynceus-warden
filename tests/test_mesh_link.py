@@ -977,3 +977,27 @@ def test_the_log_never_includes_what_the_radio_library_logs(monkeypatch):
         assert while_open == [False, False]
     finally:
         library.setLevel(before)
+
+
+# --- alerts given up on -----------------------------------------------------
+
+
+def test_a_give_up_is_counted_from_when_it_happened(db, clock):
+    """With a time limit over two days the alert is already old when it is given up."""
+    _alert(db)
+    b = _bridge(db, clock, FakeRadio(), ttl_s=3 * 86400)
+    b.step()
+    clock.now += 3 * 86400 + 1
+    b.step()
+    assert db.mesh_outbox_health(int(clock()))["expired_recent"] == 1
+    assert db.mesh_outbox_health(int(clock()) + 2 * 86400 - 1)["expired_recent"] == 1
+    assert db.mesh_outbox_health(int(clock()) + 2 * 86400)["expired_recent"] == 0
+
+
+def test_a_give_up_with_no_time_of_its_own_is_counted_by_the_alerts_age(db):
+    """Rows written before the time was recorded."""
+    _alert(db)
+    db._conn.execute("UPDATE mesh_outbox SET state = 'expired'")
+    db._conn.commit()
+    assert db.mesh_outbox_health(T + 1)["expired_recent"] == 1
+    assert db.mesh_outbox_health(T + 2 * 86400)["expired_recent"] == 0

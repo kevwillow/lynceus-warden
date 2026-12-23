@@ -180,7 +180,7 @@ class Bridge:
             logger.info("mesh: alert %d delivered", row["alert_id"])
 
     def _expire(self, row: dict, why: str) -> None:
-        self.db.mark_mesh_outbox_expired(row["id"])
+        self.db.mark_mesh_outbox_expired(row["id"], now_ts=int(self._clock()))
         logger.warning("mesh: gave up on alert %d: %s", row["alert_id"], why)
 
     def _wait_for_ack(self, radio: Radio, alert_id: int) -> bool:
