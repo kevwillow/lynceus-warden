@@ -477,12 +477,16 @@ def _upgrade_lock(path: str) -> Iterator[None]:
             os.close(fd)
 
 
-def _migration_statements(sql: str) -> tuple[list[str], bool]:
+def _migration_statements(sql: str, name: str = "migration") -> tuple[list[str], bool]:
     """The statements of a migration file, and whether foreign keys stay on.
 
     The runner owns the transaction, so a file's own ``BEGIN`` and ``COMMIT``
     are left out. ``PRAGMA foreign_keys`` does nothing inside a transaction, so
     it is left out too and reported for the runner to set beforehand.
+
+    Writing a migration: to turn foreign keys off, write exactly ``PRAGMA
+    foreign_keys = OFF``; any other use of ``foreign_keys`` but ``= ON``, and
+    any ``ROLLBACK``, raises before the file runs.
     """
     statements: list[str] = []
     foreign_keys = True
@@ -494,10 +498,16 @@ def _migration_statements(sql: str) -> tuple[list[str], bool]:
         if number < len(pieces) and not sqlite3.complete_statement(pending):
             continue
         code = _sql_without_comments(pending).strip().rstrip(";").strip()
-        words = code.upper().replace("=", " ").split()
-        if words[:2] == ["PRAGMA", "FOREIGN_KEYS"]:
-            foreign_keys = foreign_keys and words[2:] != ["OFF"]
-        elif words and words[0] not in ("BEGIN", "COMMIT", "END"):
+        first = code.split(maxsplit=1)[0].upper() if code else ""
+        setting = re.fullmatch(r"PRAGMA\s+foreign_keys\s*=\s*(ON|OFF)", code, re.IGNORECASE)
+        if setting:
+            foreign_keys = foreign_keys and setting[1].upper() == "ON"
+        elif first == "ROLLBACK" or re.search(r"\bforeign_keys\b", code, re.IGNORECASE):
+            raise RuntimeError(
+                f"{name}: the migration runner cannot run {code!r}. Use exactly "
+                f"PRAGMA foreign_keys = OFF or ON, and no ROLLBACK."
+            )
+        elif first not in ("", "BEGIN", "COMMIT", "END"):
             statements.append(pending)
         pending = ""
     return statements, foreign_keys
@@ -1445,7 +1455,7 @@ class Database:
             # Read again: another process may have upgraded while we waited.
             for version, sql_path in self._pending_migrations():
                 statements, foreign_keys = _migration_statements(
-                    sql_path.read_text(encoding="utf-8")
+                    sql_path.read_text(encoding="utf-8"), sql_path.name
                 )
                 try:
                     with self._one_transaction(foreign_keys):
@@ -1670,7 +1680,7 @@ class Database:
                     version,
                 )
             else:
-                statements, foreign_keys = _migration_statements(sql)
+                statements, foreign_keys = _migration_statements(sql, down_path.name)
         try:
             with self._one_transaction(foreign_keys):
                 for statement in statements:

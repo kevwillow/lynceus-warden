@@ -1,9 +1,8 @@
 """A database upgrade or rollback survives being killed.
 
 A forked child is killed with SIGKILL just before its N-th SQL statement, for
-every N. Reads are not counted here: a kill before one leaves the same file as
-a kill before the next write. ``scripts/upgrade_kill_sweep.py`` counts them too,
-and runs the sweep on databases made by released versions.
+every N. Reads are not counted: a kill before one leaves the same file as a kill
+before the next write.
 """
 
 from __future__ import annotations
@@ -350,14 +349,14 @@ def test_the_splitter_keeps_a_trigger_and_a_quoted_semicolon_whole():
         "PRAGMA foreign_keys = OFF;\nBEGIN TRANSACTION;\n-- a; comment\n"
         "CREATE TABLE t(a DEFAULT ';');\n"
         "CREATE TRIGGER g AFTER INSERT ON t BEGIN DELETE FROM t; SELECT 1; END;\n"
-        "COMMIT;\nPRAGMA foreign_keys = ON;\n-- the end"
+        "COMMIT;\nPRAGMA foreign_keys = ON;\n-- the end\nCREATE TABLE u(b)"
     )
     assert foreign_keys is False
-    assert len(statements) == 2
+    assert len(statements) == 3
     conn = sqlite3.connect(":memory:")
     for statement in statements:
         conn.execute(statement)
-    assert len(conn.execute("SELECT * FROM sqlite_master").fetchall()) == 2
+    assert len(conn.execute("SELECT * FROM sqlite_master").fetchall()) == 3
 
 
 def test_a_stuck_database_with_a_later_row_is_refused(tmp_path):
@@ -387,3 +386,118 @@ def test_a_migration_another_program_just_ran_is_skipped(tmp_path, monkeypatch):
     monkeypatch.setattr(Database, "_pending_migrations", lambda self: stale)
     upgrade(path)
     assert snapshot(path) == before
+
+
+def add_migration_030(tmp_path: Path, monkeypatch, sql: str) -> None:
+    """The shipped migrations plus a made-up 030."""
+    folder = tmp_path / "migrations"
+    shutil.copytree(db_module._find_migrations_dir(), folder)
+    (folder / "030_made_up.sql").write_text(sql, encoding="utf-8")
+    monkeypatch.setattr(db_module, "_find_migrations_dir", lambda: folder)
+
+
+def with_metadata(path: Path) -> Path:
+    """A head database whose watchlist rows have metadata and alerts."""
+    upgrade(filled(path, HEAD, rows=10))
+    conn = sqlite3.connect(path)
+    for row_id in (1, 2, 3):
+        conn.execute(
+            "INSERT INTO watchlist_metadata(watchlist_id, argus_record_id, device_category) "
+            "VALUES (?, ?, 'x')",
+            (row_id, f"made-up-{row_id}"),
+        )
+    conn.execute("UPDATE alerts SET matched_watchlist_id = 1")
+    conn.commit()
+    conn.close()
+    return path
+
+
+def rebuild_watchlist(pragma: str) -> str:
+    """Migration 021 again, with its first line replaced."""
+    sql = next(db_module._find_migrations_dir().glob("021_*imei_tac.sql")).read_text("utf-8")
+    assert sql.count("PRAGMA foreign_keys = OFF;") == 1
+    return sql.replace("PRAGMA foreign_keys = OFF;", pragma)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "PRAGMA foreign_keys = 0;",
+        "PRAGMA foreign_keys = false;",
+        "PRAGMA foreign_keys = no;",
+        "PRAGMA foreign_keys = 'OFF';",
+        "PRAGMA foreign_keys(OFF);",
+        "PRAGMA main.foreign_keys = OFF;",
+        'PRAGMA "foreign_keys" = OFF;',
+        "pragma   Foreign_Keys\n  = /* why */ 0 ;",
+        "-- note\nPRAGMA/**/main./**/FOREIGN_KEYS=off;",
+        "PRAGMA foreign_keys = OFF;\nROLLBACK;",
+        "PRAGMA foreign_keys = OFF;\n /* c */ rollback   transaction ;",
+    ],
+)
+def test_a_migration_the_runner_cannot_honour_changes_nothing(tmp_path, monkeypatch, line):
+    path = with_metadata(tmp_path / "l.db")
+    before = snapshot(path)
+    add_migration_030(tmp_path, monkeypatch, rebuild_watchlist(line))
+    with pytest.raises(RuntimeError, match="030_made_up.sql"):
+        upgrade(path)
+    assert snapshot(path) == before
+    assert stamps(path)[-1] == HEAD
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["PRAGMA foreign_keys = OFF;", "pragma  foreign_keys=off ;", "PRAGMA/**/foreign_keys\n= Off;"],
+)
+def test_off_is_honoured_however_it_is_laid_out(tmp_path, monkeypatch, line):
+    path = with_metadata(tmp_path / "l.db")
+    before = snapshot(path)
+    add_migration_030(tmp_path, monkeypatch, rebuild_watchlist(line))
+    upgrade(path)
+    after = snapshot(path)
+    assert stamps(path)[-1] == 30
+    for table in ("watchlist_metadata", "alerts"):
+        assert after[f"data {table}"] == before[f"data {table}"]
+
+
+def test_every_shipped_migration_file_still_parses():
+    files = sorted(db_module._find_migrations_dir().glob("*.sql"))
+    assert len(files) == 2 * HEAD
+    total = sum(len(db_module._migration_statements(p.read_text("utf-8"))[0]) for p in files)
+    assert total == 182
+
+
+def test_a_stuck_database_with_an_index_of_its_own_is_refused(tmp_path):
+    path = tmp_path / "l.db"
+    old_release_stopped(path, 29, None)
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE INDEX mine ON devices(notes)")
+    conn.close()
+    before = snapshot(path)
+    with pytest.raises(sqlite3.OperationalError, match="Restore a backup"):
+        upgrade(path)
+    assert snapshot(path) == before
+
+
+def test_a_migration_holds_the_write_lock_from_the_start(tmp_path, monkeypatch):
+    """Nobody else may write between what a migration reads and what it writes."""
+    path = filled(tmp_path / "l.db", HEAD - 1)
+    columns = Database._table_column_sets
+    others = []
+
+    def another_writer_arrives(self):
+        if not others:
+            other = sqlite3.connect(path, timeout=0, isolation_level=None)
+            try:
+                other.execute("BEGIN IMMEDIATE")
+                others.append("got the write lock")
+                other.execute("ROLLBACK")
+            except sqlite3.OperationalError as exc:
+                others.append(str(exc))
+            finally:
+                other.close()
+        return columns(self)
+
+    monkeypatch.setattr(Database, "_table_column_sets", another_writer_arrives)
+    upgrade(path)
+    assert others == ["database is locked"]
