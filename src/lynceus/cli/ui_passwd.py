@@ -172,6 +172,14 @@ def _do_remove(path: Path, config) -> int:
 
 
 def _do_set(path: Path, args) -> int:
+    try:
+        return _set_password(path, args)
+    except UnicodeDecodeError:
+        print("lynceus-ui-passwd: password is not valid UTF-8 text", file=sys.stderr)
+        return 1
+
+
+def _set_password(path: Path, args) -> int:
     if args.stdin:
         password = _read_password_from_stdin()
         if not password:

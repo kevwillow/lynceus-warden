@@ -133,7 +133,9 @@ def test_saved_entries_past_the_limits_still_load_list_and_remove(make_client):
     page = client.get("/allowlist")
     assert page.status_code == 200
     keys = [html.unescape(k) for k in re.findall(r'name="entry_keys" value="([^"]*)"', page.text)]
-    assert sorted(keys) == sorted(f"ssid:{p}" for p in patterns)
+    # A line break is escaped; a browser would rewrite it on the way back.
+    written = [f"ssid:{'L' * 200}", "ssid:bell\x07name", "ssid%:two%000alines"]
+    assert sorted(keys) == sorted(written)
 
     resp = client.post(
         "/allowlist/bulk_remove",

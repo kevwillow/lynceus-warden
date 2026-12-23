@@ -38,10 +38,12 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 import pytest
+import yaml
 
 from lynceus import kismet
 from lynceus.config import Config, CoObservationConfig
@@ -234,6 +236,18 @@ def _chromium_executable() -> str | None:
     return None
 
 
+def _note_console_error(message, sink: list[str]) -> None:
+    """Keep console errors, except the icon that full Chromium asks for by itself.
+
+    The site has no `/favicon.ico`. The headless shell does not request one.
+    """
+    if message.type != "error":
+        return
+    if urllib.parse.urlparse(message.location.get("url", "")).path == "/favicon.ico":
+        return
+    sink.append(message.text)
+
+
 @contextlib.contextmanager
 def _serve(app):
     """Run an app on a real socket, and refuse to yield until it is up."""
@@ -380,7 +394,7 @@ def crawl(_served_ui):
             js_errors: list[str] = []
             page.on(
                 "console",
-                lambda m, sink=js_errors: sink.append(m.text) if m.type == "error" else None,
+                lambda m, sink=js_errors: _note_console_error(m, sink),
             )
             page.on("pageerror", lambda exc, sink=js_errors: sink.append(str(exc)))
             page.add_init_script(
@@ -743,7 +757,7 @@ def co_observation_page(_served_ui_with_co_observation):
         js_errors: list[str] = []
         page.on(
             "console",
-            lambda m, sink=js_errors: sink.append(m.text) if m.type == "error" else None,
+            lambda m, sink=js_errors: _note_console_error(m, sink),
         )
         page.on("pageerror", lambda exc, sink=js_errors: sink.append(str(exc)))
         page.add_init_script(
@@ -883,7 +897,7 @@ def login_journey(_served_ui_with_auth):
         js_errors: list[str] = []
         page.on(
             "console",
-            lambda m, sink=js_errors: sink.append(m.text) if m.type == "error" else None,
+            lambda m, sink=js_errors: _note_console_error(m, sink),
         )
         page.on("pageerror", lambda exc, sink=js_errors: sink.append(str(exc)))
         page.add_init_script(
@@ -1161,3 +1175,57 @@ def test_settings_does_not_scroll_sideways_on_a_phone(_isolated_home, tmp_path, 
     assert width <= PHONE_WIDTH, f"/settings is {width}px wide on a {PHONE_WIDTH}px screen"
     assert not cut_off, f"text runs off the screen or is clipped: {cut_off}"
     assert value_width >= 100, f"the long label left its value {value_width}px"
+
+
+def test_every_allowlist_entry_can_be_removed_with_its_checkbox(_isolated_home, tmp_path):
+    """A browser rewrites line breaks and NUL in the form values it sends."""
+    entries = [
+        ("12:34:56:dd:ee:01", "mac"),
+        ("12:34:56", "oui"),
+        ("12:34:56:d/28", "mac_range"),
+        ("0000fd5a-0000-1000-8000-00805f9b34fb", "ble_uuid"),
+        ("004c", "ble_manufacturer_id"),
+        ("MADEUP1", "drone_id_prefix"),
+        ("Made Up\nLamp", "ble_local_name"),
+        ("a\nb", "ssid"),
+        ("a\rb", "ssid"),
+        ("a\r\nb", "ssid"),
+        ("a\x00b", "ssid"),
+    ]
+    allowlist = tmp_path / "allowlist.yaml"
+    allowlist.write_text("entries: []\n", encoding="utf-8")
+    ui_file = tmp_path / "allowlist_ui.yaml"
+    ui_file.write_text(
+        yaml.safe_dump({"entries": [{"pattern": p, "pattern_type": t} for p, t in entries]}),
+        encoding="utf-8",
+    )
+    config = Config(db_path=str(tmp_path / "browser.db"), allowlist_path=str(allowlist))
+    db = Database(config.db_path)
+    db.ensure_location("default", "Default")
+
+    def saved():
+        data = yaml.safe_load(ui_file.read_text(encoding="utf-8"))
+        return [(e["pattern"], e["pattern_type"]) for e in data["entries"]]
+
+    def remove(page, indexes):
+        boxes = page.locator("input[name=entry_keys]")
+        for i in indexes:
+            boxes.nth(i).check()
+        with page.expect_navigation():
+            page.click("text=Remove selected")
+
+    assert saved() == entries
+    try:
+        with _serve(create_app(config, db)) as base, _sync_playwright()() as pw:
+            browser = pw.chromium.launch(executable_path=_chromium_executable())
+            page = browser.new_page()
+            page.goto(base + "/allowlist")
+            # One of the three that differ only in the line break.
+            remove(page, [entries.index(("a\r\nb", "ssid"))])
+            left = [e for e in entries if e != ("a\r\nb", "ssid")]
+            assert saved() == left
+            remove(page, range(len(left)))
+            assert saved() == []
+            browser.close()
+    finally:
+        db.close()
