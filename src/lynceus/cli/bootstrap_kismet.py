@@ -64,10 +64,12 @@ import http.client
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from collections.abc import Callable, Iterable
@@ -91,6 +93,8 @@ KISMET_KEYRING_PATH = Path("/usr/share/keyrings/kismet-archive-keyring.gpg")
 KISMET_SOURCES_LIST_PATH = Path("/etc/apt/sources.list.d/kismet.list")
 KISMET_PACKAGE = "kismet"
 KISMET_GROUP = "kismet"
+#: Checking one small key takes well under a second, even on a slow Pi.
+GPG_TIMEOUT_SECONDS = 60
 # Candidate directories Kismet may have laid down its config under,
 # probed in order. /etc/kismet/ is the apt-package convention;
 # /usr/local/etc/kismet/ is what Kismet's own build-from-source
@@ -507,22 +511,51 @@ def _download_kismet_gpg_key(url: str = KISMET_GPG_KEY_URL) -> bytes:
         ) from exc
 
 
+def _exit_on_sigterm(signum: int, _frame) -> None:
+    # A second one must not cut short the cleanup the first began.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise SystemExit(128 + signum)
+
+
 def _gpg(args: list[str], data: bytes) -> subprocess.CompletedProcess[bytes]:
     """Run gpg on ``data`` with a throwaway home, so root's keyring is not
     touched. /tmp keeps the path short enough for gpg's sockets.
+
+    The home is removed however this ends. A plain SIGTERM would skip that,
+    so for as long as gpg runs it is turned into an exit; ``subprocess.run``
+    kills gpg on the way out, as it does on Ctrl+C and on the time limit.
+    ``--no-autostart`` keeps gpg from starting an agent that would outlive it.
     """
-    with tempfile.TemporaryDirectory(prefix="lk-", dir="/tmp") as home:
-        try:
-            return subprocess.run(
-                ["gpg", "--homedir", home, "--batch", *args],
-                input=data,
-                capture_output=True,
-                check=False,
-            )
-        except OSError as exc:
-            raise BootstrapError(
-                f"could not run gpg: {exc}. Install it first: sudo apt install gnupg"
-            ) from exc
+    catch_sigterm = (
+        threading.current_thread() is threading.main_thread()
+        and signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+    )
+    if catch_sigterm:
+        signal.signal(signal.SIGTERM, _exit_on_sigterm)
+    try:
+        with tempfile.TemporaryDirectory(prefix="lk-", dir="/tmp") as home:
+            try:
+                return subprocess.run(
+                    ["gpg", "--homedir", home, "--batch", "--no-autostart", *args],
+                    input=data,
+                    capture_output=True,
+                    check=False,
+                    timeout=GPG_TIMEOUT_SECONDS,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise BootstrapError(
+                    f"gpg did not finish within {GPG_TIMEOUT_SECONDS} seconds, "
+                    f"so it was stopped.\n"
+                    f"  Action: check that `gpg --version` answers and that /tmp "
+                    f"has free space, then re-run."
+                ) from exc
+            except OSError as exc:
+                raise BootstrapError(
+                    f"could not run gpg: {exc}. Install it first: sudo apt install gnupg"
+                ) from exc
+    finally:
+        if catch_sigterm:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
 
 def _key_problem(key: bytes) -> str | None:
