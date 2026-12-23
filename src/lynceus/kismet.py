@@ -9,6 +9,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from http.cookiejar import DefaultCookiePolicy
 from typing import Any, Literal
 
 import requests
@@ -1068,6 +1069,9 @@ class KismetClient:
         # tick. Auth (4xx) failures are caller's problem — retrying won't
         # change the answer — so they are NOT in status_forcelist.
         self._session = requests.Session()
+        # Cookies a reply sets are not kept, so none is ever sent back. The API
+        # key cookie is passed with each request.
+        self._session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
         # A name and password in the URL become the session's login, so that no
         # request URL, and so no error or log line, holds them. requests sends
         # the same Authorization header either way.
