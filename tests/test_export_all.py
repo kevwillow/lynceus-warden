@@ -1198,3 +1198,8 @@ def test_both_ends_of_the_dates_still_export(db, tmp_path, capsys, value):
     assert cli.main(["--db", str(tmp_path / "x.db"), "--out", str(tmp_path / "out")]) == 0, (
         capsys.readouterr().err
     )
+
+
+def test_an_empty_folder_left_behind_is_not_called_an_export(tmp_path):
+    (tmp_path / ".lynceus-export-2025-12-31-abc123" / "old").mkdir(parents=True)
+    assert export_all.kept_exports(tmp_path) == []
