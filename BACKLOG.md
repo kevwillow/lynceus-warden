@@ -1659,8 +1659,6 @@ the ntfy non-ASCII crash (#300), `?token=` in the Referer (#301).
 - **Most reads on the shared sqlite3 connection take no lock** (`db.py`, e.g. `iter_watchlist_filtered`).
   Writes and a few reads (`_count_matching`, `list_retryable_alerts`) take `self._lock`. Python's sqlite3 here is serialized (`threadsafety` 3), so no crash;
   a read can see another thread's uncommitted unit. Fix with thread-local connections in WAL mode.
-- **`KismetClient.get_devices_since` has no payload or record ceiling.** A broken or hostile Kismet
-  can make the daemon parse an unbounded response.
 - **`sightings_retention_days` defaults to `None`** (`config.py`): sightings grow forever unless
   the operator sets it. A default changes what existing installs keep. Kev's call.
 - **`systemd/lynceus.service` has no `MemoryMax`/`CPUQuota`**; `deploy/lynceus.service` has them.
@@ -1719,6 +1717,21 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
 - **BLE bridge at stop.** A watchful escalation held back is sent only when the device is seen again.
   A held-back send uses an attempt, so an alert with 3 failed attempts is never pushed. A long
   database lock can lose devices with no log line.
+
+## Kismet reply limit (2026-12-22)
+
+- **An install whose Kismet reply is over 64 MiB stays blind until someone acts.** Options: after a
+  few such replies ask only for the last poll interval and log the gap, or ask Kismet for only the
+  fields Lynceus uses.
+- **`MemoryMax=256M` in `deploy/lynceus.service` is passed by a reply of about 35 MB** (an estimate),
+  well under the 64 MiB limit. The unit `install.sh` installs has no memory limit. Measure a real
+  reply, then change the unit, the limit, or ask Kismet for fewer fields.
+- **An endless 502, 503 or 504 body from Kismet** is read by urllib3 before each retry, so that poll
+  hangs.
+- **`pyproject.toml` allows an old urllib3, which weakens the reply limit.** `urllib3>=2.6.0` would fix
+  it, and needs the lock files made again.
+- **`health_check` and `list_sources` have no reply size limit**, and no request to Kismet has a total
+  time limit.
 
 ## Full export and GPS with every sighting (2026-12-21)
 

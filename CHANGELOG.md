@@ -93,6 +93,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tried again on the next flush. A locked database costs it nothing; after three
   other failures it is given up. A hanging ntfy no longer costs devices at stop:
   no push starts more than 3 seconds after the bridge is told to stop.
+- A Kismet device reply over 64 MiB (after decompression) is now refused: the
+  poll fails and is retried from the same point, instead of using up memory. If
+  it keeps happening, restart Kismet or clear its device list.
 
 ### Changed
 
