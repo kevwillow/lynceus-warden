@@ -20,7 +20,7 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SYSTEMD_SRC_DIR="$SCRIPT_DIR/systemd"
 SYSTEMD_DEST_DIR="/etc/systemd/system"
 
@@ -320,12 +320,11 @@ create_symlinks() {
 
 remove_symlinks() {
     local bindir="$1"
-    local remover="${2:-run}"  # run, or try_remove to carry on after a failure
     log "Removing $bindir symlinks for: ${CONSOLE_SCRIPTS[*]}"
     local script
     for script in "${CONSOLE_SCRIPTS[@]}"; do
         if [[ -L "$bindir/$script" || -e "$bindir/$script" ]]; then
-            "$remover" rm -f "$bindir/$script"
+            run rm -f "$bindir/$script"
         fi
     done
 }
@@ -340,9 +339,38 @@ LEFT=()
 FAILED=()
 
 # try_remove <command...> <path>: like run, but a failure is remembered
-# instead of ending the script halfway.
+# instead of ending the script halfway. A path that is gone anyway, such as
+# one another uninstall removed first, is not left over.
 try_remove() {
-    run "$@" || LEFT+=("${!#}")
+    if ! run "$@"; then
+        local path="${!#}"
+        if [[ -e "$path" || -L "$path" ]]; then
+            LEFT+=("$path")
+        fi
+    fi
+}
+
+# Names and link targets read from the disk are printed quoted.
+quoted() { printf '%q' "$1"; }
+
+# Removes a command only when it is our link into the venv.
+remove_system_symlinks() {
+    log "Removing $SYSTEM_BIN_DIR symlinks for: ${CONSOLE_SCRIPTS[*]}"
+    local script path
+    for script in "${CONSOLE_SCRIPTS[@]}"; do
+        path="$SYSTEM_BIN_DIR/$script"
+        if [[ -L "$path" ]]; then
+            if [[ "$(readlink -- "$path")" == "$SYSTEM_VENV/bin/$script" ]]; then
+                try_remove rm -f "$path"
+            else
+                log "Leaving $path, a link to $(quoted "$(readlink -- "$path")"), not to the venv."
+            fi
+        elif [[ -f "$path" ]]; then
+            log "Leaving $path, it is not our link. If pip put it there, 'pip uninstall lynceus-warden' may be what you need."
+        elif [[ -e "$path" ]]; then
+            log "Leaving $path, it is not our link."
+        fi
+    done
 }
 
 try_systemctl() {
@@ -360,18 +388,50 @@ report_problems() {
     fi
 }
 
+# Prints "PID (name)" for each live process among the PIDs given.
+live_processes() {
+    local pid key value name state list=""
+    for pid in "$@"; do
+        [[ -e "/proc/$pid" ]] || continue  # it has ended
+        name="" state=""
+        if [[ -r "/proc/$pid/status" ]]; then
+            while read -r key value; do
+                case "$key" in
+                    Name:) name="$value" ;;
+                    State:) state="$value" ;;
+                esac
+            done < "/proc/$pid/status" || true
+        fi
+        # A zombie cannot write and cannot be killed.
+        [[ "$state" == Z* ]] && continue
+        list+="${list:+, }$pid ($(quoted "$name"))"
+    done
+    printf '%s' "$list"
+}
+
 # A running Lynceus writes in the folders we delete, so nothing is removed
 # while a process of its account is left.
 require_stopped() {
     id -u lynceus >/dev/null 2>&1 || return 0
+    local unchecked=""
     if ! command -v pgrep >/dev/null 2>&1; then
-        log "pgrep is not installed, so it was not checked whether Lynceus is still running."
+        unchecked="pgrep is not installed"
+    elif [[ ! -e /proc/self ]]; then
+        unchecked="/proc is not mounted"  # pgrep would find nothing
+    fi
+    if [[ -n "$unchecked" ]]; then
+        log "$unchecked, so it was not checked whether Lynceus is still running."
         return 0
     fi
-    local pids status=0 found
+    local pids status=0 live="" found
     pids="$(pgrep -u lynceus)" || status=$?
     case "$status" in
-        0) found="Lynceus is still running (PIDs: ${pids//$'\n'/ })." ;;
+        0)
+            # shellcheck disable=SC2086  # one argument for each PID
+            live="$(live_processes $pids)"
+            [[ -n "$live" ]] || return 0
+            found="A process of the lynceus account is still running: $live."
+            ;;
         1) return 0 ;;  # no such process
         *) found="Could not check whether Lynceus is still running (pgrep failed)." ;;
     esac
@@ -382,12 +442,14 @@ require_stopped() {
     report_problems
     err "$found"
     err "Nothing more was removed."
-    err "Lynceus is still running. Stop it, then run this again."
+    if [[ -n "$live" ]]; then
+        err "Stop it, then run this again."
+    fi
     exit 1
 }
 
 remove_link() {
-    log "$1 is a link to $(readlink -- "$1"). Removing the link, not what it points at."
+    log "$1 is a link to $(quoted "$(readlink -- "$1")"). Removing the link, not what it points at."
     try_remove rm -f "$1"
 }
 
@@ -411,6 +473,7 @@ remove_prefix_if_empty() {
         return 0
     fi
     local entry found=()
+    shopt -u failglob  # an empty folder is not an error
     for entry in "$SYSTEM_PREFIX"/* "$SYSTEM_PREFIX"/.[!.]* "$SYSTEM_PREFIX"/..?*; do
         [[ -e "$entry" || -L "$entry" ]] || continue
         # A dry run removed nothing, so skip the venv the real run removes.
@@ -424,7 +487,7 @@ remove_prefix_if_empty() {
         try_remove rmdir "$SYSTEM_PREFIX"
     else
         log "Leaving $SYSTEM_PREFIX, it is not empty:"
-        printf '  %s\n' "${found[@]}"
+        printf '  %q\n' "${found[@]}"
     fi
 }
 
@@ -557,7 +620,7 @@ install_system() {
 
     if ! id -u lynceus >/dev/null 2>&1; then
         log "Creating system user 'lynceus'."
-        run useradd --system --no-create-home --shell /usr/sbin/nologin lynceus
+        run useradd --system --user-group --no-create-home --shell /usr/sbin/nologin lynceus
     fi
 
     run mkdir -p "$SYSTEM_PREFIX"
@@ -679,12 +742,12 @@ uninstall_system() {
     done
     try_systemctl daemon-reload
 
-    remove_symlinks "$SYSTEM_BIN_DIR" try_remove
+    remove_system_symlinks
 
     log "Removing venv at $SYSTEM_VENV (if present)."
     if [[ -L "$SYSTEM_PREFIX" ]]; then
         # The path to the venv goes through the link, so leave it there.
-        log "$SYSTEM_PREFIX is a link to $(readlink -- "$SYSTEM_PREFIX"). The venv there is not removed."
+        log "$SYSTEM_PREFIX is a link to $(quoted "$(readlink -- "$SYSTEM_PREFIX")"). The venv there is not removed."
     else
         remove_tree "$SYSTEM_VENV"
     fi

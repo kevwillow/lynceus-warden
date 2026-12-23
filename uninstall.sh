@@ -13,7 +13,7 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_SH="$SCRIPT_DIR/install.sh"
 
 USER_VENV_MARKER="$HOME/.local/share/lynceus/.venv"
@@ -30,6 +30,10 @@ Reverses a Lynceus install. With no scope flag, auto-detects by
 looking for the venv marker directory:
   --user   marker: ~/.local/share/lynceus/.venv
   --system marker: /opt/lynceus/.venv
+
+Run as root, a system install also counts when any of these exists:
+/opt/lynceus, a lynceus systemd unit, /etc/lynceus, /var/lib/lynceus or
+/var/log/lynceus. So an uninstall that stopped halfway can be finished.
 
 If both markers are present, refuses to guess and asks the operator
 to pass --user or --system explicitly. If neither is present, prints
@@ -90,11 +94,29 @@ if [[ -z "$SCOPE" ]]; then
     system_present=0
     [[ -d "$USER_VENV_MARKER" ]]   && user_present=1
     [[ -d "$SYSTEM_VENV_MARKER" ]] && system_present=1
+    system_found="$SYSTEM_VENV_MARKER"
+
+    # As root, what an uninstall left behind counts too: the venv goes first,
+    # and without this the next run would take the user install instead.
+    if [[ "$system_present" -eq 0 && "$(id -u)" -eq 0 ]]; then
+        for path in /opt/lynceus \
+                    /etc/systemd/system/lynceus.service \
+                    /etc/systemd/system/lynceus-ui.service \
+                    /etc/systemd/system/lynceus-refresh.timer \
+                    /etc/systemd/system/lynceus-refresh.service \
+                    /etc/lynceus /var/lib/lynceus /var/log/lynceus; do
+            if [[ -e "$path" || -L "$path" ]]; then
+                system_present=1
+                system_found="$path"
+                break
+            fi
+        done
+    fi
 
     if [[ "$user_present" -eq 1 && "$system_present" -eq 1 ]]; then
         err "Both --user and --system installs detected:"
         err "  $USER_VENV_MARKER"
-        err "  $SYSTEM_VENV_MARKER"
+        err "  $system_found"
         err ""
         err "Re-run with --user or --system to pick one explicitly."
         exit 2
