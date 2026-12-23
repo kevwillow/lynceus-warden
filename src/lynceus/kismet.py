@@ -912,6 +912,44 @@ def _parse_kismet_device(
         return None
 
 
+#: Largest device reply that is read, counted after decompression. Parsing 60 MB
+#: of records takes several hundred MB of memory, so more would not help a Pi.
+KISMET_REPLY_MAX_BYTES = 64 * 1024 * 1024
+
+
+class KismetReplyTooLarge(requests.RequestException):
+    """The device reply is over KISMET_REPLY_MAX_BYTES, so the poll fails."""
+
+    def __init__(self, read: int) -> None:
+        super().__init__(
+            f"Kismet reply is over the {KISMET_REPLY_MAX_BYTES} byte limit "
+            f"(stopped after reading {read} bytes)"
+        )
+
+
+def _refuse_redirect(response: requests.Response, **_: Any) -> None:
+    # requests reads a redirect's whole body, with no limit, before max_redirects
+    # refuses it. A response hook runs first.
+    if response.is_redirect:
+        response.close()
+        raise requests.TooManyRedirects("Exceeded 0 redirects.", response=response)
+
+
+def _read_limited(response: requests.Response) -> bytearray:
+    # length_remaining is urllib3's reading of Content-Length. It counts the bytes
+    # on the wire, so it can only refuse early. The count below decides.
+    if (response.raw.length_remaining or 0) > KISMET_REPLY_MAX_BYTES:
+        raise KismetReplyTooLarge(0)
+    body = bytearray()
+    for chunk in response.iter_content(64 * 1024):
+        body += chunk
+        if len(body) > KISMET_REPLY_MAX_BYTES:
+            read = len(body)
+            del body[:]  # the traceback keeps this frame alive
+            raise KismetReplyTooLarge(read)
+    return body
+
+
 class KismetClient:
     def __init__(self, base_url: str, api_key: str | None = None, timeout: float = 10.0) -> None:
         self.base_url = base_url.rstrip("/")
@@ -954,9 +992,7 @@ class KismetClient:
         kwargs: dict[str, Any] = {"timeout": self.timeout}
         if self.api_key:
             kwargs["cookies"] = {"KISMET": self.api_key}
-        response = self._session.get(url, **kwargs)
-        response.raise_for_status()
-        data = response.json()
+        data = self._get_limited_json(url, kwargs)
         if not isinstance(data, list):
             raise ValueError(f"expected list response, got {type(data).__name__}")
         results: list[DeviceObservation] = []
@@ -975,6 +1011,15 @@ class KismetClient:
                 continue
             results.append(obs)
         return results
+
+    def _get_limited_json(self, url: str, kwargs: dict[str, Any]) -> Any:
+        hooks = {"response": _refuse_redirect}
+        with self._session.get(url, stream=True, hooks=hooks, **kwargs) as response:
+            response.raise_for_status()
+            # Hand the bytes back to requests, so json() picks the encoding and
+            # raises the same errors as for a reply it read itself.
+            response._content = _read_limited(response)
+            return response.json()
 
     def health_check(self) -> dict:
         url = f"{self.base_url}/system/status.json"
