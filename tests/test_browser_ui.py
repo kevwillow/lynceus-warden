@@ -1109,7 +1109,8 @@ LONG_RULE_NAME = "shadow_rule_with_a_very_long_name_and_no_spaces"
 CUT_OFF_JS = """() => {
     const screen = document.documentElement.clientWidth;
     const out = [];
-    for (const el of document.querySelectorAll('.settings-card :is(dd, dt, code, p, li, small, label, button, summary, span)')) {
+    const texts = 'dd, dt, code, p, li, small, label, button, summary, span';
+    for (const el of document.querySelectorAll(`.settings-card :is(${texts})`)) {
         if (!el.checkVisibility()) continue;
         const range = document.createRange();
         range.selectNodeContents(el);
