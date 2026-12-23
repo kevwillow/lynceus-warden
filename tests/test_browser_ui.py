@@ -38,6 +38,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -235,6 +236,18 @@ def _chromium_executable() -> str | None:
     return None
 
 
+def _note_console_error(message, sink: list[str]) -> None:
+    """Keep console errors, except the icon that full Chromium asks for by itself.
+
+    The site has no `/favicon.ico`. The headless shell does not request one.
+    """
+    if message.type != "error":
+        return
+    if urllib.parse.urlparse(message.location.get("url", "")).path == "/favicon.ico":
+        return
+    sink.append(message.text)
+
+
 @contextlib.contextmanager
 def _serve(app):
     """Run an app on a real socket, and refuse to yield until it is up."""
@@ -381,7 +394,7 @@ def crawl(_served_ui):
             js_errors: list[str] = []
             page.on(
                 "console",
-                lambda m, sink=js_errors: sink.append(m.text) if m.type == "error" else None,
+                lambda m, sink=js_errors: _note_console_error(m, sink),
             )
             page.on("pageerror", lambda exc, sink=js_errors: sink.append(str(exc)))
             page.add_init_script(
@@ -744,7 +757,7 @@ def co_observation_page(_served_ui_with_co_observation):
         js_errors: list[str] = []
         page.on(
             "console",
-            lambda m, sink=js_errors: sink.append(m.text) if m.type == "error" else None,
+            lambda m, sink=js_errors: _note_console_error(m, sink),
         )
         page.on("pageerror", lambda exc, sink=js_errors: sink.append(str(exc)))
         page.add_init_script(
@@ -884,7 +897,7 @@ def login_journey(_served_ui_with_auth):
         js_errors: list[str] = []
         page.on(
             "console",
-            lambda m, sink=js_errors: sink.append(m.text) if m.type == "error" else None,
+            lambda m, sink=js_errors: _note_console_error(m, sink),
         )
         page.on("pageerror", lambda exc, sink=js_errors: sink.append(str(exc)))
         page.add_init_script(

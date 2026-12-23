@@ -25,7 +25,7 @@ from lynceus.config import Config
 from lynceus.db import Database
 from lynceus.webui import auth
 from lynceus.webui.app import create_app
-from lynceus.webui.credentials import write_credentials
+from lynceus.webui.credentials import load_credentials, write_credentials
 from lynceus.webui.csrf import (
     CSRF_COOKIE_NAME,
     CSRF_FORM_FIELD,
@@ -418,3 +418,69 @@ def test_an_expired_entry_that_is_not_utf8_still_renders(make_client):
     page = client.get("/allowlist")
     assert page.status_code == 200
     assert "disagrees" in page.text
+
+
+@pytest.mark.parametrize(
+    "plain,other",
+    [("a%0041", "aA"), ("50%0025", "50%"), ("x%000ay", "x\ny")],
+)
+def test_a_value_from_an_older_page_is_taken_as_written(make_client, plain, other):
+    client = make_client(
+        entries=[{"pattern": p, "pattern_type": "ssid"} for p in (plain, other)]
+    )
+    resp = client.post(
+        "/allowlist/bulk_remove",
+        data={CSRF_FORM_FIELD: _token(client), "entry_keys": f"ssid:{plain}"},
+    )
+    assert resp.status_code == 303
+    assert _saved(client) == [other]
+
+
+def test_a_surrogate_does_not_stand_for_a_question_mark(make_client, monkeypatch):
+    client = make_client(password=True)
+    write_credentials(
+        client.app.state.config.resolved_ui_auth_path(),
+        auth.hash_password("correct horse?battery"),
+    )
+    client.app.state.credentials = load_credentials(
+        client.app.state.config.resolved_ui_auth_path()
+    )
+    counted = []
+    real = client.app.state.login_limiter.record_failure
+    monkeypatch.setattr(
+        client.app.state.login_limiter,
+        "record_failure",
+        lambda who: counted.append(who) or real(who),
+    )
+
+    resp = _multipart(client, "/login", {"password": b"correct horse" + BAD + b"battery"})
+
+    assert resp.status_code == 401
+    assert len(counted) == 1
+
+
+# --- the request token -------------------------------------------------------
+
+
+@pytest.mark.parametrize("path", ["/login", "/allowlist/add"])
+def test_a_wrong_header_token_is_refused(make_client, path):
+    client = make_client(password=path == "/login")
+    _token(client)
+    resp = client.post(
+        path,
+        data={"password": "x", "pattern": "Cafe", "pattern_type": "ssid"},
+        headers={CSRF_HEADER_NAME: "not-the-token"},
+    )
+    assert resp.status_code == 403
+    assert _saved(client) == []
+
+
+@pytest.mark.parametrize("path", ["/login", "/allowlist/add"])
+def test_a_form_token_under_another_content_type_is_refused(make_client, path):
+    client = make_client(password=path == "/login")
+    body = urlencode(
+        {CSRF_FORM_FIELD: _token(client), "pattern": "Cafe", "pattern_type": "ssid"}
+    )
+    resp = client.post(path, content=body, headers={"content-type": "text/plain"})
+    assert resp.status_code == 403
+    assert _saved(client) == []

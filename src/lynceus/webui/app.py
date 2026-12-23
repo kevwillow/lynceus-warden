@@ -583,8 +583,24 @@ def _encode_entry_pattern(pattern: str) -> str:
     return _ENTRY_KEY_UNSAFE.sub(lambda m: f"%{ord(m[0]):04x}", pattern)
 
 
-def _decode_entry_pattern(value: str) -> str:
-    return re.sub("%([0-9a-f]{4})", lambda m: chr(int(m[1], 16)), value)
+def _entry_key(pattern_type: str, pattern: str) -> str:
+    """The checkbox value. A "%" after the type marks an escaped pattern."""
+    encoded = _encode_entry_pattern(pattern)
+    mark = "%" if encoded != pattern else ""
+    return f"{pattern_type}{mark}:{encoded}"
+
+
+def _parse_entry_key(value: str) -> tuple[str, str]:
+    """``(pattern_type, pattern)``, either of them empty for a malformed value.
+
+    A value without the mark is taken as written: a page loaded before patterns
+    were escaped sends it that way.
+    """
+    pattern_type, _, pattern = value.partition(":")
+    if pattern_type.endswith("%"):
+        pattern_type = pattern_type[:-1]
+        pattern = re.sub("%([0-9a-f]{4})", lambda m: chr(int(m[1], 16)), pattern)
+    return pattern_type, pattern
 
 
 def _printable(text: str) -> str:
@@ -663,9 +679,7 @@ def _filter_allowlist_entries(
                 "source": src,
                 "status": status_label,
                 "composite_key": (
-                    f"{entry.pattern_type}:{_encode_entry_pattern(entry.pattern)}"
-                    if src == "ui"
-                    else None
+                    _entry_key(entry.pattern_type, entry.pattern) if src == "ui" else None
                 ),
             }
         )
@@ -7201,13 +7215,13 @@ def create_app(
             )
         keys: list[tuple[str, str]] = []
         for ek in entry_keys:
-            ptype, sep, pat = ek.partition(":")
-            if not sep or not ptype or not pat:
+            ptype, pat = _parse_entry_key(ek)
+            if not ptype or not pat:
                 raise HTTPException(
                     status_code=400,
                     detail=f"malformed entry_key: {ek!r}",
                 )
-            keys.append((_decode_entry_pattern(pat), ptype))
+            keys.append((pat, ptype))
         try:
             tagged = load_allowlist_with_source(
                 app.state.config.allowlist_path,
