@@ -63,11 +63,24 @@ def login_notes(
     shown = url_without_password(stored)
     stored_login = shown != stored
     return {
+        "stored_shown": shown,
         "login_note": stored_login and not ticked and box in (None, shown),
         "stored_login": stored_login,
         "remove_ticked": ticked,
         "retype_login": url_without_password(typed) != typed,
     }
+
+
+#: Said when the form was filled in before the stored address changed.
+ADDRESS_CHANGED = "The address has changed since this page was opened. Check it and submit again."
+
+
+def form_is_old(shown_url: str | None, stored: str) -> bool:
+    """True when a form's hidden field names an address no longer stored.
+
+    None means the form carried no such field.
+    """
+    return shown_url is not None and shown_url != url_without_password(stored)
 
 
 def submitted_url(typed: str, stored: str, *, remove_login: bool = False) -> str:

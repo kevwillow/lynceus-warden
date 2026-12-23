@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import re
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,10 @@ def _page(name):
             def post(self, url, **extra):
                 data = {field: url, "_csrf": csrf, **extra}
                 return web.post(f"/step/{step}?token={TOKEN}", data=data)
+
+            def shown_field(self):
+                """What a browser sends back for the hidden field of the page as it is now."""
+                return re.search(r'name="shown_url" value="([^"]*)"', self.get())[1]
 
             def get(self):
                 return web.get(f"/step/{step}").text
@@ -202,3 +207,43 @@ def test_that_refusal_keeps_the_stored_ntfy_topic():
         page.post(AFTER_HOST)
         assert page.accepts(SHOWN) == STORED
         assert page.answers()["ntfy_topic"] == "lynceus-made-up-topic"
+
+
+CHANGED = "The address has changed since this page was opened."
+
+
+@pytest.mark.parametrize("name", PAGES)
+@pytest.mark.parametrize("first", [STORED, SHOWN, None], ids=["login", "no-login", "nothing"])
+@pytest.mark.parametrize("submit", ["unchanged", "typed", "remove", "empty"])
+def test_a_form_showing_an_old_address_stores_nothing(name, first, submit):
+    newer = f"http://watcher:{PASSWORD}@other.invalid:2501"
+    with _page(name) as page:
+        if first:
+            page.accepts(first)
+        old = page.shown_field()
+        assert old == (SHOWN if first else "")
+        page.accepts(newer)  # as from a second tab
+        url = {"unchanged": SHOWN, "typed": "http://third.invalid", "empty": ""}.get(submit, SHOWN)
+        extra = {"remove_login": "on"} if submit == "remove" else {}
+        resp = page.post(url, shown_url=old, **extra)
+        assert resp.status_code == 200 and CHANGED in resp.text
+        assert 'value="http://other.invalid:2501"' in resp.text
+        assert PASSWORD not in resp.text
+        assert page.stored() == newer
+        # The page just shown is up to date, so it can be submitted.
+        assert page.accepts("http://other.invalid:2501", shown_url=page.shown_field()) == newer
+
+
+@pytest.mark.parametrize("name", PAGES)
+def test_a_form_showing_the_stored_address_is_accepted(name):
+    with _page(name) as page:
+        page.accepts(STORED)
+        assert page.accepts(SHOWN, shown_url=page.shown_field()) == STORED
+
+
+@pytest.mark.parametrize("name", PAGES)
+def test_the_error_page_carries_the_stored_address_too(name):
+    with _page(name) as page:
+        page.accepts(STORED)
+        bad = page.post("ftp://pi.invalid", shown_url=SHOWN)
+        assert f'name="shown_url" value="{SHOWN}"' in bad.text

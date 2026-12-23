@@ -32,7 +32,9 @@ from lynceus.cli.setup import (
     probe_ntfy,
 )
 from lynceus.redact import (
+    ADDRESS_CHANGED,
     address_problem,
+    form_is_old,
     login_notes,
     redact_topic_in_url,
     submitted_url,
@@ -147,6 +149,16 @@ async def ntfy_url_post(request: Request) -> HTMLResponse:
     form = await request.form()
     ntfy_url = (form.get("ntfy_url") or "").strip()
     stored = session.answers.get("ntfy_url", "")
+    if form_is_old(form.get("shown_url"), stored):
+        return _render(
+            request,
+            "ntfy_url.html",
+            step_index=7,
+            ntfy_url=url_without_password(stored),
+            **login_notes(stored),
+            default_broker=DEFAULT_NTFY_BROKER,
+            error=ADDRESS_CHANGED,
+        )
     ticked = "remove_login" in form
     ntfy_url = submitted_url(ntfy_url, stored, remove_login=ticked)
     if not ntfy_url:
