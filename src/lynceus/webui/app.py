@@ -13,6 +13,7 @@ import logging
 import math
 import sqlite3
 import time
+import unicodedata
 from pathlib import Path
 from typing import Annotated, Any
 from typing import get_args as _typing_get_args
@@ -1008,7 +1009,9 @@ def _safe_redirect_target(request: Request, default: str) -> str:
         return "/alerts"
     if path.startswith("/alerts/"):
         suffix = path[len("/alerts/") :]
-        if suffix.isdigit() and int(suffix) >= 1:
+        # isdigit() alone passes characters int() refuses, and int() raises
+        # on very long input. 18 digits always fits SQLite's integer.
+        if suffix.isascii() and suffix.isdigit() and len(suffix) <= 18 and int(suffix) >= 1:
             return path
     return default
 
@@ -7039,6 +7042,27 @@ def create_app(
                 add_error=f"invalid pattern_type: {pattern_type!r}.",
                 http_status=400,
             )
+        # Checked here and not in AllowlistEntry: the model also loads saved
+        # files, where one refused entry would fail the whole load.
+        pattern_error = None
+        # Not isprintable(): it refuses some valid emoji names.
+        if any(unicodedata.category(ch) in ("Cc", "Zl", "Zp") for ch in pattern_stripped):
+            pattern_error = "pattern must not contain control characters or line breaks."
+        elif pattern_type == "ssid":
+            # An SSID is 32 bytes at most. The matcher compares with Kismet's
+            # display name, which we believe can be longer when bytes are
+            # escaped with a backslash, so those get four times the room.
+            max_bytes = 128 if "\\" in pattern_stripped else 32
+            if len(pattern_stripped.encode("utf-8")) > max_bytes:
+                pattern_error = f"ssid pattern must be {max_bytes} bytes or fewer."
+        if pattern_error:
+            return _render_allowlist(
+                request,
+                q=None, source="all", status="all", type_="all",
+                add_form=echo,
+                add_error=pattern_error,
+                http_status=400,
+            )
         try:
             expires_int = _parse_form_expires_at(expires_at)
         except ValueError as exc:
@@ -7078,7 +7102,7 @@ def create_app(
         add_ui_entry(ui_path, entry, app.state.config.legacy_ui_allowlist_path())
         actor = request.client.host if request.client else "unknown"
         logger.info(
-            "allowlist UI add: actor=%s pattern_type=%s pattern=%s expires_at=%s",
+            "allowlist UI add: actor=%s pattern_type=%s pattern=%r expires_at=%s",
             actor, entry.pattern_type, entry.pattern, entry.expires_at,
         )
         return RedirectResponse("/allowlist?success=add", status_code=303)
