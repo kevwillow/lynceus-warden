@@ -6,7 +6,6 @@ are spent, so after a long ntfy outage nobody was told about them.
 
 from __future__ import annotations
 
-import json
 import time
 
 import pytest
@@ -100,7 +99,7 @@ def _run(tmp_path, ticks, seen_at, *, down, restart_before=(), step=60):
         if tick in seen_at:
             client._fixture = [
                 {
-                    "kismet.device.base.macaddr": f"00:11:22:33:44:{seen_at[tick]:02x}",
+                    "kismet.device.base.macaddr": f"02:11:22:33:44:{seen_at[tick]:02x}",
                     "kismet.device.base.type": "Wi-Fi AP",
                     "kismet.device.base.first_time": now,
                     "kismet.device.base.last_time": now,
@@ -201,7 +200,7 @@ def test_an_alert_written_with_no_ntfy_set_up_is_not_counted(db, tmp_path):
     client = FakeKismetClient(str(tmp_path / "kismet.json"))
     client._fixture[:] = [
         {
-            "kismet.device.base.macaddr": "00:11:22:33:44:77",
+            "kismet.device.base.macaddr": "02:11:22:33:44:77",
             "kismet.device.base.type": "Wi-Fi AP",
             "kismet.device.base.first_time": T0 + 60,
             "kismet.device.base.last_time": T0 + 60,
