@@ -168,6 +168,31 @@ def test_a_lock_after_the_device_write_still_gives_the_first_seen_alert_once(
     bridge.db.close()
 
 
+def test_a_lock_at_the_alert_write_also_holds_the_rest_of_the_window(tmp_path, monkeypatch):
+    """That failure reaches the bridge wrapped in another exception."""
+    bridge = _bridge(tmp_path)
+    _hear(bridge, MACS[0])
+    _hear(bridge, MACS[1])
+    real = bridge.db.add_alert_if_none_since
+    holders = []
+
+    def lock_then_add(**kwargs):
+        if not holders:
+            holders.append(_hold_lock(tmp_path, 6.0))
+        return real(**kwargs)
+
+    monkeypatch.setattr(bridge.db, "add_alert_if_none_since", lock_then_add)
+
+    assert _flush(bridge) == 0
+    assert list(bridge._buffer) == MACS[:2]
+    assert (bridge._buffer[MACS[0]].tries, bridge._buffer[MACS[1]].tries) == (1, 0)
+    assert _devices(tmp_path) == [MACS[0]]
+    assert _flush(bridge) == 2
+    holders[0].wait(timeout=10)
+    assert _alert_macs(tmp_path) == MACS[:2]
+    bridge.db.close()
+
+
 # --- an entry that keeps failing ---------------------------------------------
 
 
