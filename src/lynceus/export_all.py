@@ -307,6 +307,15 @@ def _is_our_bundle(root: Path) -> bool:
         return False
 
 
+def _listing(root: Path) -> dict:
+    """Name, kind, size and time of everything under ``root``. Reads no file."""
+    found = {}
+    for p in root.rglob("*"):
+        st = os.lstat(p)
+        found[p.relative_to(root)] = (st.st_mode, st.st_size, st.st_mtime_ns)
+    return found
+
+
 def _move_to_free_name(src: Path, dst: Path) -> None:
     """Rename ``src`` to ``dst``, but only if nothing is there.
 
@@ -378,9 +387,14 @@ def write_directory(
         built = new.stat()
         try:
             if overwrite and os.path.lexists(root):
-                root.rename(old)
                 # Look again: it may have changed while the new one was built.
-                if not _is_our_bundle(old):
+                # Hashed here, while it still has its name. Once moved aside it
+                # is only listed, which takes no time however big it is.
+                before = _listing(root)
+                if not _is_our_bundle(root):
+                    raise BundleExists(root, ours=False)
+                root.rename(old)
+                if _listing(old) != before:
                     raise BundleExists(root, ours=False)
             _move_to_free_name(new, root)
         except BaseException:  # Ctrl-C too

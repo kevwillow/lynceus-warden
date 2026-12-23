@@ -842,3 +842,43 @@ def test_a_time_past_any_date_names_the_device_it_was_summed_from(db, tmp_path, 
     _spoil(tmp_path / "x.db", "sightings", "ts", 10**15)
     err = _one_line(["--db", str(tmp_path / "x.db"), "--out", str(tmp_path / "out")], capsys)
     assert f"table sightings, row of device {A}, column ts" in err
+
+
+def test_the_export_is_not_hashed_while_it_is_without_its_name(db, tmp_path, monkeypatch):
+    out, root, _ = _earlier(db, tmp_path)
+    real, named = export_all.hashlib.file_digest, []
+
+    def file_digest(fh, name):
+        named.append(os.path.lexists(root))
+        return real(fh, name)
+
+    monkeypatch.setattr(export_all.hashlib, "file_digest", file_digest)
+    export_all.write_directory(db, out, now_ts=NOW, overwrite=True)
+    assert named and all(named)
+
+
+def _add_a_file(root):
+    (root / "my-notes.txt").write_text("added at the last moment")
+
+
+def _edit_in_place(root):
+    path = root / "data" / "alerts.csv"
+    path.write_bytes(path.read_bytes().swapcase())  # same name, same size
+
+
+@pytest.mark.parametrize("change", [_add_a_file, _edit_in_place])
+def test_an_export_changed_just_before_it_is_moved_is_kept(db, tmp_path, monkeypatch, change):
+    out, root, _ = _earlier(db, tmp_path)
+    real, changed = Path.rename, []
+
+    def rename(self, target):
+        if self == root and not changed:
+            change(root)
+            changed.append(_tree(root))
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    with pytest.raises(export_all.BundleExists):
+        export_all.write_directory(db, out, now_ts=NOW, overwrite=True)
+    assert _tree(root) == changed[0]
+    assert [p.name for p in out.iterdir()] == [root.name]
