@@ -916,7 +916,7 @@ def test_a_failed_unreachable_notice_is_tried_again(store, clock):
     notifier = _Flaky(False)
     c = _collector(store, clock, notifier=notifier)
     c.handle(_hb(1))
-    store.mark_quiet(before_ts=T + 1)
+    store.mark_quiet("o1")
     _push(c, notifier)
     clock.now += PUSH_RETRY_SECONDS
     _push(c, notifier)
@@ -1175,3 +1175,137 @@ def test_collector_list_says_never_heard(tmp_path, capsys, clock):
     out = capsys.readouterr().out
     assert "o2: never heard, no heartbeat has arrived\n" in out
     assert "1970" not in out.split("Alerts")[0]
+
+
+# --- clock changes and a radio that comes and goes ----------------------------
+
+
+class _NoWait(threading.Event):
+    """The collector's one-second pause without a radio takes no real time."""
+
+    def wait(self, timeout=None):
+        return self.is_set()
+
+
+class _Outpost:
+    """Heartbeats every 65 s while ``on``, fed to whatever the collector can hear."""
+
+    def __init__(self, clock, radio):
+        self.clock, self.radio, self.q, self.due, self.on = clock, radio, 0, clock.now, True
+        self.heard_at = None
+
+    def run(self, c, until, *, radio_up=lambda: True):
+        while self.clock.now < until:
+            up = radio_up()
+            self.radio.lost = not up
+            if self.clock.now >= self.due:
+                self.due += 65
+                self.q += 1
+                if self.on and up and c._listening_since is not None:
+                    self.radio.inbox.put(_hb(self.q))
+                    self.heard_at = self.clock.now
+            before = self.clock.now
+            c.step()
+            if self.clock.now == before:  # no radio: nothing moved the clock
+                self.clock.now += 1
+
+
+def _jump_collector(store, clock, up=lambda: True):
+    radio, notifier = FakeRadio(), _Now()
+    radio.inbox = ExpiringInbox(clock)
+
+    def open_radio():
+        if not up():
+            raise OSError("no such port")
+        radio.lost = False
+        return radio
+
+    c = Collector(
+        store, _cfg(hb_interval_s=60), {"o1": KEY}, RadioLink(open_radio, monotonic=clock),
+        notifier=notifier, stop=_NoWait(), clock=clock.wall, monotonic=clock,
+    )
+    return c, radio, notifier
+
+
+@pytest.mark.parametrize("jump", [86400, -86400])
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_a_clock_jump_on_the_collector_does_not_move_the_report(store, jump, when):
+    clock = JumpClock()
+    c, radio, notifier = _jump_collector(store, clock)
+    outpost = _Outpost(clock, radio)
+    outpost.run(c, T + 300)
+    if when == "before":
+        clock.jump = jump
+        outpost.run(c, T + 1000)
+        assert _states(store) == {"o1": "ok"}
+    outpost.on = False
+    heard = outpost.heard_at
+    if when == "during":
+        outpost.run(c, heard + 100)
+        clock.jump = jump
+    outpost.run(c, heard + 208)
+    assert _states(store) == {"o1": "ok"}
+    outpost.run(c, heard + 215)
+    assert _states(store) == {"o1": "quiet"}
+
+
+@pytest.mark.parametrize("jump", [86400, -86400])
+def test_a_clock_jump_after_the_report_does_not_repeat_it(store, jump):
+    clock = JumpClock()
+    c, radio, notifier = _jump_collector(store, clock)
+    outpost = _Outpost(clock, radio)
+    outpost.run(c, T + 100)
+    outpost.on = False
+    outpost.run(c, T + 600)
+    clock.jump = jump
+    outpost.run(c, T + 1200)
+    _settle(c)
+    assert len(notifier.texts) == 1 and _states(store) == {"o1": "quiet"}
+    outpost.on = True
+    outpost.run(c, T + 1600)
+    _settle(c)
+    assert notifier.texts[1:] == ["o1: reachable again"] and _states(store) == {"o1": "ok"}
+
+
+@pytest.mark.parametrize(("up", "down"), [(150, 40), (150, 600), (75, 40), (20, 40), (400, 86400)])
+def test_a_radio_that_comes_and_goes_blames_nobody(store, up, down):
+    clock = JumpClock()
+    link_up = lambda: (clock.now - T) % (up + down) < up  # noqa: E731
+    c, radio, notifier = _jump_collector(store, clock, link_up)
+    store.add_heartbeat({"n": "o1", "b": B1, "q": 0, "oq": 0, "ox": 0}, now=T)
+    outpost = _Outpost(clock, radio)
+    outpost.run(c, T + 20 * (up + down), radio_up=link_up)
+    assert _states(store) == {"o1": "ok"}
+
+
+@pytest.mark.parametrize("never", [False, True], ids=["gone silent", "never heard"])
+def test_a_radio_that_comes_and_goes_does_not_put_off_a_real_report_for_ever(store, never):
+    clock = JumpClock()
+    link_up = lambda: (clock.now - T) % 190 < 150  # noqa: E731 - never 210 s in a row
+    c, radio, notifier = _jump_collector(store, clock, link_up)
+    outpost = _Outpost(clock, radio)
+    outpost.on = not never
+    outpost.run(c, T + 100, radio_up=link_up)
+    outpost.on = False
+    outpost.run(c, T + 800, radio_up=link_up)
+    _settle(c)
+    assert _states(store) == {"o1": "quiet"} and len(notifier.texts) == 1
+    assert ("no heartbeat has arrived yet" in notifier.texts[0]) is never
+
+
+def test_after_a_restart_the_collector_listens_the_full_time_again(store):
+    clock = JumpClock()
+    c, radio, _ = _jump_collector(store, clock)
+    outpost = _Outpost(clock, radio)
+    outpost.run(c, T + 100)
+    outpost.on = False
+    outpost.run(c, T + 200)  # most of the way to a report
+    clock.jump = 86400
+    c, radio, _ = _jump_collector(store, clock)
+    outpost = _Outpost(clock, radio)
+    outpost.on = False
+    start = clock.now
+    outpost.run(c, start + 208)
+    assert _states(store) == {"o1": "ok"}
+    outpost.run(c, start + 215)
+    assert _states(store) == {"o1": "quiet"}

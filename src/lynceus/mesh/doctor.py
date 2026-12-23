@@ -208,16 +208,28 @@ def check_nodes(db_path: str, *, interval_s: int, now: int) -> Check:
         return Check("outposts", DEGRADED, "nothing received yet", "Start the outpost's bridge")
     conn = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
     try:
-        rows = conn.execute("SELECT node, last_hb_ts FROM mesh_nodes ORDER BY node").fetchall()
+        rows = conn.execute(
+            "SELECT node, last_hb_ts, state FROM mesh_nodes ORDER BY node"
+        ).fetchall()
     finally:
         conn.close()
     if not rows:
         return Check("outposts", DEGRADED, "none heard yet", "Start the outpost's bridge")
-    never = [node for node, ts in rows if not ts]
-    quiet = [node for node, ts in rows if ts and now - ts > QUIET_AFTER_INTERVALS * interval_s]
+    never = [node for node, ts, _ in rows if not ts]
+    silence = QUIET_AFTER_INTERVALS * interval_s
+    quiet = [
+        node for node, ts, state in rows if ts and (state == "quiet" or now - ts > silence)
+    ]
+    # The stored time is from the wall clock. One in the future says the clock
+    # has changed since, and nothing about how long ago the node was heard.
+    ahead = [node for node, ts, _ in rows if ts > now and node not in quiet]
     wrong = [
         f"{what}: {', '.join(nodes)}"
-        for what, nodes in (("unknown / unreachable", quiet), ("never heard", never))
+        for what, nodes in (
+            ("unknown / unreachable", quiet),
+            ("never heard", never),
+            ("last heartbeat dated ahead of this clock, cannot tell", ahead),
+        )
         if nodes
     ]
     if wrong:

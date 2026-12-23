@@ -296,3 +296,23 @@ def test_an_outpost_never_heard_is_named_even_when_others_are_heard(box):
     finally:
         store.close()
     assert check.status == DEGRADED and check.detail == "never heard: o2"
+
+
+@pytest.mark.parametrize(
+    ("heard", "state", "detail"),
+    [
+        (T + 86400, "ok", "last heartbeat dated ahead of this clock, cannot tell: o1"),
+        (T + 1, "ok", "last heartbeat dated ahead of this clock, cannot tell: o1"),
+        # The collector's own verdict stands, whatever the clock has done since.
+        (T - 60, "quiet", "unknown / unreachable: o1"),
+        (T + 86400, "quiet", "unknown / unreachable: o1"),
+    ],
+)
+def test_the_doctor_does_not_say_on_time_when_it_cannot_tell(box, heard, state, detail):
+    store = Store(box.mesh.collector.db_path)
+    store.add_heartbeat({"n": "o1", "b": b"install1", "q": 1, "oq": 0, "ox": 0}, now=heard)
+    if state == "quiet":
+        store.mark_quiet("o1")
+    store.close()
+    check = _run(box, outpost=False)["outposts"]
+    assert (check.status, check.detail) == (DEGRADED, detail)

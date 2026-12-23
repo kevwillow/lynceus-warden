@@ -207,15 +207,9 @@ class Store:
             )
         return cur.rowcount == 1
 
-    def mark_quiet(self, *, before_ts: int) -> list[str]:
-        """Flip nodes last heard before ``before_ts`` to quiet; return those that changed."""
+    def mark_quiet(self, node: str) -> None:
         with self._events_db:
-            rows = self._events_db.execute(
-                "UPDATE mesh_nodes SET state = 'quiet' WHERE state = 'ok' AND last_hb_ts < ?"
-                " RETURNING node",
-                (before_ts,),
-            ).fetchall()
-        return sorted(r["node"] for r in rows)
+            self._events_db.execute("UPDATE mesh_nodes SET state = 'quiet' WHERE node = ?", (node,))
 
     def next_push(self) -> Push | None:
         """The oldest alert whose push is owed, else a node whose state changed."""
@@ -283,6 +277,10 @@ class Collector:
         self._acked_at: dict[tuple, float] = {}
         self.dropped: Counter[str] = Counter()
         self._listening_since: float | None = None
+        # On the monotonic clock: a change of the wall clock must not move a report.
+        self._heard_at: dict[str, float] = {}
+        #: Silence proven before the radio was last lost, in seconds.
+        self._missed: dict[str, float] = {}
         self._push: Push | None = None  # being sent, or sent and not yet recorded
         self._push_ok = False
         self._push_thread: threading.Thread | None = None
@@ -318,7 +316,10 @@ class Collector:
         before = self.store.add_heartbeat(msg, now=now)
         if before is None:
             self._drop("repeated or old heartbeat")
-        elif before == "quiet":
+            return
+        self._heard_at[msg["n"]] = self._monotonic()
+        self._missed.pop(msg["n"], None)
+        if before == "quiet":
             logger.info("mesh: %s: reachable again", msg["n"])
         elif before == "new":
             logger.info("mesh: first heartbeat from %s", msg["n"])
@@ -408,17 +409,40 @@ class Collector:
         except Exception:  # noqa: BLE001 - counted as not sent, and tried again
             logger.exception("mesh: notification failed")
 
-    def check_quiet(self) -> None:
-        silence = QUIET_AFTER_INTERVALS * self.cfg.hb_interval_s
-        # A collector that was off, or whose own radio was out, heard nobody.
-        # That is not the nodes' silence: it has to have listened this long.
-        if self._listening_since is None or self._monotonic() - self._listening_since < silence:
+    def _silent_for(self, node: str) -> float:
+        """Seconds of listening without a heartbeat from ``node``. Only while listening."""
+        since = max(self._heard_at.get(node, self._listening_since), self._listening_since)
+        return self._missed.get(node, 0) + self._monotonic() - since
+
+    def _stop_listening(self) -> None:
+        """The radio is gone. Keep what the time so far proves about each node.
+
+        A third of the silence time is a little more than one interval, so a
+        stretch that long held a heartbeat. Only whole thirds are kept: a
+        shorter rest proves nothing, and counting it could blame a node for
+        heartbeats sent while the radio was out.
+        """
+        if self._listening_since is None:
             return
-        for node in self.store.mark_quiet(before_ts=int(self._clock()) - silence):
-            logger.warning("mesh: %s: no heartbeat for %d minutes", node, silence // 60)
-        listed = {row["node"] for row in self.store.nodes()}
-        for node in sorted(self.keys.keys() - listed):
-            if self.store.add_never_heard(node):
+        third = QUIET_AFTER_INTERVALS * self.cfg.hb_interval_s / 3
+        for node in self.keys:
+            self._missed[node] = self._silent_for(node) // third * third
+        self._listening_since = None
+
+    def check_quiet(self) -> None:
+        # A collector that was off, or whose own radio was out, heard nobody.
+        # That is not the nodes' silence: only time spent listening counts.
+        if self._listening_since is None:
+            return
+        silence = QUIET_AFTER_INTERVALS * self.cfg.hb_interval_s
+        listed = {row["node"]: row["state"] for row in self.store.nodes()}
+        for node in sorted(listed.keys() | self.keys.keys()):
+            if self._silent_for(node) <= silence:
+                continue
+            if listed.get(node) == "ok":
+                self.store.mark_quiet(node)
+                logger.warning("mesh: %s: no heartbeat for %d minutes", node, silence // 60)
+            elif node not in listed and self.store.add_never_heard(node):
                 logger.warning(
                     "mesh: %s: no heartbeat has arrived yet, after listening for %d minutes",
                     node, silence // 60,
@@ -432,7 +456,7 @@ class Collector:
             self._next_push = self._monotonic() + PUSH_RETRY_SECONDS
         radio = self.link.get()
         if radio is None:
-            self._listening_since = None
+            self._stop_listening()
             self.stop.wait(1.0)
             return
         if self._listening_since is None:
