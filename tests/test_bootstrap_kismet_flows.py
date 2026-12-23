@@ -755,3 +755,24 @@ def test_a_failing_dearmor_writes_nothing(host, capsys):
     assert "gpg --dearmor failed" in capsys.readouterr().err
     assert not host.keyring.exists()
     assert not host.sources.exists()
+
+
+def test_a_key_that_cannot_be_read_still_finishes_a_run_without_apt(host, monkeypatch, capsys):
+    host.install_kismet()
+    _configure_source(host, b"INSTALLED")
+    real_read_bytes = Path.read_bytes
+
+    def _refuse(self):
+        if self == host.keyring:
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", _refuse)
+
+    assert bk.main(["--install", "--yes"]) == 1
+
+    captured = capsys.readouterr()
+    assert "signing key was not repaired" in captured.err
+    assert "bootstrap complete" in captured.out
+    assert host.conf.exists()
+    assert "usermod" in host.commands

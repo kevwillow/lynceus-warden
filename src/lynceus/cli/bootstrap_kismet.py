@@ -539,10 +539,8 @@ def _key_problem(key: bytes) -> str | None:
     ]
     if not validity:
         return "gpg found no public key in it"
-    if b"i" in validity:
-        return "gpg marks a key in it as invalid"
-    if all(v in (b"e", b"r") for v in validity):
-        return "every key in it is expired or revoked"
+    if all(v in (b"i", b"e", b"r") for v in validity):
+        return "every key in it is invalid, expired or revoked"
     return None
 
 

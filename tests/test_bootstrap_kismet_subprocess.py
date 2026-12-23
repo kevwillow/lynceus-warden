@@ -53,6 +53,7 @@ NO_PUBKEY and fail with the most confusing possible apt error message.
 from __future__ import annotations
 
 import argparse
+import base64
 import shutil
 import subprocess
 import tempfile
@@ -1668,6 +1669,15 @@ def _make_key(*, expired=False, revoked=False) -> tuple[bytes, bytes]:
             subprocess.run(["gpgconf", "--homedir", home, "--kill", "all"], check=False)
 
 
+def _both_forms(binary: bytes) -> tuple[bytes, bytes]:
+    armored = (
+        b"-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n"
+        + base64.encodebytes(binary)
+        + b"-----END PGP PUBLIC KEY BLOCK-----\n"
+    )
+    return binary, armored
+
+
 @pytest.fixture(scope="module")
 def keys() -> dict[str, tuple[bytes, bytes]]:
     if shutil.which("gpg") is None:
@@ -1682,6 +1692,9 @@ def keys() -> dict[str, tuple[bytes, bytes]]:
         "revoked": _make_key(revoked=True),
         "primary-only": (primary_only, b""),
         "armored": (good[1], good[1]),
+        "good-then-i": _both_forms(good[0] + primary_only),
+        "i-then-good": _both_forms(primary_only + good[0]),
+        "lone-i": _both_forms(primary_only),
     }
 
 
@@ -1715,7 +1728,7 @@ def test_real_gpg_a_usable_installed_key_is_kept(monkeypatch, redirect_paths, ke
     assert redirect_paths.keyring.read_bytes() == installed
 
 
-@pytest.mark.parametrize("kind", ["expired", "revoked"])
+@pytest.mark.parametrize("kind", ["expired", "revoked", "lone-i"])
 def test_real_gpg_an_unusable_download_is_refused(monkeypatch, redirect_paths, keys, kind):
     monkeypatch.setattr(bk, "_download_kismet_gpg_key", lambda: keys[kind][1])
 
@@ -1723,3 +1736,22 @@ def test_real_gpg_an_unusable_download_is_refused(monkeypatch, redirect_paths, k
         bk.install_kismet_apt_repo("bookworm", dry_run=False)
 
     assert not redirect_paths.keyring.exists()
+
+
+@pytest.mark.parametrize("kind", ["good-then-i", "i-then-good"])
+def test_real_gpg_a_good_key_beside_an_i_key_is_kept(monkeypatch, redirect_paths, keys, kind):
+    _install_over(monkeypatch, redirect_paths, keys[kind][0], b"not to be fetched")
+
+    assert redirect_paths.keyring.read_bytes() == keys[kind][0]
+
+
+@pytest.mark.parametrize("kind", ["good-then-i", "i-then-good"])
+def test_real_gpg_a_good_key_beside_an_i_key_is_accepted_when_downloaded(
+    monkeypatch, redirect_paths, keys, kind
+):
+    monkeypatch.setattr(bk, "_run", lambda cmd, **kw: None)
+    monkeypatch.setattr(bk, "_download_kismet_gpg_key", lambda: keys[kind][1])
+
+    bk.install_kismet_apt_repo("bookworm", dry_run=False)
+
+    assert redirect_paths.keyring.read_bytes() == keys[kind][0]
