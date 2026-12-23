@@ -70,3 +70,11 @@ def test_the_default_deadline_names_thirty(tmp_path):
     ((_, title, message),) = ntfy.calls
     assert title == TOO_SLOW
     assert "kismet_timeout_seconds higher than 30 (up to 120)" in message
+
+
+def test_at_the_highest_timeout_no_higher_number_is_advised(tmp_path):
+    poller, ntfy = _poller(tmp_path)
+    poller._note_kismet_poll_result(poll_failed=True, reply_deadline=720.0)
+    ((_, _title, message),) = ntfy.calls
+    assert "higher than" not in message
+    assert "Restart Kismet or clear its device list." in message

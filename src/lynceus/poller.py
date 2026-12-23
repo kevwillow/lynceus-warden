@@ -3748,12 +3748,19 @@ class Poller:
         if reply_deadline is not None:
             # As above: not a recovery, and not counted as unreachable.
             if self._too_slow_notice is None:
+                # The deadline is six times the timeout, and config stops that at 120.
+                timeout = reply_deadline / 6
+                advice = (
+                    f"To allow more time, set kismet_timeout_seconds higher than {timeout:g} "
+                    "(up to 120)."
+                    if timeout < 120
+                    else "Restart Kismet or clear its device list."
+                )
                 self._too_slow_notice = _Notice(
                     "Lynceus: Kismet reply too slow",
                     "Kismet's device list did not arrive within "
                     f"{reply_deadline:g} seconds, so the poll fails. Lynceus sees no "
-                    "new Wi-Fi devices until this ends. To allow more time, set "
-                    f"kismet_timeout_seconds higher than {reply_deadline / 6:g} (up to 120).",
+                    f"new Wi-Fi devices until this ends. {advice}",
                     "sent the reply-too-slow notification",
                 )
             self._too_slow_notice.try_send(self.notifier)
