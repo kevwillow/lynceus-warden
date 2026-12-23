@@ -857,6 +857,24 @@ def test_a_lock_file_that_goes_away_is_made_again_for_its_owner_only(box):
     assert stat.S_IMODE((box.root / _LOCK).stat().st_mode) == 0o600
 
 
+@pytest.mark.parametrize("scope", ["--user", "--system"])
+def test_the_lock_works_with_a_flock_that_has_no_exit_code_option(box, scope):
+    """BusyBox flock knows -n but not -E."""
+    _installable(box).user(uid=0 if scope == "--system" else 1000)
+    _stub(
+        box.bin / "flock",
+        '[[ " $* " != *" -E "* ]] || { echo "flock: invalid option" >&2; exit 1; }\n'
+        f'exec {shutil.which("flock")} "$@"\n',
+    )
+    for args in ((scope,), ("--uninstall", scope)):
+        r = box.run(*args, script=box.install_sh)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "not checked" not in r.stdout
+    with _held(box.root / _LOCK if scope == "--system" else _user_lock(box)):
+        r = box.run(scope, script=box.install_sh)
+    assert r.returncode == 1 and r.stderr == _BUSY, r.stdout + r.stderr
+
+
 def test_a_link_put_there_just_before_the_lock_file_is_made_is_not_followed(box):
     box.install()
     target = box.tmp / "elsewhere"
@@ -893,7 +911,7 @@ def _unusable_lock(box, scope: str, how: str) -> Path:
         lock.parent.mkdir(parents=True, exist_ok=True)
         lock.symlink_to(box.tmp / "elsewhere")
     else:
-        _stub(box.bin / "flock", "echo 'flock: No locks available' >&2\nexit 1\n")
+        _stub(box.bin / "flock", "echo 'flock: No locks available' >&2\nexit 65\n")
     return lock
 
 

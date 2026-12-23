@@ -359,8 +359,9 @@ with_lock() {
     fi
     {
         umask "$mask"
-        flock -n -E 75 9 2>/dev/null || status=$?
-        if [[ "$status" -eq 75 ]]; then
+        # No -E: BusyBox flock does not have it. 1 is a held lock.
+        flock -n 9 2>/dev/null || status=$?
+        if [[ "$status" -eq 1 ]]; then
             err "Another Lynceus install or uninstall is running. Nothing was changed."
             exit 1
         elif [[ "$status" -ne 0 ]]; then
