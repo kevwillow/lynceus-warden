@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import datetime as _dt
+import functools
 import json
 import logging
 import signal
@@ -678,6 +679,27 @@ _RULE_TYPES_WITHOUT_A_ROW = frozenset(
 )
 
 
+#: Addresses a pass of process_observation in this process is handling as new,
+#: with the thread doing it. An owed marker on one of them is not abandoned: the
+#: poll loop or the BLE bridge is still working on it.
+_NEW_IN_FLIGHT: dict[str, int] = {}
+
+
+def _releases_new_address(func):
+    """Free the address when the pass that took it ends, however it ends."""
+
+    @functools.wraps(func)
+    def wrapper(obs, *args, **kwargs):
+        try:
+            return func(obs, *args, **kwargs)
+        finally:
+            if _NEW_IN_FLIGHT.get(obs.mac) == threading.get_ident():
+                del _NEW_IN_FLIGHT[obs.mac]
+
+    return wrapper
+
+
+@_releases_new_address
 def process_observation(
     obs,
     db,
@@ -708,9 +730,14 @@ def process_observation(
     """
     existing_device = db.get_device(obs.mac)
     # Also new while still owed: an earlier pass stored the device and then
-    # died or raised before its alerts were written.
+    # died or raised before its alerts were written. A pass still running in
+    # another thread is not that.
     owed_key = FIRST_SEEN_OWED_PREFIX + obs.mac
     is_new = existing_device is None or db.get_state(owed_key) is not None
+    if is_new:
+        # Taken before the device row is written. setdefault is atomic.
+        me = threading.get_ident()
+        is_new = _NEW_IN_FLIGHT.setdefault(obs.mac, me) == me or existing_device is None
     if effective_location_id not in ensured_locations:
         db.ensure_location(effective_location_id, effective_location_label)
         ensured_locations.add(effective_location_id)
@@ -1234,16 +1261,18 @@ def process_observation(
             drone_id_prefix=obs.drone_id_prefix,
             ble_local_name=obs.ble_local_name,
         )
-    # How far back an existing alert counts. None means no dedup. A new device
-    # also looks back to its first_seen: an earlier, interrupted pass may have
-    # written its alert longer ago than the window.
-    dedup_since = None
+    # How far back an existing alert counts. None means no dedup.
+    window_since = None
     if config.alert_dedup_window_seconds > 0:
-        dedup_since = now_ts - config.alert_dedup_window_seconds
-    if is_new:
-        first_seen = existing_device["first_seen"] if existing_device else now_ts
-        dedup_since = first_seen if dedup_since is None else min(dedup_since, first_seen)
+        window_since = now_ts - config.alert_dedup_window_seconds
     for hit in hits:
+        # A first-seen hit also looks back to the device's first_seen: an
+        # earlier, interrupted pass may have written its alert longer ago than
+        # the window. Every other rule keeps the window, so it can alert again.
+        dedup_since = window_since
+        if is_new and hit.rule_type == "new_non_randomized_device":
+            first_seen = existing_device["first_seen"] if existing_device else now_ts
+            dedup_since = first_seen if dedup_since is None else min(dedup_since, first_seen)
         # Rule_type snooze gate. Sequenced BEFORE dedup because
         # snooze is the wider / stronger statement: "no emits
         # from this rule_type at all". Skipping dedup avoids

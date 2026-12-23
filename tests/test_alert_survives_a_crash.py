@@ -8,6 +8,8 @@ failure happens at a fixed point (a patched method), not at a random time:
     alert            just after the alert row is written
     evidence         just after the alert and its evidence, before the send
     evidence_insert  inside the alert's transaction, at the evidence insert
+    marker           after the alerts were sent, before the marker is removed
+    commit:N         just before the Nth COMMIT of one tick
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -70,6 +73,28 @@ def _hold_lock(db_path: str, seconds: float) -> None:
     assert proc.stdout.readline().strip() == "locked"
 
 
+def _count_commits(die_at: int) -> list[bool]:
+    """Die just before the ``die_at``-th COMMIT once the returned list is armed.
+    Call before any Database is opened."""
+    armed: list[bool] = []
+    seen: list[str] = []
+    real_connect = sqlite3.connect
+
+    def trace(sql: str) -> None:
+        if armed and sql.lstrip().upper().startswith("COMMIT"):
+            seen.append(sql)
+            if len(seen) == die_at:
+                os._exit(EXIT_KILLED)
+
+    def connect(*args, **kwargs):
+        conn = real_connect(*args, **kwargs)
+        conn.set_trace_callback(trace)
+        return conn
+
+    sqlite3.connect = connect
+    return armed
+
+
 def _child(tmp: Path, point: str, mode: str, window: int, offset: int) -> None:
     import lynceus.poller as poller_mod
     from lynceus.db import Database
@@ -112,9 +137,26 @@ def _child(tmp: Path, point: str, mode: str, window: int, offset: int) -> None:
         import lynceus.db as db_mod
 
         db_mod.insert_evidence_row = lambda *args, **kwargs: fail()
+    elif point == "marker":
+        real_delete = Database.delete_state
+
+        def delete_state(self, key):
+            if key.startswith("first_seen_owed:"):
+                fail()
+            real_delete(self, key)
+
+        Database.delete_state = delete_state
+
+    armed = None
+    if point.startswith("commit:"):
+        armed = _count_commits(int(point.split(":")[1]))
 
     poller = poller_mod.Poller(_config(tmp, window))
     poller.notifier = _recorder(tmp / "pushes.txt")
+    if armed is not None:
+        armed.append(True)
+        poller.run_once()
+        return
     # Two ticks: a failure that raises is retried by the next one.
     poller_mod.Poller.run_once(_Reopen(poller))
 
@@ -143,7 +185,9 @@ class _Reopen:
 # --- the parent side ---------------------------------------------------------
 
 
-def _write_inputs(tmp: Path, macs=(MAC,), rules=("first seen",)) -> None:
+def _write_inputs(
+    tmp: Path, macs=(MAC,), rules=("first seen",), rule_type="new_non_randomized_device"
+) -> None:
     now = int(time.time())
     records = [
         {
@@ -157,7 +201,7 @@ def _write_inputs(tmp: Path, macs=(MAC,), rules=("first seen",)) -> None:
     ]
     (tmp / "kismet.json").write_text(json.dumps(records), encoding="utf-8")
     text = "rules:\n" + "".join(
-        f"  - name: {name}\n    rule_type: new_non_randomized_device\n    severity: low\n"
+        f"  - name: {name}\n    rule_type: {rule_type}\n    severity: low\n"
         for name in rules
     )
     (tmp / "rules.yaml").write_text(text, encoding="utf-8")
@@ -251,6 +295,146 @@ def test_two_first_seen_rules_each_fire_once_across_a_kill(tmp_path):
     rows = _query(tmp_path, "SELECT rule_name FROM alerts ORDER BY rule_name")
     assert rows == [("first seen a",), ("first seen b",)]
     assert len(_pushes(tmp_path)) == 2
+
+
+# --- every commit in the tick ------------------------------------------------
+
+
+def test_killed_before_every_commit_of_a_tick(tmp_path):
+    """The marker must be in the device row's own transaction, and nothing else
+    between two commits may lose the alert. One exception is allowed: a kill
+    after the send and before its stamp pushes twice."""
+    sent_but_unstamped = []
+    for n in range(1, 40):
+        tmp = tmp_path / str(n)
+        tmp.mkdir()
+        _write_inputs(tmp)
+        if _run(tmp, f"commit:{n}") != EXIT_KILLED:
+            break
+        unstamped = bool(_pushes(tmp)) and _query(
+            tmp, "SELECT COUNT(*) FROM alerts WHERE notified_at IS NULL"
+        )[0][0]
+        if unstamped:
+            sent_but_unstamped.append(n)
+        _run(tmp)
+        got = (
+            _query(tmp, "SELECT COUNT(*) FROM alerts")[0][0],
+            len(_pushes(tmp)),
+            _query(tmp, "SELECT COUNT(*) FROM evidence_snapshots")[0][0],
+            _query(tmp, "SELECT COUNT(*) FROM poller_state WHERE key LIKE 'first_seen_%'")[0][0],
+        )
+        assert got == (1, 2 if unstamped else 1, 1, 0), f"killed before commit {n}"
+    else:
+        pytest.fail("the tick never completed")
+    assert n > 5, "the commit hook did not fire"
+    assert len(sent_but_unstamped) == 1
+
+
+# --- a watchlist rule keeps its own window -----------------------------------
+
+
+def test_watchlist_alert_is_pushed_when_an_owed_device_returns_days_later(tmp_path):
+    from lynceus.db import Database
+
+    _write_inputs(tmp_path, rules=("watched",), rule_type="watchlist_mac")
+    db = Database(str(tmp_path / "lynceus.db"))
+    db.add_watchlist(pattern=MAC, pattern_type="mac", severity="high", description="tracker")
+    db.close()
+    assert _run(tmp_path, "marker", "kill") == EXIT_KILLED
+    assert len(_pushes(tmp_path)) == 1
+    _run(tmp_path, offset=3 * 86400)
+    assert len(_pushes(tmp_path)) == 2
+
+
+# --- two passes on one address in one process --------------------------------
+
+
+def _pass(poller, db, obs, now: int, notifier) -> None:
+    from lynceus.allowlist import Allowlist
+    from lynceus.poller import process_observation
+
+    process_observation(
+        obs, db, poller.config, now,
+        effective_location_id="home", effective_location_label="Home",
+        ensured_locations=set(), processed_counter=[0], admitted_counter=[0],
+        ruleset=poller.ruleset, clock_trusted=True, allowlist=Allowlist(),
+        notifier=notifier,
+    )
+
+
+@pytest.mark.parametrize("window", [3600, 0])
+def test_a_second_thread_during_the_first_send_does_not_push_again(tmp_path, monkeypatch, window):
+    """The BLE bridge handles the address right after the poll loop's claim."""
+    from lynceus.db import Database
+    from lynceus.poller import Poller
+
+    _write_inputs(tmp_path)
+    poller = Poller(_config(tmp_path, window))
+    obs = poller.client.get_devices_since(0)[0]
+    now = int(time.time())
+    sent = _recorder(tmp_path / "pushes.txt")
+    real_claim = poller.db.record_alert_notify_attempt
+    errors: list[BaseException] = []
+
+    def other_thread() -> None:
+        db = Database(str(tmp_path / "lynceus.db"))
+        try:
+            _pass(poller, db, obs, now, sent)
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            db.close()
+
+    def claim_then_other_thread(alert_id, **kwargs):
+        result = real_claim(alert_id, **kwargs)
+        thread = threading.Thread(target=other_thread)
+        thread.start()
+        thread.join(timeout=30)
+        assert not thread.is_alive()
+        return result
+
+    monkeypatch.setattr(poller.db, "record_alert_notify_attempt", claim_then_other_thread)
+    try:
+        _pass(poller, poller.db, obs, now, sent)
+    finally:
+        poller.db.close()
+    assert errors == []
+    assert len(_pushes(tmp_path)) == 1
+
+
+def test_a_pass_that_raised_leaves_the_address_to_the_next_pass(tmp_path, monkeypatch):
+    from lynceus.db import Database
+    from lynceus.poller import Poller
+
+    _write_inputs(tmp_path)
+    poller = Poller(_config(tmp_path, 3600))
+    obs = poller.client.get_devices_since(0)[0]
+    now = int(time.time())
+    sent = _recorder(tmp_path / "pushes.txt")
+
+    def boom(**kwargs):
+        raise sqlite3.OperationalError("injected")
+
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(poller.db, "add_alert_if_none_since", boom)
+            with pytest.raises(RuntimeError):
+                _pass(poller, poller.db, obs, now, sent)
+    finally:
+        poller.db.close()
+
+    # From another thread: the thread that held the address would not notice.
+    def next_pass() -> None:
+        db = Database(str(tmp_path / "lynceus.db"))
+        try:
+            _pass(poller, db, obs, now + 60, sent)
+        finally:
+            db.close()
+
+    thread = threading.Thread(target=next_pass)
+    thread.start()
+    thread.join(timeout=30)
+    assert len(_pushes(tmp_path)) == 1
 
 
 # --- (4) and (5): who may send a row with no attempts ------------------------

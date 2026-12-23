@@ -157,7 +157,7 @@ def test_the_hit_still_reaches_the_operator_on_the_retry(env):
     assert notifier.calls == ["lynceus: HIGH alert"]
 
 
-# --- the limitation, pinned ------------------------------------------------
+# --- first-sighting alerts are recovered too -------------------------------
 
 
 def test_a_new_device_alert_is_recovered_by_the_retry(env):
