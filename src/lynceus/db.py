@@ -3139,7 +3139,8 @@ class Database:
                 after_id = self._conn.execute(
                     "SELECT COALESCE(MAX(id), 0) FROM alerts WHERE ts < ?", (int(floor_ts),)
                 ).fetchone()[0]
-            # "+id" keeps SQLite on the small index of undelivered rows.
+            # The "+" keeps SQLite on the small index of undelivered rows: nearly
+            # every alert is unacknowledged, so that index is as big as the table.
             row = self._conn.execute(
                 "SELECT COUNT(*), MAX(id), MAX(ts), COALESCE(SUM(ts <= ? AND ts >= "
                 "CASE WHEN notify_attempts < ? "
@@ -3147,7 +3148,7 @@ class Database:
                 "THEN ? ELSE ? END), 0) "
                 "FROM alerts "
                 "WHERE notified_at IS NULL AND notify_abandoned_at IS NULL "
-                "AND acknowledged = 0 AND +id > ?",
+                "AND +acknowledged = 0 AND +id > ?",
                 (
                     int(until_ts),
                     int(max_attempts),
