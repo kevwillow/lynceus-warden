@@ -252,6 +252,14 @@ def test_too_large_ticks_do_not_count_towards_unreachable(tmp_path):
     assert n.count(DOWN) == 1
 
 
+def test_too_large_ticks_do_not_restart_the_count_of_failed_ticks(tmp_path):
+    p, n = _poller(tmp_path)
+    for _ in range(100):
+        _big(p)
+        _fail(p, 2)
+    assert n.titles() == [TOO_LARGE, DOWN]
+
+
 def test_waiting_recovery_waits_through_a_too_large_spell(tmp_path):
     p, n = _poller(tmp_path)
     _outage(p)
@@ -370,6 +378,18 @@ def test_allowlist_notice_stops_once_the_file_loads(tmp_path, monkeypatch):
     _run(p)
     # startup, then tick 1 (fixed during it); tick 2 reloads before any retry
     assert n.count(ALLOWLIST) == 2
+
+
+def test_allowlist_notice_is_not_retried_once_told_to_stop(tmp_path, monkeypatch):
+    p, n, done = _bad_allowlist_poller(
+        tmp_path,
+        monkeypatch,
+        "down",
+        on_tick=lambda t, path: t == 2 and p._on_signal(15, None),
+    )
+    p.run_forever()
+    assert len(done) == 2
+    assert n.count(ALLOWLIST) == 2  # startup and tick 1; none in the stopping tick
 
 
 def test_allowlist_notice_goes_on_when_a_poll_raises(tmp_path, monkeypatch):

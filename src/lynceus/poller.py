@@ -3723,9 +3723,9 @@ class Poller:
                 self._recovery_notice.try_send(self.notifier)
             return
         if reply_too_large:
-            # Kismet answered, so this is not an outage. It is not a recovery
-            # either: nothing was read.
-            self._consecutive_poll_failures = 0
+            # Kismet answered, but nothing was read: not a recovery. The count
+            # of failed ticks stays as it is, or a Kismet that is down between
+            # such replies might never be called unreachable.
             if self._too_large_notice is None:
                 self._too_large_notice = _Notice(
                     "Lynceus: Kismet reply too large",
@@ -3939,7 +3939,8 @@ class Poller:
                         "Kismet-loss alert handling raised; continuing",
                         exc_info=True,
                     )
-                if self._allowlist_notice is not None:
+                # Not while stopping: a send can take 10 seconds.
+                if self._allowlist_notice is not None and not self._stop_flag:
                     self._allowlist_notice.try_send(self.notifier)
                 self._interruptible_sleep(self.config.poll_interval_seconds)
         finally:
