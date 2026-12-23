@@ -900,3 +900,22 @@ def test_a_full_disk_does_not_stop_the_way_back(db, tmp_path, monkeypatch, capsy
     assert _tree(root) == before
     assert [p.name for p in out.iterdir()] == [root.name]
     assert "No space left" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_a_signal_as_the_cleanup_starts_still_says_where_the_export_is(
+    db, tmp_path, monkeypatch, capsys, signum
+):
+    out, root, before = _earlier(db, tmp_path)
+    _cli_day(monkeypatch)
+    _fail_renames(monkeypatch, 2, 3)
+
+    def interrupted(*a):  # the first thing the cleanup calls
+        os.kill(os.getpid(), signum)
+        time.sleep(1)
+
+    monkeypatch.setattr(export_all, "_is_at", interrupted)
+    assert _force(tmp_path, out) == 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and str(_kept(out) / "old") in err
+    assert _tree(_kept(out) / "old") == before

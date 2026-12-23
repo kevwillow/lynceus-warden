@@ -373,53 +373,55 @@ def write_directory(
     # mkdtemp makes it 0700: this is personal data.
     work = Path(tempfile.mkdtemp(prefix=f".{root.name}-", dir=out_dir))
     new, old = work / "new", work / "old"
-    built = None
+    built, installed = None, False
+    # Two layers, so a signal that cuts the cleanup short still reaches the
+    # last one, which says where the earlier export is.
     try:
-        (new / "data").mkdir(parents=True)
-        digest = _write_bundle(
-            db,
-            lambda name: (new / name).open("wb"),
-            now_ts=now_ts,
-            since_ts=since_ts,
-            until_ts=until_ts,
-        )
-        new.chmod(0o700)
-        built = new.stat()
         try:
-            if overwrite and os.path.lexists(root):
-                # Look again: it may have changed while the new one was built.
-                # Hashed here, while it still has its name. Once moved aside it
-                # is only listed, which takes no time however big it is.
-                before = _listing(root)
-                if not _is_our_bundle(root):
-                    raise BundleExists(root, ours=False)
-                root.rename(old)
-                if _listing(old) != before:
-                    raise BundleExists(root, ours=False)
-            _move_to_free_name(new, root)
-        except BaseException:  # Ctrl-C too
-            if os.path.lexists(old):
-                try:
-                    # First, so a full disk has room for the way back.
-                    shutil.rmtree(new, ignore_errors=True)
-                finally:
-                    with contextlib.suppress(OSError):
-                        _move_to_free_name(old, root)
-            raise
-    finally:
-        # Only the new export under its final name lets the old one go.
-        installed = built is not None and _is_at(root, built)
-        doomed = work if installed else new
-        try:
+            (new / "data").mkdir(parents=True)
+            digest = _write_bundle(
+                db,
+                lambda name: (new / name).open("wb"),
+                now_ts=now_ts,
+                since_ts=since_ts,
+                until_ts=until_ts,
+            )
+            new.chmod(0o700)
+            built = new.stat()
+            try:
+                if overwrite and os.path.lexists(root):
+                    # Look again: it may have changed while the new one was built.
+                    # Hashed here, while it still has its name. Once moved aside it
+                    # is only listed, which takes no time however big it is.
+                    before = _listing(root)
+                    if not _is_our_bundle(root):
+                        raise BundleExists(root, ours=False)
+                    root.rename(old)
+                    if _listing(old) != before:
+                        raise BundleExists(root, ours=False)
+                _move_to_free_name(new, root)
+            except BaseException:  # Ctrl-C too
+                if os.path.lexists(old):
+                    try:
+                        # First, so a full disk has room for the way back.
+                        shutil.rmtree(new, ignore_errors=True)
+                    finally:
+                        with contextlib.suppress(OSError):
+                            _move_to_free_name(old, root)
+                raise
+        finally:
+            # Only the new export under its final name lets the old one go.
+            installed = built is not None and _is_at(root, built)
+            doomed = work if installed else new
             try:
                 shutil.rmtree(doomed, ignore_errors=True)
+                if not installed:
+                    with contextlib.suppress(OSError):
+                        work.rmdir()  # stays if the old export is still in it
             except BaseException:  # a signal during the cleanup: finish it first
                 shutil.rmtree(doomed, ignore_errors=True)
                 raise
-        finally:
-            if not installed:
-                with contextlib.suppress(OSError):
-                    work.rmdir()  # stays if the old export is still in it
-                if os.path.lexists(old):
-                    raise OldExportKept(old, sys.exception())
+    finally:
+        if not installed and os.path.lexists(old):
+            raise OldExportKept(old, sys.exception())
     return root, digest
