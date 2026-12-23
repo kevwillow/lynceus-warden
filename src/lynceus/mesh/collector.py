@@ -501,7 +501,10 @@ def load_keys(keys_dir: str | Path) -> dict[str, bytes]:
 
 
 def _utc(ts: int) -> str:
-    return datetime.fromtimestamp(ts, tz=UTC).strftime("%Y-%m-%d %H:%M:%SZ")
+    try:
+        return datetime.fromtimestamp(ts, tz=UTC).strftime("%Y-%m-%d %H:%M:%SZ")
+    except (ValueError, OverflowError, OSError):  # an alert's own time is any number
+        return f"{ts} (not a valid time)"
 
 
 def print_list(store: Store, *, since: int) -> None:

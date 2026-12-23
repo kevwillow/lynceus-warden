@@ -1309,3 +1309,14 @@ def test_after_a_restart_the_collector_listens_the_full_time_again(store):
     assert _states(store) == {"o1": "ok"}
     outpost.run(c, start + 215)
     assert _states(store) == {"o1": "quiet"}
+
+
+@pytest.mark.parametrize("bad", [2**62, 10**12])
+def test_list_prints_an_alert_whose_time_is_not_a_valid_time(store, clock, capsys, bad):
+    c = _collector(store, clock)
+    c.handle(_al(1, t=bad))
+    c.handle(_al(2))
+    collector_mod.print_list(store, since=0)
+    out = capsys.readouterr().out
+    assert f"  {bad} (not a valid time)  o1  watchlist_mac  high" in out
+    assert out.count("watchlist_mac  high") == 2
