@@ -17,11 +17,19 @@ from typing import NamedTuple, TypeVar
 
 from lynceus.patterns import mac_in_mac_range, parse_mac_range_pattern
 
+try:
+    import fcntl
+except ModuleNotFoundError:  # Windows, which is for development only
+    fcntl = None
+
 logger = logging.getLogger(__name__)
 
 #: poller_state key prefix, followed by the MAC: a device stored but not yet
 #: through ``process_observation``.
 FIRST_SEEN_OWED_PREFIX = "first_seen_owed:"
+
+#: poller_state key of the GPS switch (see ``gps_setting``).
+SIGHTING_GPS_KEY = "sighting_gps"
 
 
 def insert_evidence_row(conn: sqlite3.Connection, alert_id: int, row: tuple) -> int:
@@ -35,6 +43,28 @@ def insert_evidence_row(conn: sqlite3.Connection, alert_id: int, row: tuple) -> 
         (alert_id, *row),
     )
     return int(cur.lastrowid)
+
+
+def insert_watchlist_if_absent(conn: sqlite3.Connection, row: tuple) -> tuple[int, bool]:
+    """``add_watchlist``'s check and insert, inside the caller's ``unit()``.
+
+    ``row`` is already validated: pattern, pattern_type, severity, description,
+    mac_range_prefix, mac_range_prefix_length. Returns ``(id, inserted)``.
+    """
+    existing = conn.execute(
+        "SELECT id FROM watchlist WHERE pattern = ? AND pattern_type = ? LIMIT 1",
+        row[:2],
+    ).fetchone()
+    if existing is not None:
+        return int(existing[0]), False
+    cur = conn.execute(
+        "INSERT INTO watchlist (pattern, pattern_type, severity, description, "
+        "mac_range_prefix, mac_range_prefix_length) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        row,
+    )
+    return int(cur.lastrowid), True
+
 
 #: Return type of the callable passed to ``Database.run``.
 _T = TypeVar("_T")
@@ -384,6 +414,62 @@ def _find_migrations_dir() -> Path:
     )
 
 
+#: ``folders``: the upgrade locks this thread holds.
+_upgrade_locks = threading.local()
+
+
+@contextlib.contextmanager
+def _upgrade_lock(path: str) -> Iterator[None]:
+    """Let one process at a time upgrade the databases in ``path``'s folder.
+
+    The lock is on the folder, so there is no lock file to own or clean up, and
+    the kernel drops it when its holder dies. Never lock the database file
+    instead: closing any descriptor of that file drops SQLite's own locks.
+
+    If the system cannot take the lock, warn and carry on without it. A thread
+    that already holds it goes straight on, so it never waits for itself.
+
+    Never open another database while holding it: two programs that each open
+    the other's database from inside an upgrade would wait for each other for
+    ever.
+    """
+    if path in ("", ":memory:"):
+        yield
+        return
+    folder = os.path.dirname(os.path.realpath(path))
+    held = _upgrade_locks.__dict__.setdefault("folders", set())
+    if folder in held:
+        yield
+        return
+    fd = None
+    try:
+        try:
+            if fcntl is None:
+                raise OSError("this system has no fcntl")
+            fd = os.open(folder, os.O_RDONLY)  # not inherited by programs we start
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                # No time limit: a table rebuild on an SD card can take minutes.
+                logger.warning(
+                    "waiting for the upgrade lock on %s: another Lynceus process "
+                    "is upgrading the database",
+                    folder,
+                )
+                fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError as exc:
+            logger.warning("no upgrade lock on %s, upgrading without it: %s", folder, exc)
+        held.add(folder)
+        yield
+    finally:
+        held.discard(folder)
+        if fd is not None:
+            # Unlock first: a forked child would keep the lock past the close.
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
+
 # Server-side sort vocabulary for ``Database.list_devices`` (the
 # /devices table). Maps each operator-facing sort key to a *fixed*
 # ORDER BY fragment -- never the raw query-param string -- so an
@@ -633,6 +719,7 @@ class Database:
         # Reentrant on purpose: several methods call others that take the lock.
         # Migrations and `rollback_to` write outside these blocks; both are
         # admin-time, before traffic, and deliberately out of scope here.
+        # Between processes, migrations take `_upgrade_lock`.
         self._path = path
         self._lock = threading.RLock()
         self._txn_depth = 0
@@ -656,7 +743,7 @@ class Database:
                 logger.warning("could not chmod 0600 on fresh database %s: %s", path, exc)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
-        self._conn.execute("PRAGMA journal_mode = WAL")
+        self._set_wal_mode()
         # ⛔ CHOSEN, not inherited. 5000 ms is also `sqlite3.connect`'s default
         # `timeout=5.0`, so this line changes no behaviour — that is the point.
         # Until it existed, the entire cross-process contention policy of this
@@ -1275,6 +1362,25 @@ class Database:
                 return path
         return None
 
+    def _set_wal_mode(self) -> None:
+        """Switch to WAL, waiting if another connection is in the way.
+
+        SQLite does not call the busy handler for this switch: two programs
+        starting on a new database would leave one with "database is locked".
+
+        The wait can be up to 10 s: tries are made for 5 s, and the last one
+        may itself sit in SQLite's own 5 s wait.
+        """
+        deadline = time.monotonic() + 5.0
+        while True:
+            try:
+                self._conn.execute("PRAGMA journal_mode = WAL")
+                return
+            except sqlite3.OperationalError as exc:
+                if not self._is_lock_contention(exc) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+
     def _apply_migrations(self) -> None:
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS schema_migrations("
@@ -1282,20 +1388,26 @@ class Database:
             "applied_at INTEGER NOT NULL)"
         )
         self._conn.commit()
+        # Nothing to do is the normal start, and it takes no lock.
+        if not self._pending_migrations():
+            return
+        with _upgrade_lock(self._path):
+            # Read again: another process may have upgraded while we waited.
+            for version, sql_path in self._pending_migrations():
+                sql = sql_path.read_text(encoding="utf-8")
+                before = self._table_column_sets()
+                self._conn.executescript(sql)
+                self._assert_no_columns_lost(before, version, sql_path.name)
+                self._conn.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
+                    (version, int(time.time())),
+                )
+                self._conn.commit()
+
+    def _pending_migrations(self) -> list[tuple[int, Path]]:
         applied = {row[0] for row in self._conn.execute("SELECT version FROM schema_migrations")}
-        for sql_path in self._iter_up_migration_files():
-            version = int(sql_path.name.split("_", 1)[0])
-            if version in applied:
-                continue
-            sql = sql_path.read_text(encoding="utf-8")
-            before = self._table_column_sets()
-            self._conn.executescript(sql)
-            self._assert_no_columns_lost(before, version, sql_path.name)
-            self._conn.execute(
-                "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
-                (version, int(time.time())),
-            )
-            self._conn.commit()
+        numbered = ((int(p.name.split("_", 1)[0]), p) for p in self._iter_up_migration_files())
+        return [(version, p) for version, p in numbered if version not in applied]
 
     def _table_column_sets(self) -> dict[str, set[str]]:
         """``{table: {column, ...}}`` for every table currently in the DB."""
@@ -1695,12 +1807,22 @@ class Database:
         location_id: str,
         gps: tuple[float | None, float | None, float | None] = (None, None, None),
     ) -> int:
-        """``gps`` is the receiver's (lat, lon, alt) fix, or Nones without one."""
+        """``gps`` is the receiver's (lat, lon, alt) fix, or Nones without one.
+
+        It is stored only while the GPS switch is on. The switch is checked in
+        the same step as the write.
+        """
+        lat, lon, alt = gps
+        # One CASE per value: the value if the switch is exactly "1", else NULL.
+        if_on = "CASE WHEN (SELECT value FROM poller_state WHERE key = ?) = '1' THEN ? END"
         with self._lock, self._conn:
             cur = self._conn.execute(
                 "INSERT INTO sightings(mac, ts, rssi, ssid, location_id, gps_lat, gps_lon, gps_alt)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (mac, ts, rssi, ssid, location_id, *gps),
+                f" VALUES (?, ?, ?, ?, ?, {if_on}, {if_on}, {if_on})",
+                (
+                    mac, ts, rssi, ssid, location_id,
+                    SIGHTING_GPS_KEY, lat, SIGHTING_GPS_KEY, lon, SIGHTING_GPS_KEY, alt,
+                ),
             )
             return cur.lastrowid
 
@@ -4181,8 +4303,11 @@ class Database:
         existed: its id is returned and severity is left untouched -- a
         re-add never silently downgrades an existing entry. The table
         has no UNIQUE constraint on the pair (migration 001), so the
-        check-then-insert is the dedup; concurrent writes are not a
-        concern at operator click cadence.
+        check-then-insert is the dedup. A row that is already there is
+        returned without the write lock, so that works while another program
+        is writing. A new row is checked again and inserted in one ``unit()``,
+        so two writers cannot both insert. That also means a new row cannot be
+        added inside an open ``transaction()`` or ``unit()``.
 
         This is the sanctioned write surface for the device-detail
         "add to watchlist" operator action. It mirrors the CLI seed
@@ -4273,17 +4398,14 @@ class Database:
                     f"oui pattern {pattern!r} is {why}; lynceus never matches "
                     f"one against an observation, so this row could never fire"
                 )
-        existing = self._conn.execute(
-            "SELECT id FROM watchlist WHERE pattern = ? AND pattern_type = ? LIMIT 1",
-            (pattern, pattern_type),
-        ).fetchone()
+        # Our lock, so another thread's unfinished insert is not read here.
+        with self._lock:
+            existing = self.get_watchlist_entry_by_pattern(pattern, pattern_type)
         if existing is not None:
             return int(existing["id"]), False
-        with self._lock, self._conn:
-            cur = self._conn.execute(
-                "INSERT INTO watchlist (pattern, pattern_type, severity, description, "
-                "mac_range_prefix, mac_range_prefix_length) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
+        with self.unit() as conn:
+            return insert_watchlist_if_absent(
+                conn,
                 (
                     pattern,
                     pattern_type,
@@ -4293,7 +4415,6 @@ class Database:
                     mac_range_prefix_length,
                 ),
             )
-        return int(cur.lastrowid), True
 
     def get_watchlist_entry_by_pattern(
         self, pattern: str, pattern_type: str

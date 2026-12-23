@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from lynceus import export_all
+from lynceus import export_all, gps_setting
 from lynceus.casefile.manifest import build_manifest
 from lynceus.cli import export_all as cli
 from lynceus.cli import export_case
@@ -34,6 +34,7 @@ NOW = T0 + 10 * DAY
 
 
 def _seed(db):
+    gps_setting.set_enabled(db, True)
     db.ensure_location("default", "Default")
     db.upsert_device(A, "wifi", "Acme", 1, T0)
     db.upsert_device(B, "ble", None, 1, T0 + 5 * DAY)
