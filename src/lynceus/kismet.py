@@ -960,11 +960,14 @@ KISMET_REPLY_MAX_BYTES = 64 * 1024 * 1024
 #: The same for system status and the datasource list, which are a few KiB each.
 KISMET_SMALL_REPLY_MAX_BYTES = 4 * 1024 * 1024
 
-#: Most ``{``, ``[`` and ``,`` a reply may hold, which bounds how many values
-#: parsing it makes. 64 MiB of the captured records hold under 2 million. Each
-#: costs up to about 60 bytes once parsed, so a few hundred bytes of compressed
-#: reply could otherwise become gigabytes.
-KISMET_REPLY_MAX_ITEMS = 3_000_000
+#: Limits on what parsing a reply makes, counted in the body before it is parsed,
+#: as a few hundred bytes of compressed reply could otherwise become gigabytes.
+#: 64 MiB of whole device records, with their vectors and channel lists, holds
+#: about 8 million ``{``, ``[`` and ``,``, most before small numbers, and under
+#: 300,000 ``{`` and ``[``. A map or list costs far more than a number, so those
+#: have the lower limit.
+KISMET_REPLY_MAX_ITEMS = 16_000_000
+KISMET_REPLY_MAX_CONTAINERS = 1_500_000
 
 # Total time for one request: every retry, the backoff and the whole body.
 # ``timeout`` only limits each wait, so without this a reply that trickles never
@@ -1053,10 +1056,15 @@ def _read_limited(response: requests.Response, limit: int) -> bytearray:
             body += chunk
             if len(body) > limit:
                 raise KismetReplyTooLarge(len(body), limit)
-        if sum(body.count(c) for c in (b"{", b"[", b",")) > KISMET_REPLY_MAX_ITEMS:
+        containers = body.count(b"{") + body.count(b"[")
+        too_many = ""
+        if containers > KISMET_REPLY_MAX_CONTAINERS:
+            too_many = f"{KISMET_REPLY_MAX_CONTAINERS} maps and lists"
+        elif containers + body.count(b",") > KISMET_REPLY_MAX_ITEMS:
+            too_many = f"{KISMET_REPLY_MAX_ITEMS} values"
+        if too_many:
             raise KismetReplyTooLarge(
-                len(body),
-                message=f"Kismet reply holds more than {KISMET_REPLY_MAX_ITEMS} values",
+                len(body), message=f"Kismet reply holds more than {too_many}"
             )
     except BaseException:
         # The error's traceback keeps this frame, so empty the body now.

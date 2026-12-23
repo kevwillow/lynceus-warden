@@ -76,7 +76,7 @@ def test_the_limit_stops_the_reported_reply():
     body = b"[" + b"{}," * (4 * 1024 * 1024) + b"{}]"
     outcome = _ask("devices", gzip.compress(gzip.compress(body)), "Content-Encoding: gzip, gzip")
     assert isinstance(outcome["error"], requests.RequestException)
-    assert "values" in str(outcome["error"])
+    assert "maps and lists" in str(outcome["error"])
 
 
 @pytest.mark.usefixtures("restore_signal_handlers")
@@ -201,3 +201,46 @@ def test_a_bad_reply_is_the_usual_error(name, body):
 def test_a_deeply_nested_reply_says_so():
     outcome = _ask("devices", b"[" * 100_000)
     assert "nested too deeply" in str(outcome["error"])
+
+
+#: One whole record as Kismet 2025.09 serves it, every vector and the datasource
+#: block included, with made-up names and addresses. The two channel lists hold
+#: what a two-band radio's would; a file source leaves them empty.
+UNTRIMMED = Path(__file__).parent / "fixtures" / "kismet_device_untrimmed.json"
+
+
+def test_a_healthy_full_size_reply_of_whole_records_passes_with_room_to_spare():
+    unit = UNTRIMMED.read_bytes().strip()
+    copies = (kismet.KISMET_REPLY_MAX_BYTES - 2) // (len(unit) + 1)
+    body = b"[" + b",".join([unit] * copies) + b"]"
+    assert len(body) > kismet.KISMET_REPLY_MAX_BYTES - 20_000
+    containers = body.count(b"{") + body.count(b"[")
+    values = containers + body.count(b",")
+    with _server(_reply(body)) as (url, _):
+        devices = KismetClient(url, timeout=30.0).get_devices_since(0)
+    assert len(devices) == copies
+    assert values * 1.5 <= kismet.KISMET_REPLY_MAX_ITEMS
+    assert containers * 1.5 <= kismet.KISMET_REPLY_MAX_CONTAINERS
+
+
+def test_the_413_byte_reply_is_refused():
+    body = b"[" + b"{}," * ((64 * 1024 * 1024 - 6) // 3 - 1) + b"{}]"
+    wire = gzip.compress(gzip.compress(body))
+    assert len(body) <= kismet.KISMET_REPLY_MAX_BYTES and len(wire) < 1000
+    outcome = _ask("devices", wire, "Content-Encoding: gzip, gzip")
+    assert isinstance(outcome["error"], KismetReplyTooLarge)
+    assert "maps and lists" in str(outcome["error"])
+
+
+@pytest.mark.parametrize("name", CALLS)
+@pytest.mark.parametrize("extra", [0, 1], ids=["at-the-limit", "one-over"])
+def test_maps_and_lists_have_their_own_limit(name, extra, monkeypatch):
+    monkeypatch.setattr(kismet, "KISMET_REPLY_MAX_CONTAINERS", 100, raising=False)
+    body = b"[" + b",".join([b"{}"] * (99 + extra)) + b"]"
+    outcome = _ask(name, body)
+    if extra:
+        assert "more than 100 maps and lists" in _error_text(name, outcome)
+    else:
+        assert "error" not in outcome
+        if name == "status":
+            assert outcome["value"]["reachable"] is True
