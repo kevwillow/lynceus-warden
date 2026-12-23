@@ -99,8 +99,9 @@ The headlines:
   alerting behaviour.
 - Multi-location stalking heuristics (cross-Pi correlation).
 - Allowlist auto-learn mode for early-deployment FP suppression.
-- Kismet retry policy with backoff and circuit breaker.
-- Kismet-died ntfy alert tier.
+- Kismet circuit breaker.
+- A Kismet-down notice at daemon start, and for other failures of the device
+  request alone.
 - Reverse-proxy path-prefix support.
 - Auto-shift-to-now mode for the dev fixture.
 
@@ -130,10 +131,13 @@ Things lynceus explicitly does not do today:
 - **No Stingray / IMSI-catcher detection.** Hunter bridge is on the
   backlog, waiting on the hardware.
 - **The Kismet-down notice has two gaps.** After three failed polls in a
-  row with Kismet not answering, Lynceus sends one ntfy notice, and another
-  when polls work again. No notice is sent when Kismet is already down as
-  the daemon starts (the startup check, on by default, stops the daemon with
-  an error), or when the device request fails while the status request works.
+  row, Lynceus asks Kismet for its status. If that fails too (Kismet is
+  down, or rejects the API key), it sends one ntfy notice, and another when
+  a poll works again. No notice is sent when the startup check (on by
+  default) stops the daemon because the status request fails, or when the
+  device request fails while the status request works. A reply over its size
+  limit and a reply that passes its total time limit have notices of their
+  own.
 - **Kismet retries are short, with no circuit breaker.** A request that
   cannot connect, gets no reply in time, or gets a 502, 503 or 504 is tried
   up to three more times. A poll that still fails is logged, and the next
