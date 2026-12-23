@@ -1077,3 +1077,44 @@ def test_the_authenticated_page_actually_rendered_its_data(login_journey):
         f"the CSP blocked something the authenticated page needs: "
         f"{login_journey['authed_csp']}"
     )
+
+
+# --- A phone-width screen ------------------------------------------------------
+
+#: A common phone's width in CSS pixels.
+PHONE_WIDTH = 390
+
+
+@pytest.mark.parametrize("reachable", [False, True], ids=["kismet-down", "kismet-up"])
+def test_settings_does_not_scroll_sideways_on_a_phone(_isolated_home, tmp_path, reachable):
+    """Layout, so only a browser can see it.
+
+    The page has two kinds of long unbroken text: file paths, and the error
+    Kismet's card prints when Kismet is down. Either one used to widen the
+    value column of `.metadata-grid` past the screen.
+    """
+    folder = tmp_path / ("long_folder_name_" * 6)
+    folder.mkdir()
+    if reachable:
+        fixture = Path(__file__).parent / "fixtures" / "dev_kismet.json"
+        kismet_config = {"kismet_fixture_path": str(fixture)}
+    else:
+        kismet_config = {"kismet_url": f"http://127.0.0.1:{_free_port()}"}
+    config = Config(db_path=str(folder / "phone.db"), **kismet_config)
+    db = Database(config.db_path)
+    sync_playwright = _sync_playwright()
+    try:
+        with _serve(create_app(config, db)) as base, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=_chromium_executable())
+            page = browser.new_page(viewport={"width": PHONE_WIDTH, "height": 844})
+            page.goto(base + "/settings", wait_until="networkidle", timeout=15000)
+            text = page.inner_text("body")
+            width = page.evaluate("document.documentElement.scrollWidth")
+            browser.close()
+    finally:
+        db.close()
+
+    # Without these the page could fit because the long text never rendered.
+    assert config.db_path in text
+    assert ("unreachable" not in text) == reachable
+    assert width <= PHONE_WIDTH, f"/settings is {width}px wide on a {PHONE_WIDTH}px screen"
