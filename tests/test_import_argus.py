@@ -4560,33 +4560,13 @@ def test_row_added_just_before_the_insert_stays_the_operators(
         assert [r[0] for r in stored] == ([] if metadata is None else ["yaml-made-up"])
 
 
-@pytest.mark.parametrize("moment", ["before_the_insert", "between_the_lookups"])
-def test_row_another_import_just_stored_counts_as_unchanged(
-    tmp_path, db, monkeypatch, caplog, moment
-):
+def test_row_another_import_just_stored_counts_as_unchanged(tmp_path, db, monkeypatch, caplog):
     path = _overlap_csv(tmp_path)
 
     def other_import(other):
         assert import_csv(other, path, OverrideConfig()).imported_new == 1
 
-    if moment == "before_the_insert":
-        _before_the_insert(db, monkeypatch, other_import)
-    else:
-        real_lookup = db.get_metadata_by_argus_record_id
-        pending = [other_import]
-
-        def lookup(argus_id):
-            found = real_lookup(argus_id)
-            if pending:
-                other = Database(db._path)
-                try:
-                    pending.pop()(other)
-                finally:
-                    other.close()
-            return found
-
-        monkeypatch.setattr(db, "get_metadata_by_argus_record_id", lookup)
-
+    _before_the_insert(db, monkeypatch, other_import)
     report = import_csv(db, path, OverrideConfig())
     assert (report.imported_new, report.unchanged, report.operator_preserved, report.errors) == (
         0,
@@ -4596,3 +4576,39 @@ def test_row_another_import_just_stored_counts_as_unchanged(
     )
     assert "operator-seeded" not in caplog.text
     assert (_wl_count(db), _md_count(db)) == (1, 1)
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_row_saved_between_the_lookups_is_left_as_it_is(
+    tmp_path, db, monkeypatch, caplog, dry_run
+):
+    real_lookup = db.get_metadata_by_argus_record_id
+    pending = [True]
+
+    def lookup(argus_id):
+        found = real_lookup(argus_id)
+        if pending:
+            pending.pop()
+            other = Database(db._path)
+            try:
+                other.add_watchlist(
+                    pattern=_OVERLAP_MAC,
+                    pattern_type="mac",
+                    severity="low",
+                    description="mine",
+                    metadata={"argus_record_id": argus_id, "device_category": "tracker"},
+                )
+            finally:
+                other.close()
+        return found
+
+    monkeypatch.setattr(db, "get_metadata_by_argus_record_id", lookup)
+    report = import_csv(db, _overlap_csv(tmp_path), OverrideConfig(), dry_run=dry_run)
+    assert (report.imported_new, report.updated, report.unchanged) == (0, 0, 1)
+    assert (report.operator_preserved, report.errors) == (0, 0)
+    assert "operator-seeded" not in caplog.text
+    rows = db._conn.execute("SELECT severity, description FROM watchlist").fetchall()
+    assert [tuple(r) for r in rows] == [("low", "mine")]
+    assert db._conn.execute("SELECT device_category FROM watchlist_metadata").fetchone()[0] == (
+        "tracker"
+    )

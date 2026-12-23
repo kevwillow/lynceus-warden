@@ -740,3 +740,48 @@ def test_unchanged_reseed_needs_no_write_lock(tmp_path, db, db_path):
         assert seed_from_yaml(db, path) == (0, 1)
     finally:
         other.close()
+
+
+def test_row_added_between_the_lookup_and_the_unit_gets_the_metadata(db, db_path, monkeypatch):
+    entry = {"pattern": "02:00:5e:00:00:01", "pattern_type": "mac", "severity": "high"}
+    real_unit = db.unit
+
+    def unit(**kwargs):
+        other = Database(db_path)
+        try:
+            other.add_watchlist(**entry)
+        finally:
+            other.close()
+        return real_unit(**kwargs)
+
+    monkeypatch.setattr(db, "unit", unit)
+    watchlist_id, inserted = db.add_watchlist(
+        **entry, metadata={"argus_record_id": "made-up-1", "device_category": "tracker"}
+    )
+    assert not inserted
+    assert db.get_metadata_by_watchlist_id(watchlist_id)["argus_record_id"] == "made-up-1"
+
+
+def test_the_same_text_under_two_pattern_types_makes_two_rows(db):
+    for pattern_type in ("ssid", "ble_local_name"):
+        _, inserted = db.add_watchlist(
+            pattern="made-up-name", pattern_type=pattern_type, severity="low"
+        )
+        assert inserted
+    assert _watchlist_count(db) == 2
+
+
+def test_a_refused_entry_is_skipped_and_the_next_one_is_saved(tmp_path, db, db_path):
+    path = _write_yaml(
+        tmp_path,
+        "wl.yaml",
+        {
+            "entries": [
+                {"pattern": "00:00:00", "pattern_type": "oui", "severity": "low"},
+                {"pattern": "02:00:5e:00:00:01", "pattern_type": "mac", "severity": "low"},
+            ]
+        },
+    )
+    assert main(["--db", db_path, "--yaml", path]) == 0
+    rows = db._conn.execute("SELECT pattern FROM watchlist").fetchall()
+    assert [r[0] for r in rows] == ["02:00:5e:00:00:01"]

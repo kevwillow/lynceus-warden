@@ -1442,12 +1442,11 @@ def import_csv(
                 if existing_md is None
                 else None
             )
-            if operator_wl is not None:
-                # Another import saves a row and its metadata in one commit.
-                # It may have done so between the two reads above.
-                existing_md = db.get_metadata_by_argus_record_id(c.argus_id)
-                if existing_md is not None:
-                    operator_wl = None
+            if operator_wl is not None and db.get_metadata_by_argus_record_id(c.argus_id):
+                # Another program saved the row and its metadata between the
+                # two reads above. Leave both as they are.
+                report.unchanged += 1
+                continue
             existing_wl = (
                 _watchlist_row_for(db, existing_md["watchlist_id"])
                 if existing_md is not None
