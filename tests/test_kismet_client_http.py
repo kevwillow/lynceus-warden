@@ -586,6 +586,16 @@ def test_redirect_with_an_endless_body_is_not_read(small_limit) -> None:
     assert server.requests == 1
 
 
+def test_error_status_with_an_endless_body_is_not_read(small_limit) -> None:
+    with _raw_server(_endless(500)) as server:
+
+        def fetch() -> None:
+            with pytest.raises(requests.HTTPError):
+                _client(server.url).get_devices_since(0)
+
+        assert _traced_peak(fetch) < small_limit
+
+
 @pytest.mark.parametrize("framing", [_body, _chunked])
 def test_reply_of_exactly_the_limit_is_read(small_limit, framing) -> None:
     with _raw_server(framing(_list_of_size(small_limit))) as server:
