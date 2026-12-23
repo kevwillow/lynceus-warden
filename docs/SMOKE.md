@@ -14,7 +14,7 @@ Read this before deciding how many adapters to attach.
 
 - **Pi 3B+** has 1 GB of RAM. Running Kismet against multiple adapters plus the lynceus daemon plus the lynceus-ui web UI on a 3B+ will pressure memory; you'll see swapping, and capture quality degrades when the kernel starts swapping out Kismet's ring buffers. Recommended on a 3B+: **one adapter, no UI auto-start at boot**. Run `lynceus-ui` on demand (`sudo systemctl start lynceus-ui`) when you want to ack alerts. Multi-adapter on a 3B+ is doable but watch `vmstat 5` for `si`/`so` activity during peak hours.
 - **Pi 5** has 4–8 GB. Comfortable with 2–3 adapters plus the web UI running 24/7.
-- The systemd units in `deploy/` set `MemoryMax=256M` for `lynceus.service` and `MemoryMax=128M` for `lynceus-ui.service`. These are intentional and roughly correct for both Pi tiers; the variable is Kismet itself, not lynceus. If you see `lynceus` getting OOM-killed (`journalctl -u lynceus | grep -i 'memory cgroup'`), look at what Kismet is doing first.
+- Memory limits depend on which unit you run. The `lynceus.service` that `install.sh` installs sets none. The units in `deploy/` set `MemoryMax=256M` for `lynceus.service` and `MemoryMax=128M` for `lynceus-ui.service`. The daemon's memory grows with the device list Kismet returns: in one measurement a 30 MB list peaked at 120 MiB, and one near the 64 MiB reply limit at more than 300 MiB, which does not fit in 256M. If `lynceus` is OOM-killed (`journalctl -u lynceus | grep -i 'memory cgroup'`), restart Kismet or clear its device list, or raise the limit with `sudo systemctl edit lynceus`.
 
 ## 1. Kismet is capturing
 

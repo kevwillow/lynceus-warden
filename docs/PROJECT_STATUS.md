@@ -129,10 +129,15 @@ Things lynceus explicitly does not do today:
   correlation is deferred until baseline data exists.
 - **No Stingray / IMSI-catcher detection.** Hunter bridge is on the
   backlog, waiting on the hardware.
-- **No Kismet-died ntfy alert.** Health check detects unreachability;
-  the infra-alert tier that would ping you is on the backlog.
-- **No retry policy on transient Kismet failures.** A failed poll is
-  logged and the next one proceeds.
+- **The Kismet-down notice has two gaps.** After three failed polls in a
+  row with Kismet not answering, Lynceus sends one ntfy notice, and another
+  when polls work again. No notice is sent when Kismet is already down as
+  the daemon starts (the startup check, on by default, stops the daemon with
+  an error), or when the device request fails while the status request works.
+- **Kismet retries are short, with no circuit breaker.** A request that
+  cannot connect, gets no reply in time, or gets a 502, 503 or 504 is tried
+  up to three more times. A poll that still fails is logged, and the next
+  poll asks for the same period again.
 - **Sightings retention is opt-in and defaults to OFF.** Set
   `sightings_retention_days` to bound the table; while it is unset,
   `sightings` grows without limit and manual rotation is the workaround.
