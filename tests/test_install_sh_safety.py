@@ -44,9 +44,9 @@ def _installable(box: _Sandbox, pause: str = "0") -> _Sandbox:
         box.bin / "python3",
         '[[ "$1" == -c || "$3" == --help ]] && exit 0\n'
         f"sleep {pause}\n"
-        'mkdir -p "$3/bin"\n'
-        "printf '#!/usr/bin/env bash\\n[[ \"$1\" != show ]]\\n' > \"$3/bin/pip\"\n"
-        'chmod 0755 "$3/bin/pip"\n',
+        'venv="${@: -1}"\nmkdir -p "$venv/bin"\n'
+        "printf '#!/usr/bin/env bash\\n[[ \"$1\" != show ]]\\n' > \"$venv/bin/pip\"\n"
+        'chmod 0755 "$venv/bin/pip"\n',
     )
     _stub(box.bin / "chown", f'echo "chown $*" >> "{box.calls}"\n')
     _stub(box.bin / "useradd", "")
@@ -102,7 +102,8 @@ def test_the_mode_behind_a_linked_data_folder_is_left(box):
     r = _install(_installable(box))
     assert r.returncode == 0, r.stdout + r.stderr
     assert stat.S_IMODE(target.stat().st_mode) == 0o755
-    assert "The mode of that folder is not changed." in r.stdout
+    assert "The mode of that folder is 755 and is not changed." in r.stdout
+    assert f"sudo chmod g-w,o-rwx {box.root / _DATA}\n" in r.stdout
 
 
 @pytest.fixture
@@ -218,25 +219,6 @@ def test_the_user_lock_is_private_and_outlives_a_purge(box):
     lock = box.tmp / "home/.local/state/lynceus-install.lock"
     assert stat.S_IMODE(lock.stat().st_mode) == 0o600
     assert not box.called()
-
-
-def test_root_gives_a_new_user_lock_to_the_owner_of_the_home(box):
-    _installable(box).user_install()
-    r = box.run("--uninstall", "--user", script=box.install_sh)
-    assert r.returncode == 0, r.stdout + r.stderr
-    home = box.tmp / "home"
-    lock = home / ".local/state/lynceus-install.lock"
-    assert f"chown -h --reference={home} -- {lock}" in box.called()
-
-
-def test_a_lock_that_is_a_link_is_refused(box):
-    box.install()
-    (box.root / _LOCK).symlink_to(box.tmp / "elsewhere")
-    r = box.run("--purge")
-    assert r.returncode == 1, r.stdout + r.stderr
-    assert "is not a plain file" in r.stderr
-    assert not (box.tmp / "elsewhere").exists()
-    assert box.exists(_DATA)
 
 
 def test_a_dry_run_takes_no_lock(box):
@@ -425,23 +407,27 @@ def test_a_function_that_cannot_be_dropped_stops_the_run(box, script):
 # ---- a dry run without root -------------------------------------------------
 
 
-@pytest.fixture
-def closed_prefix(open_box):
-    """/opt/lynceus closed to the account the script runs as."""
-    box = open_box
-    box.install()
-    box.user(uid=65534)
-    (box.root / "opt/lynceus").chmod(0o000)
-
+def _as_outsider(box):
     def run(*args, script):
         return box.run(*args, script=script, user=65534 if os.geteuid() == 0 else None)
 
-    yield box, run
+    return run
+
+
+@pytest.fixture(params=[0o000, 0o111, 0o444], ids=oct)
+def closed_prefix(open_box, request):
+    """/opt/lynceus closed to the account the script runs as: nothing, only
+    search, or only read."""
+    box = open_box
+    box.install()
+    box.user(uid=65534)
+    (box.root / "opt/lynceus").chmod(request.param)
+    yield box, _as_outsider(box), request.param
     (box.root / "opt/lynceus").chmod(0o755)
 
 
 def test_a_dry_run_purge_says_it_cannot_see_the_prefix(closed_prefix):
-    box, run = closed_prefix
+    box, run, mode = closed_prefix
     r = run("--uninstall", "--system", "--purge", "--dry-run", script=box.install_sh)
     assert r.returncode == 0, r.stdout + r.stderr
     prefix = box.root / "opt/lynceus"
@@ -452,20 +438,28 @@ def test_a_dry_run_purge_says_it_cannot_see_the_prefix(closed_prefix):
 
 
 def test_a_dry_run_install_says_it_cannot_see_the_venv(closed_prefix):
-    box, run = closed_prefix
+    box, run, mode = closed_prefix
     shutil.rmtree(box.root / "etc/lynceus")
     shutil.rmtree(box.root / _DATA)
     r = run("--system", "--dry-run", script=box.install_sh)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "not known whether this is an update" in r.stdout
+    # A folder that can be searched still shows a venv asked for by name.
+    known = "Already installed" if mode & 0o111 else "not known whether this is an update"
+    assert known in r.stdout
     assert "A real run reuses a venv that is there" in r.stdout
-    assert "Only if none is there, it runs:\nDRY-RUN: python3 -m venv " in r.stdout
+    assert "if it has bin/pip" in r.stdout
+    assert "Otherwise it makes the venv anew:\nDRY-RUN: python3 -m venv " in r.stdout
     assert "Installing fresh" not in r.stdout
     assert "Creating venv" not in r.stdout
 
 
 def test_the_wrapper_says_it_cannot_see_a_system_install(closed_prefix):
-    box, run = closed_prefix
+    box, run, mode = closed_prefix
+    if mode & 0o111:  # the venv can be looked up by name, so it is found
+        r = run("--purge", "--dry-run", script=box.uninstall_sh)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "so it was not checked for a system install" not in r.stderr
+        return
     r = run("--purge", "--dry-run", script=box.uninstall_sh)
     assert r.returncode == 2, r.stdout + r.stderr
     assert f"Cannot see inside {box.root}/opt/lynceus" in r.stderr
@@ -473,8 +467,10 @@ def test_the_wrapper_says_it_cannot_see_a_system_install(closed_prefix):
 
 
 def test_the_wrapper_goes_on_with_a_user_install_and_says_so(closed_prefix):
-    box, run = closed_prefix
+    box, run, mode = closed_prefix
     box.user_install()
+    if mode & 0o111:
+        pytest.skip("the venv can be seen")
     r = run("--dry-run", script=box.uninstall_sh)
     assert r.returncode == 0, r.stdout + r.stderr
     assert f"Cannot see inside {box.root}/opt/lynceus" in r.stderr
@@ -487,3 +483,479 @@ def test_the_wrapper_goes_on_with_a_user_install_and_says_so(closed_prefix):
 @pytest.mark.parametrize("path", ["deploy/README.md", "deploy/lynceus-ui.service"])
 def test_deploy_files_do_not_call_the_web_page_read_only(path):
     assert "read-only dashboard" not in (REPO_ROOT / path).read_text(encoding="utf-8")
+
+
+# ---- the lock: root on another account's home -------------------------------
+
+_ACCOUNT = 61001
+_needs_root = pytest.mark.skipif(os.geteuid() != 0, reason="needs root to run as other accounts")
+
+
+def _user_lock(box) -> Path:
+    return box.tmp / "home/.local/state/lynceus-install.lock"
+
+
+def _give(path: Path, uid: int = _ACCOUNT) -> None:
+    os.chown(path, uid, uid)
+    for folder, names, files in os.walk(path):
+        for name in (*names, *files):
+            os.lchown(os.path.join(folder, name), uid, uid)
+
+
+def _owned_by_root(home: Path) -> list[str]:
+    found = []
+    for folder, names, files in os.walk(home):
+        found += [
+            os.path.join(folder, n) for n in (*names, *files)
+            if os.lstat(os.path.join(folder, n)).st_uid == 0
+        ]
+    return found
+
+
+def _as_account(box, *args):
+    """A run by the account. The stand-ins that log each rm lead to programs on
+    this machine's PATH that another account may not reach, so they go."""
+    for name in ("rm", "rmdir"):
+        (box.bin / name).unlink(missing_ok=True)
+    box.user(uid=_ACCOUNT)
+    return box.run(*args, script=box.install_sh, user=_ACCOUNT, system_path=os.defpath)
+
+
+def _other_home(box, layout: str) -> Path:
+    home = box.tmp / "home"
+    (home / ".config/lynceus").mkdir(parents=True)
+    (box.tmp / "elsewhere").mkdir()
+    if layout == "no-state":
+        (home / ".local").mkdir()
+    elif layout == "linked-local":
+        (home / ".local").symlink_to(box.tmp / "elsewhere")
+    elif layout == "linked-state":
+        (home / ".local").mkdir()
+        (home / ".local/state").symlink_to(box.tmp / "elsewhere")
+    _give(home)
+    _give(box.tmp / "elsewhere")
+    return home
+
+
+_LAYOUTS = ["no-local", "no-state", "linked-local", "linked-state"]
+
+
+@_needs_root
+@pytest.mark.parametrize("layout", _LAYOUTS)
+def test_root_leaves_nothing_of_its_own_in_another_home(open_box, layout):
+    box = _installable(open_box)
+    home = _other_home(box, layout)
+    r = box.run("--uninstall", "--user", script=box.install_sh)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "not checked" not in r.stdout
+    assert _user_lock(box).stat().st_uid == _ACCOUNT
+    assert not _owned_by_root(home) and not _owned_by_root(box.tmp / "elsewhere")
+    for args in (("--user",), ("--uninstall", "--user", "--purge")):
+        r = _as_account(box, *args)
+        assert r.returncode == 0, (args, r.stdout + r.stderr)
+
+
+@_needs_root
+@pytest.mark.parametrize("layout", ["no-local", "linked-state"])
+def test_root_killed_at_any_command_leaves_nothing_of_its_own(open_box, layout):
+    box = open_box
+    home = _other_home(box, layout)
+    startup = box.tmp / "startup.sh"
+    startup.write_text(
+        'if [[ "$0" == */install.sh ]]; then\n'
+        "    set -T\n"
+        "    steps=0\n"
+        "    trap '(( ++steps == KILL_AT )) && kill -9 $$' DEBUG\n"
+        "fi\n"
+    )
+    for step in range(1, 1000):
+        r = box.run("--uninstall", "--user", script=box.install_sh,
+                    env_extra={"BASH_ENV": str(startup), "KILL_AT": str(step)})
+        assert not _owned_by_root(home), step
+        assert not _owned_by_root(box.tmp / "elsewhere"), step
+        if r.returncode == 0:
+            break
+    assert r.returncode == 0 and step > 40, (step, r.stderr)
+
+
+@_needs_root
+def test_without_setpriv_root_says_so_and_makes_nothing(open_box):
+    box = open_box
+    home = _other_home(box, "no-local")
+    tools = box.tmp / "tools"
+    tools.mkdir()
+    for tool in ("bash", "dirname", "uname", "readlink", "rm", "rmdir", "stat", "flock", "mkdir"):
+        (tools / tool).symlink_to(shutil.which(tool, path=os.defpath))
+    path = str(tools)
+    wrapper = Path(shutil.which("rm")).parent
+    if not (wrapper / "setpriv").exists():
+        path = f"{wrapper}{os.pathsep}{path}"
+    r = box.run("--uninstall", "--user", script=box.install_sh, system_path=path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.count("setpriv is not installed, so it was not checked") == 1
+    assert not (home / ".local").exists()
+
+
+@pytest.mark.parametrize("home", ["home", ""], ids=["home", "empty-HOME"])
+@pytest.mark.parametrize("uid", [0, 1000])
+def test_a_user_uninstall_with_nothing_to_remove_makes_nothing(box, uid, home):
+    box.user(uid=uid)
+    (box.tmp / "home").mkdir()
+    made = box.tmp / "mkdir-called"
+    _stub(box.bin / "mkdir", f'echo "$*" >> "{made}"\n')  # an empty HOME is /
+    env = {} if home else {"HOME": ""}
+    r = box.run("--uninstall", "--user", script=box.install_sh, env_extra=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "No --user install found" in r.stdout
+    assert not made.exists()
+    assert list((box.tmp / "home").iterdir()) == []
+
+
+def test_nothing_to_remove_is_still_refused_while_another_run_holds_the_lock(box):
+    box.user(uid=1000)
+    with _held(_user_lock(box)):
+        r = box.run("--uninstall", "--user", script=box.install_sh)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert r.stderr == _BUSY
+
+
+# ---- the lock: opening it ---------------------------------------------------
+
+
+def _nfs_flock(box) -> None:
+    """flock as on NFS: no exclusive lock on a file open for reading only."""
+    _stub(
+        box.bin / "flock",
+        'while read -r key value; do [[ $key == flags: ]] && flags=$value; done '
+        '< "/proc/$$/fdinfo/${!#}"\n'
+        '(( 8#$flags & 3 )) || { echo "flock: Bad file descriptor" >&2; exit 65; }\n'
+        f'exec {shutil.which("flock")} "$@"\n',
+    )
+
+
+@pytest.mark.parametrize("scope", ["--user", "--system"])
+def test_the_lock_works_where_only_a_writable_file_can_be_locked(box, scope):
+    _installable(box).user(uid=0 if scope == "--system" else 1000)
+    _nfs_flock(box)
+    for args in ((scope,), ("--uninstall", scope)):
+        r = box.run(*args, script=box.install_sh)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "not checked" not in r.stdout
+    lock = box.root / _LOCK if scope == "--system" else _user_lock(box)
+    with _held(lock):
+        r = box.run(scope, script=box.install_sh)
+        assert r.returncode == 1 and r.stderr == _BUSY, r.stdout + r.stderr
+
+
+def test_the_lock_is_never_opened_for_writing_by_name():
+    """That would create a missing file with another mode, or through a link."""
+    body = (REPO_ROOT / "install.sh").read_text()
+    assert '<>"$lock"' not in body and '<> "$lock"' not in body
+
+
+def test_a_link_put_there_just_before_the_lock_file_is_made_is_not_followed(box):
+    box.install()
+    target = box.tmp / "elsewhere"
+    plant = f'ln -s "{target}" "{box.root / _LOCK}"'
+    startup = box.tmp / "startup.sh"
+    startup.write_text(
+        'if [[ "$0" == */install.sh ]]; then\n'
+        "    set -T\n"
+        f"""    trap '[[ $BASH_COMMAND != ": > "* ]] || {plant}' DEBUG\n"""
+        "fi\n"
+    )
+    r = box.run("--purge", env_extra={"BASH_ENV": str(startup)})
+    assert (box.root / _LOCK).is_symlink(), r.stdout + r.stderr
+    assert not target.exists()
+
+
+# ---- the lock: when it cannot be had ----------------------------------------
+
+
+def _unusable_lock(box, scope: str, how: str) -> Path:
+    lock = box.root / _LOCK if scope == "--system" else _user_lock(box)
+    if how == "no-folder":  # /run is missing, or ~/.local/state is a link to nothing
+        if scope == "--system":
+            lock.parent.rmdir()
+        else:
+            shutil.rmtree(lock.parent)
+            lock.parent.symlink_to(box.tmp / "nowhere/state")
+    elif how == "folder":
+        lock.mkdir(parents=True)
+    elif how == "pipe":
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        os.mkfifo(lock)
+    elif how == "link":
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.symlink_to(box.tmp / "elsewhere")
+    else:
+        _stub(box.bin / "flock", "echo 'flock: No locks available' >&2\nexit 1\n")
+    return lock
+
+
+@pytest.mark.parametrize("how", ["no-folder", "folder", "pipe", "link", "flock-fails"])
+@pytest.mark.parametrize("scope", ["--user", "--system"])
+def test_an_uninstall_goes_on_without_a_lock_and_an_install_stops(box, scope, how):
+    _installable(box).user(uid=0 if scope == "--system" else 1000)
+    box.install()
+    mine = box.user_install()
+    _unusable_lock(box, scope, how)
+    before = box.snapshot()
+    r = box.run(scope, script=box.install_sh)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert r.stderr.endswith("Nothing was changed.\n") and r.stderr.count("\n") == 1, r.stderr
+    assert box.snapshot() == before
+
+    r = box.run("--uninstall", scope, "--purge", script=box.install_sh)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.count("so it was not checked whether another install or uninstall") == 1
+    assert "line " not in r.stderr
+    assert not (box.tmp / "elsewhere").exists()
+    if scope == "--system":
+        assert not box.exists(_DATA)
+    else:
+        assert not any(path.exists() for path in mine)
+
+
+@_needs_root
+def test_a_lock_file_that_cannot_be_opened(open_box):
+    box = _installable(open_box)
+    box.user_install()
+    _give(box.tmp / "home")
+    _user_lock(box).parent.mkdir(parents=True, exist_ok=True)
+    _user_lock(box).touch(mode=0o600)  # root's
+    r = _as_account(box, "--user")
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert f"lock file {_user_lock(box)}. Nothing was changed.\n" in r.stderr
+    assert "line " not in r.stderr
+    r = _as_account(box, "--uninstall", "--user")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Could not make or open the lock file" in r.stdout
+
+
+@_needs_root
+def test_a_home_that_cannot_be_written_with_nothing_installed(open_box):
+    box = open_box
+    (box.tmp / "home").mkdir(mode=0o555)
+    box.user(uid=65534)
+    r = box.run("--uninstall", "--user", script=box.install_sh, user=65534)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "No --user install found" in r.stdout
+
+
+# ---- programs in $( ) do not keep the lock ----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("program", "args", "action"),
+    [
+        ("systemctl", "is-active", "uninstall"),
+        ("pgrep", "-u", "uninstall"),
+        ("readlink", "--", "uninstall"),
+        ("id", "-u", "uninstall"),
+        ("id", "-u", "install"),
+        ("readlink", "--", "install"),
+        ("stat", "-L", "install"),
+    ],
+)
+def test_a_program_still_running_after_a_kill_does_not_keep_the_lock(box, program, args, action):
+    _installable(box).install()
+    if action == "install":
+        shutil.rmtree(box.root / _DATA)
+        (box.tmp / "disk").mkdir()
+        (box.root / _DATA).symlink_to(box.tmp / "disk")
+    ready = box.tmp / "ready"
+    stub = box.bin / program
+    if stub.exists():
+        otherwise = stub.read_text().split("\n", 1)[1]
+    else:
+        otherwise = f'exec {shutil.which(program)} "$@"\n'
+    # Hangs on the first call of this kind that is made while the lock is held.
+    lock, flock = box.root / _LOCK, shutil.which("flock")
+    _stub(
+        stub,
+        f'if [[ "$1" == {args} ]] && ! [[ {program} == id && $# -gt 1 ]] '
+        f'&& [[ -e "{lock}" ]] && ! {flock} -n "{lock}" true; then\n'
+        f'    : > "{ready}"; exec sleep 15 >/dev/null 2>&1\nfi\n{otherwise}',
+    )
+    env = dict(os.environ, PATH=f"{box.bin}{os.pathsep}{os.environ['PATH']}")
+    flags = ["--system"] if action == "install" else ["--uninstall", "--system"]
+    first = subprocess.Popen(
+        ["bash", str(box.install_sh), *flags], env=env,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while not ready.exists():
+            assert time.monotonic() < deadline and first.poll() is None, "never reached"
+            time.sleep(0.02)
+        first.kill()
+        first.wait()
+        with (box.root / _LOCK).open() as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises if held
+    finally:
+        os.killpg(first.pid, signal.SIGKILL)
+        first.wait()
+
+
+# ---- a failed step stops the run --------------------------------------------
+
+
+@pytest.mark.parametrize("scope", ["--user", "--system"])
+def test_a_failed_step_stops_the_install_with_its_exit_code(box, scope):
+    _installable(box).user(uid=0 if scope == "--system" else 1000)
+    stub = box.bin / "python3"
+    stub.write_text(stub.read_text().replace('[[ "$1" != show ]]', "exit 7"))
+    r = box.run(scope, script=box.install_sh)
+    assert r.returncode == 7, r.stdout + r.stderr
+    assert "install complete" not in r.stdout
+    assert not box.exists("usr/local/bin/lynceus")
+    assert not (box.tmp / "home/.local/bin").exists()
+
+
+# ---- a half-made venv -------------------------------------------------------
+
+
+@pytest.mark.parametrize("linked", ["", "venv", "prefix"])
+def test_a_venv_without_pip_is_made_anew_but_never_through_a_link(box, linked):
+    _installable(box)
+    prefix = box.root / "opt/lynceus"
+    real = box.tmp / "real"
+    if linked == "prefix":
+        (real / ".venv").mkdir(parents=True)
+        prefix.symlink_to(real)
+    elif linked == "venv":
+        real.mkdir()
+        prefix.mkdir()
+        (prefix / ".venv").symlink_to(real)
+    else:
+        (prefix / ".venv/bin").mkdir(parents=True)
+    asked = box.tmp / "venv-args"
+    stub = box.bin / "python3"
+    stub.write_text(stub.read_text().replace("sleep 0\n", f'echo "$*" > "{asked}"\n'))
+    r = _install(box)
+    assert r.returncode == 0, r.stdout + r.stderr
+    clear = "" if linked else "--clear "
+    assert asked.read_text() == f"-m venv {clear}{prefix / '.venv'}\n"
+
+
+def test_a_real_half_made_venv_is_repaired(tmp_path):
+    venv = tmp_path / ".venv"
+    subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
+    for pip in venv.glob("bin/pip*"):
+        pip.unlink()
+    subprocess.run([sys.executable, "-m", "venv", "--clear", str(venv)], check=True)
+    assert (venv / "bin/pip").exists()
+
+
+# ---- more dry runs without root ---------------------------------------------
+
+
+@pytest.mark.parametrize("closed", ["venv", "venv/bin"])
+def test_a_dry_run_install_says_it_cannot_see_into_a_closed_venv(open_box, closed):
+    box = open_box
+    box.file("opt/lynceus/.venv/bin/pip").chmod(0o755)
+    box.user(uid=65534)
+    folder = box.root / "opt/lynceus" / closed.replace("venv", ".venv")
+    folder.chmod(0o000)
+    try:
+        r = _as_outsider(box)("--system", "--dry-run", script=box.install_sh)
+    finally:
+        folder.chmod(0o755)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "if it has bin/pip" in r.stdout
+    assert "Creating venv" not in r.stdout
+
+
+@pytest.mark.parametrize("action", ["install", "uninstall"])
+@pytest.mark.parametrize("parent", ["opt", "etc/systemd/system", "var/lib"])
+def test_a_dry_run_names_a_closed_parent_folder(open_box, parent, action):
+    box = open_box
+    box.install()
+    box.user(uid=65534)
+    folder = box.root / parent
+    folder.chmod(0o000)
+    try:
+        args = ("--system",) if action == "install" else ("--uninstall", "--system", "--purge")
+        r = _as_outsider(box)(*args, "--dry-run", script=box.install_sh)
+    finally:
+        folder.chmod(0o755)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"Cannot see inside {folder}, so this plan may leave out what is there." in r.stdout
+    assert "Installing fresh" not in r.stdout
+    if parent == "opt":
+        assert "Creating venv" not in r.stdout
+        venv = box.root / "opt/lynceus/.venv"
+        assert (f"A real run removes {venv}" in r.stdout) == (action == "uninstall")
+
+
+def test_the_wrapper_says_it_cannot_see_into_a_closed_opt(open_box):
+    box = open_box
+    box.install()
+    box.user(uid=65534)
+    (box.root / "opt").chmod(0o000)
+    try:
+        r = _as_outsider(box)("--dry-run", script=box.uninstall_sh)
+    finally:
+        (box.root / "opt").chmod(0o755)
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert f"Cannot see inside {box.root}/opt, so" in r.stderr
+
+
+def test_a_dry_run_says_when_proc_hides_other_accounts(open_box):
+    box = open_box
+    box.install()
+    box.user(uid=65534)
+    (box.root / "proc/1/status").chmod(0o000)
+    r = _as_outsider(box)("--uninstall", "--system", "--dry-run", script=box.install_sh)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "/proc hides the processes of other accounts" in r.stdout
+    (box.root / "proc/1/status").chmod(0o644)
+    r = _as_outsider(box)("--uninstall", "--system", "--dry-run", script=box.install_sh)
+    assert "/proc hides" not in r.stdout
+
+
+# ---- the data folder is closed from the start -------------------------------
+
+
+def test_a_new_data_folder_is_never_open(box):
+    _installable(box)
+    seen = box.tmp / "mode-when-made"
+    _stub(
+        box.bin / "mkdir",
+        f'{shutil.which("mkdir")} "$@" || exit\n'
+        f'[[ "${{!#}}" != */var/lib/lynceus ]] || stat -c %a "${{!#}}" > "{seen}"\n',
+    )
+    old = os.umask(0)
+    try:
+        r = _install(box)
+    finally:
+        os.umask(old)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert seen.read_text() == "750\n"
+
+
+# ---- a start file that changes IFS ------------------------------------------
+
+
+@pytest.mark.parametrize("script", ["install.sh", "uninstall.sh"])
+def test_a_start_file_that_changes_ifs_does_no_harm(box, script):
+    box.install()
+    box.pgrep("4242\\n4343\\n", 0)
+    startup = box.tmp / "startup.sh"
+    startup.write_text("IFS=:\nrm() { :; }\n")
+    args = ("--system", "--purge")
+    if script == "install.sh":
+        args = ("--uninstall", *args)
+    path = getattr(box, script.replace(".", "_"))
+    r = box.run(*args, script=path, env_extra={"BASH_ENV": str(startup)})
+    assert "still running: 4242 (lynceus), 4343 (lynceus)." in r.stderr, r.stdout + r.stderr
+    box.pgrep()
+    r = box.run(*args, script=path, env_extra={"BASH_ENV": str(startup)})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not box.exists(_DATA)
+
+
+def test_the_security_notes_checkpoint_runs_as_the_service_account():
+    text = (REPO_ROOT / "SECURITY.md").read_text(encoding="utf-8")
+    assert "  sudo -u lynceus sqlite3 /var/lib/lynceus/lynceus.db " in text

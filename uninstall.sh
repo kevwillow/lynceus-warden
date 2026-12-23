@@ -18,7 +18,7 @@
 POSIXLY_CORRECT=1
 unset -f unset builtin declare read
 unset POSIXLY_CORRECT
-while read -r _ _ name; do
+while IFS=' ' read -r _ _ name; do
     builtin unset -f -- "$name"
 done < <(declare -F)
 if [[ -n "$(declare -F)" ]]; then
@@ -27,6 +27,8 @@ if [[ -n "$(declare -F)" ]]; then
 fi
 
 set -euo pipefail
+# A start file named by BASH_ENV may have changed it.
+IFS=$' \t\n'
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_SH="$SCRIPT_DIR/install.sh"
@@ -113,9 +115,15 @@ if [[ -z "$SCOPE" ]]; then
     [[ -d "$SYSTEM_VENV_MARKER" ]] && system_present=1
     system_found="$SYSTEM_VENV_MARKER"
 
-    # Without root a closed /opt/lynceus hides its venv. Say so.
-    if [[ -d /opt/lynceus && ! -x /opt/lynceus ]]; then
-        err "Cannot see inside /opt/lynceus, so it was not checked for a system install."
+    # Without root a closed /opt or /opt/lynceus hides the venv. Say so.
+    hidden=""
+    if [[ -d /opt && ! -x /opt ]]; then
+        hidden=/opt
+    elif [[ -d /opt/lynceus && ! -x /opt/lynceus ]]; then
+        hidden=/opt/lynceus
+    fi
+    if [[ -n "$hidden" ]]; then
+        err "Cannot see inside $hidden, so it was not checked for a system install."
         if [[ "$user_present" -eq 1 ]]; then
             err "Run as root, this looks inside, and asks which one when both are there."
         else

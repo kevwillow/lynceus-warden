@@ -52,7 +52,7 @@ Two surfaces in `lynceus.db` are notably sensitive:
   the WAL before backing up:
 
   ```sh
-  sqlite3 /var/lib/lynceus/lynceus.db "PRAGMA wal_checkpoint(TRUNCATE);"
+  sudo -u lynceus sqlite3 /var/lib/lynceus/lynceus.db "PRAGMA wal_checkpoint(TRUNCATE);"
   ```
 
   This is also worth running before handing the database to anyone

@@ -1028,6 +1028,11 @@ _SYSTEM_PATHS = (
     "/etc/systemd/system",
     "/proc",
     "/run/lynceus-install.lock",
+    # After the longer paths above, which start the same way.
+    "/opt",
+    "/etc",
+    "/var/lib",
+    "/var/log",
 )
 _DATA_FOLDERS = ("etc/lynceus", "var/lib/lynceus", "var/log/lynceus")
 
@@ -1046,6 +1051,8 @@ class _Sandbox:
         for folder in ("etc/systemd/system", "usr/local/bin", "opt", "var/lib", "var/log", "run"):
             (self.root / folder).mkdir(parents=True)
         (self.root / "proc/self").mkdir(parents=True)
+        (self.root / "proc/1").mkdir()
+        (self.root / "proc/1/status").write_text("Name:\tsystemd\n")
 
         pattern = r"(?<![\w./}])(" + "|".join(map(re.escape, _SYSTEM_PATHS)) + ")"
         for name in ("install.sh", "uninstall.sh"):
