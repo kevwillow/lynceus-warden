@@ -167,7 +167,7 @@ async def ntfy_url_post(request: Request) -> HTMLResponse:
             "ntfy_url.html",
             step_index=7,
             ntfy_url=box,
-            **login_notes(stored, %(v)s, box=box, ticked=ticked),
+            **login_notes(stored, ntfy_url, box=box, ticked=ticked),
             default_broker=DEFAULT_NTFY_BROKER,
             error=error,
         )

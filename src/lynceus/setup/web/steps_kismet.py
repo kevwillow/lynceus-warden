@@ -128,7 +128,7 @@ async def kismet_url_post(request: Request) -> HTMLResponse:
             "kismet_url.html",
             step_index=1,
             kismet_url=box,
-            **login_notes(stored, %(v)s, box=box, ticked=ticked),
+            **login_notes(stored, kismet_url, box=box, ticked=ticked),
             error=error,
         )
     session.answers["kismet_url"] = kismet_url
