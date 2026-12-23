@@ -4423,7 +4423,7 @@ class Database:
                 ),
             )
             if metadata is not None:
-                self._write_metadata(conn, watchlist_id, metadata)
+                Database._write_metadata(conn, watchlist_id, metadata)
         return watchlist_id, inserted
 
     def get_watchlist_entry_by_pattern(
@@ -4502,11 +4502,10 @@ class Database:
 
     def upsert_metadata(self, watchlist_id: int, fields: dict) -> int:
         with self._lock, self._conn:
-            return self._write_metadata(self._conn, watchlist_id, fields)
+            return Database._write_metadata(self._conn, watchlist_id, fields)
 
-    def _write_metadata(
-        self, conn: sqlite3.Connection, watchlist_id: int, fields: dict
-    ) -> int:
+    @staticmethod
+    def _write_metadata(conn: sqlite3.Connection, watchlist_id: int, fields: dict) -> int:
         """``upsert_metadata``'s check and write, on the caller's connection."""
         if not isinstance(watchlist_id, int) or isinstance(watchlist_id, bool):
             raise ValueError("watchlist_id must be int")
@@ -4516,7 +4515,7 @@ class Database:
             raise ValueError("fields['argus_record_id'] is required")
         if not fields.get("device_category"):
             raise ValueError("fields['device_category'] is required")
-        unknown = set(fields) - set(self._METADATA_ALLOWED_FIELDS)
+        unknown = set(fields) - set(Database._METADATA_ALLOWED_FIELDS)
         if unknown:
             raise ValueError(f"unknown metadata fields: {sorted(unknown)}")
 

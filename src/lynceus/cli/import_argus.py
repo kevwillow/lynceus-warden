@@ -1506,7 +1506,11 @@ def import_csv(
                     else:
                         # Added since the lookups above.
                         added_wl = _watchlist_row_for(db, watchlist_id)
-                        added_md = db.get_metadata_by_watchlist_id(watchlist_id)
+                        added_md = conn.execute(
+                            "SELECT argus_record_id FROM watchlist_metadata "
+                            "WHERE watchlist_id = ?",
+                            (watchlist_id,),
+                        ).fetchone()
                 if inserted:
                     report.imported_new += 1
                 elif added_md is not None and added_md["argus_record_id"] == c.argus_id:
