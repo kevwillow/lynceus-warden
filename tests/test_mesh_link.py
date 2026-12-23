@@ -1356,3 +1356,104 @@ def test_list_prints_an_alert_whose_time_is_not_a_valid_time(store, clock, capsy
     out = capsys.readouterr().out
     assert f"  {bad} (not a valid time)  o1  watchlist_mac  high" in out
     assert out.count("watchlist_mac  high") == 2
+
+
+# --- the time limit with several alerts waiting -------------------------------
+
+
+def _run_bridge(b, clock, until):
+    while clock.now < until:
+        if not b.step():
+            clock.now += 2
+
+
+def test_a_backlog_ends_after_about_a_day_like_a_single_alert(db):
+    """Default settings, collector off. Only about 15 alerts fit in the sending time."""
+    clock = JumpClock()
+    for _ in range(100):
+        _alert(db)
+    b = _jump_bridge(db, clock, FakeRadio())
+    while db.mesh_outbox_counts()["expired"] < 100:
+        assert clock.now < T + 27 * 3600
+        _run_bridge(b, clock, clock.now + 600)
+    assert clock.now > T + 24 * 3600
+    sends = db._conn.execute("SELECT SUM(attempts) FROM mesh_outbox").fetchone()[0]
+    assert 1400 < sends < 1550
+
+
+@pytest.mark.parametrize("days_before", [0, 3])
+def test_an_alert_gets_its_full_time_after_a_clock_jump(db, days_before):
+    clock = JumpClock()
+    b = _jump_bridge(db, clock, FakeRadio())
+    b.step()
+    clock.now += days_before * 86400
+    b.step()
+    raised = clock.now
+    _alert(db, ts=int(raised))
+    _run_bridge(b, clock, raised + 3600)
+    clock.jump = 86400
+    _run_bridge(b, clock, raised + 86400 - 100)
+    assert _state(db)[0][1] == "sent"
+    _run_bridge(b, clock, raised + 86400 + 1000)
+    assert _state(db)[0][1] == "expired"
+
+
+def test_each_alert_has_its_own_time_limit(db):
+    clock, ttl = JumpClock(), 6 * 3600
+    _alert(db)
+    b = _jump_bridge(db, clock, FakeRadio(), ttl_s=ttl)
+    _run_bridge(b, clock, T + ttl + 1000)
+    assert _state(db)[0][1] == "expired"
+    second = _alert(db, ts=int(clock.now))
+    _run_bridge(b, clock, clock.now + 3600)
+    clock.jump = 86400
+    _run_bridge(b, clock, clock.now + 1000)
+    assert _state(db)[1][:2] == (second, "sent")
+
+
+@pytest.mark.parametrize("ending", ["given up", "delivered"])
+def test_an_ended_alert_is_forgotten(db, clock, ending):
+    alert_id = _alert(db)
+    radio = FakeRadio()
+    b = _bridge(db, clock, radio, max_attempts=1)
+    if ending == "delivered":
+        radio.inbox.put(_ack(db, alert_id))
+    b.step()
+    if ending == "given up":
+        clock.now += 1000
+        b.step()
+    assert _state(db)[0][1] == ("acked" if ending == "delivered" else "expired")
+    assert b._trying_since == {}
+
+
+# --- which outposts are reported ----------------------------------------------
+
+
+def _heard(store, node, at=T):
+    store.add_heartbeat({"n": node, "b": B1, "q": 1, "oq": 0, "ox": 0}, now=at)
+
+
+def test_a_repeated_heartbeat_does_not_count_as_heard(store, clock):
+    c, radio, _ = _listening(store, clock, keys={"o1": KEY})
+    radio.inbox.put(_hb(1))
+    _run_until(c, clock, 150)
+    radio.inbox.put(_hb(1))
+    _run_until(c, clock, 65)
+    assert _states(store) == {"o1": "quiet"}
+
+
+def test_a_listed_outpost_without_a_key_file_is_reported(store, clock):
+    _heard(store, "o1")
+    c, _, _ = _listening(store, clock, keys={"o2": OTHER_KEY})
+    _run_until(c, clock, 215)
+    assert _states(store)["o1"] == "quiet"
+
+
+def test_two_outposts_that_go_silent_together_are_both_reported(store, clock):
+    _heard(store, "o1")
+    _heard(store, "o2")
+    c, _, _ = _listening(store, clock)
+    c.step()
+    clock.now += 215
+    c.step()
+    assert _states(store) == {"o1": "quiet", "o2": "quiet"}

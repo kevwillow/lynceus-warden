@@ -220,9 +220,9 @@ def check_nodes(db_path: str, *, interval_s: int, now: int) -> Check:
     quiet = [
         node for node, ts, state in rows if ts and (state == "quiet" or now - ts > silence)
     ]
-    # The stored time is from the wall clock. One in the future says the clock
-    # has changed since, and nothing about how long ago the node was heard.
-    ahead = [node for node, ts, _ in rows if ts > now and node not in quiet]
+    # The stored time is from the wall clock. One over a minute in the future says
+    # the clock has changed since, and nothing about how long ago it was heard.
+    ahead = [node for node, ts, _ in rows if ts > now + 60 and node not in quiet]
     wrong = [
         f"{what}: {', '.join(nodes)}"
         for what, nodes in (

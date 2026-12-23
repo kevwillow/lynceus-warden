@@ -2593,6 +2593,14 @@ class Database:
             raise RuntimeError("mesh settings row is missing")
         return bytes(row["install_id"])
 
+    def pending_mesh_outbox_ids(self) -> list[int]:
+        """The rows still waiting to be delivered or given up on."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id FROM mesh_outbox WHERE state IN ('queued', 'sent')"
+            ).fetchall()
+        return [row["id"] for row in rows]
+
     def next_mesh_outbox_row(self, *, now_ts: int, ack_timeout_s: int) -> dict | None:
         """Return the oldest queued row, or a sent row whose retry wait is over.
 

@@ -71,11 +71,15 @@ class Bridge:
         self._next_hb = monotonic()
         self._tq = "unk"
         self._next_quality_check = monotonic()
-        #: Outbox row id to when this process first took it up, on the monotonic clock.
+        #: Outbox row id to when this process first saw it waiting, on the monotonic clock.
         self._trying_since: dict[int, float] = {}
 
     def step(self) -> bool:
         """One turn: a heartbeat if due, then at most one alert. False when idle."""
+        # Every waiting alert, not only the next one: in a backlog each would
+        # otherwise start its time limit only after those before it had ended.
+        for outbox_id in self.db.pending_mesh_outbox_ids():
+            self._trying_since.setdefault(outbox_id, self._monotonic())
         radio = self.link.get()
         if radio is None:
             return False

@@ -302,7 +302,7 @@ def test_an_outpost_never_heard_is_named_even_when_others_are_heard(box):
     ("heard", "state", "detail"),
     [
         (T + 86400, "ok", "last heartbeat dated ahead of this clock, cannot tell: o1"),
-        (T + 1, "ok", "last heartbeat dated ahead of this clock, cannot tell: o1"),
+        (T + 61, "ok", "last heartbeat dated ahead of this clock, cannot tell: o1"),
         # The collector's own verdict stands, whatever the clock has done since.
         (T - 60, "quiet", "unknown / unreachable: o1"),
         (T + 86400, "quiet", "unknown / unreachable: o1"),
@@ -316,3 +316,20 @@ def test_the_doctor_does_not_say_on_time_when_it_cannot_tell(box, heard, state, 
     store.close()
     check = _run(box, outpost=False)["outposts"]
     assert (check.status, check.detail) == (DEGRADED, detail)
+
+
+def test_a_heartbeat_dated_a_minute_ahead_is_still_on_time(box):
+    store = Store(box.mesh.collector.db_path)
+    store.add_heartbeat({"n": "o1", "b": b"install1", "q": 1, "oq": 0, "ox": 0}, now=T + 60)
+    store.close()
+    check = _run(box, outpost=False)["outposts"]
+    assert (check.status, check.detail) == (OK, "1 heard on time")
+
+
+def test_the_doctor_names_every_group(box):
+    store = Store(box.mesh.collector.db_path)
+    store.add_heartbeat({"n": "o1", "b": b"install1", "q": 1, "oq": 0, "ox": 0}, now=T - 86400)
+    store.add_never_heard("o2")
+    store.close()
+    check = _run(box, outpost=False)["outposts"]
+    assert check.detail == "unknown / unreachable: o1; never heard: o2"

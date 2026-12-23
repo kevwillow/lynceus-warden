@@ -418,7 +418,9 @@ class Collector:
         """The radio is gone. Keep what the time so far proves about each node.
 
         A third of the silence time is a little more than one interval, so a
-        stretch that long held a heartbeat. Only whole thirds are kept: a
+        stretch that long held a heartbeat, as long as ``hb_interval_s`` is at
+        least 6 times ``ack_timeout_s``: a heartbeat waits while the outpost
+        waits for a confirmation. Only whole thirds are kept: a
         shorter rest proves nothing, and counting it could blame a node for
         heartbeats sent while the radio was out.
         """
