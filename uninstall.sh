@@ -18,9 +18,15 @@
 POSIXLY_CORRECT=1
 unset -f unset builtin declare read
 unset POSIXLY_CORRECT
-while IFS=' ' read -r _ _ name; do
-    builtin unset -f -- "$name"
-done < <(declare -F)
+# Read without < <( ) or <<<, which need /dev/fd or a file in /tmp.
+list="$(declare -F)"
+while [[ -n "$list" ]]; do
+    line="${list%%$'\n'*}"
+    list="${list#"$line"}"
+    list="${list#$'\n'}"
+    builtin unset -f -- "${line#declare -f* }"
+done
+unset list line
 if [[ -n "$(declare -F)" ]]; then
     echo "Could not drop the functions defined in this shell. Nothing was changed." >&2
     exit 1

@@ -808,10 +808,53 @@ def test_the_lock_works_where_only_a_writable_file_can_be_locked(box, scope):
         assert r.returncode == 1 and r.stderr == _BUSY, r.stdout + r.stderr
 
 
-def test_the_lock_is_never_opened_for_writing_by_name():
-    """That would create a missing file with another mode, or through a link."""
-    body = (REPO_ROOT / "install.sh").read_text()
-    assert '<>"$lock"' not in body and '<> "$lock"' not in body
+def _without_proc(box, *args):
+    """The script in a mount namespace of its own with /proc taken away, so
+    that there is no /dev/fd either."""
+    env = dict(os.environ, PATH=f"{box.bin}{os.pathsep}{os.environ['PATH']}",
+               HOME=str(box.tmp / "home"), **_shadow("rm"))
+    return subprocess.run(
+        ["unshare", "--mount", "--propagation", "private", "bash", "-c",
+         'unset -f rm; umount -l /proc && [[ ! -e /dev/fd/0 ]] || exit 99\n'
+         'exec env "BASH_FUNC_rm%%=() {  echo SHADOWED >&2; }" bash "$@"',
+         "_", str(box.install_sh), *args],
+        capture_output=True, text=True, env=env, timeout=30,
+    )
+
+
+@_needs_root
+@pytest.mark.parametrize("scope", ["--user", "--system"])
+def test_install_and_uninstall_work_without_proc(box, scope):
+    _installable(box).user(uid=0 if scope == "--system" else 1000)
+    for args in ((scope,), ("--uninstall", scope, "--purge")):
+        r = _without_proc(box, *args)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "SHADOWED" not in r.stderr and "/dev/fd" not in r.stderr, r.stderr
+        assert "not checked whether another" not in r.stdout
+    assert not box.exists(_DATA)
+    lock = box.root / _LOCK if scope == "--system" else _user_lock(box)
+    with _held(lock):
+        r = _without_proc(box, scope)
+    assert r.returncode == 1 and r.stderr == _BUSY, r.stdout + r.stderr
+
+
+def test_a_lock_file_that_goes_away_is_made_again_for_its_owner_only(box):
+    box.install()
+    startup = box.tmp / "startup.sh"
+    startup.write_text(
+        'if [[ "$0" == */install.sh ]]; then\n'
+        "    set -T\n"
+        f'    gone="{box.root / _LOCK}"\n'
+        """    trap '[[ $BASH_COMMAND != "umask 077" ]] || command rm -f "$gone"' DEBUG\n"""
+        "fi\n"
+    )
+    old = os.umask(0)
+    try:
+        r = box.run("--purge", env_extra={"BASH_ENV": str(startup)})
+    finally:
+        os.umask(old)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert stat.S_IMODE((box.root / _LOCK).stat().st_mode) == 0o600
 
 
 def test_a_link_put_there_just_before_the_lock_file_is_made_is_not_followed(box):

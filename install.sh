@@ -25,9 +25,15 @@
 POSIXLY_CORRECT=1
 unset -f unset builtin declare read
 unset POSIXLY_CORRECT
-while IFS=' ' read -r _ _ name; do
-    builtin unset -f -- "$name"
-done < <(declare -F)
+# Read without < <( ) or <<<, which need /dev/fd or a file in /tmp.
+list="$(declare -F)"
+while [[ -n "$list" ]]; do
+    line="${list%%$'\n'*}"
+    list="${list#"$line"}"
+    list="${list#$'\n'}"
+    builtin unset -f -- "${line#declare -f* }"
+done
+unset list line
 if [[ -n "$(declare -F)" ]]; then
     echo "Could not drop the functions defined in this shell. Nothing was changed." >&2
     exit 1
@@ -340,28 +346,30 @@ with_lock() {
         "$@"
         return
     fi
-    # NFS locks only a file that is open for writing. Opening it for writing
-    # by name would create a missing file, as root and through a link. So it is
-    # opened for reading, and then that open file again: /dev/fd/9.
-    if ! { { { :; } 8<>/dev/fd/9; } 9<"$lock"; } 2>/dev/null; then
+    # For reading and writing: NFS locks only a file that is open for writing.
+    # umask 077 in case the file has gone since and is made again here.
+    local mask
+    mask="$(umask)"
+    umask 077
+    if ! { { :; } 9<>"$lock"; } 2>/dev/null; then
+        umask "$mask"
         cannot_lock "Could not make or open the lock file $lock"
         "$@"
         return
     fi
     {
-        {
-            flock -n -E 75 8 2>/dev/null || status=$?
-            if [[ "$status" -eq 75 ]]; then
-                err "Another Lynceus install or uninstall is running. Nothing was changed."
-                exit 1
-            elif [[ "$status" -ne 0 ]]; then
-                cannot_lock "Could not lock $lock"
-            fi
-            # So that no program started from here keeps the lock. Not followed
-            # by || or if: that would turn set -e off in all of "$@".
-            "$@" 8>&- 9>&-
-        } 8<>/dev/fd/9
-    } 9<"$lock"
+        umask "$mask"
+        flock -n -E 75 9 2>/dev/null || status=$?
+        if [[ "$status" -eq 75 ]]; then
+            err "Another Lynceus install or uninstall is running. Nothing was changed."
+            exit 1
+        elif [[ "$status" -ne 0 ]]; then
+            cannot_lock "Could not lock $lock"
+        fi
+        # So that no program started from here keeps the lock. Not followed
+        # by || or if: that would turn set -e off in all of "$@".
+        "$@" 9>&-
+    } 9<>"$lock"
 }
 
 # --- whose folders a --user uninstall may touch ------------------------------
