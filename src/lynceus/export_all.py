@@ -325,15 +325,19 @@ def _move_to_free_name(src: Path, dst: Path) -> None:
     if os.name == "nt":
         src.rename(dst)
         return
+    theirs = False
     try:
-        # Inside the try, so a signal right after it still removes the folder.
-        dst.mkdir(mode=0o700)
+        # Inside the outer try, so a signal right after it still removes the folder.
+        try:
+            dst.mkdir(mode=0o700)
+        except FileExistsError:
+            theirs = True
+            raise
         src.rename(dst)
-    except FileExistsError:
-        raise  # somebody else's, so leave it
     except BaseException:
-        with contextlib.suppress(OSError):
-            dst.rmdir()  # only goes if it is still empty
+        if not theirs:
+            with contextlib.suppress(OSError):
+                dst.rmdir()  # only goes if it is still empty
         raise
 
 

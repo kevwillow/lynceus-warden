@@ -919,3 +919,20 @@ def test_a_signal_as_the_cleanup_starts_still_says_where_the_export_is(
     err = capsys.readouterr().err
     assert err.count("\n") == 1 and str(_kept(out) / "old") in err
     assert _tree(_kept(out) / "old") == before
+
+
+def test_a_rename_that_refuses_the_stand_in_does_not_leave_it_behind(
+    db, tmp_path, monkeypatch, capsys
+):
+    """Some file system may refuse any folder in the way, an empty one too."""
+    real = Path.rename
+
+    def rename(self, target):
+        if os.path.lexists(target):
+            raise FileExistsError(17, "File exists", str(target))
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    out = tmp_path / "out"
+    assert cli.main(["--db", str(tmp_path / "x.db"), "--out", str(out)]) == 1
+    assert list(out.iterdir()) == []
