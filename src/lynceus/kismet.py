@@ -980,6 +980,31 @@ KISMET_SMALL_DEADLINE_SECONDS = 30.0
 KISMET_MAX_STUCK_REQUESTS = 4
 
 
+#: Longest error or urllib3 log line passed on. Either can quote what the server
+#: sent, up to 64 KiB of it.
+KISMET_ERROR_MAX_CHARS = 200
+
+
+def _cut(text: str) -> str:
+    """``text`` within the limit, keeping both ends: the cause is often last."""
+    if len(text) <= KISMET_ERROR_MAX_CHARS:
+        return text
+    return f"{text[:130]} ... {text[-(KISMET_ERROR_MAX_CHARS - 135) :]}"
+
+
+def _cut_log_line(record: logging.LogRecord) -> bool:
+    text = record.getMessage()
+    if len(text) > KISMET_ERROR_MAX_CHARS or record.exc_info:
+        # A traceback would quote the same text again.
+        record.msg, record.args, record.exc_info = _cut(text), (), None
+    return True
+
+
+# The two that warn about a reply: retries, and headers that do not parse.
+for _name in ("urllib3.connectionpool", "urllib3.connection"):
+    logging.getLogger(_name).addFilter(_cut_log_line)
+
+
 class KismetReplyTooLarge(requests.RequestException):
     """A reply is over its size limit, so the request fails."""
 
@@ -1220,6 +1245,13 @@ class KismetClient:
                 raise type(error)(
                     f"{type(error).__name__} for {url_without_password(url)}",
                     response=error.response,
+                ) from None
+            if isinstance(error, requests.RequestException) and len(str(error)) > (
+                KISMET_ERROR_MAX_CHARS
+            ):
+                # "from None": the causes quote the same text in full.
+                raise type(error)(
+                    _cut(str(error)), response=error.response, request=error.request
                 ) from None
             raise error
         finally:
