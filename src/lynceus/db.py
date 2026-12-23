@@ -41,6 +41,28 @@ def insert_evidence_row(conn: sqlite3.Connection, alert_id: int, row: tuple) -> 
     )
     return int(cur.lastrowid)
 
+
+def insert_watchlist_if_absent(conn: sqlite3.Connection, row: tuple) -> tuple[int, bool]:
+    """``add_watchlist``'s check and insert, inside the caller's ``unit()``.
+
+    ``row`` is already validated: pattern, pattern_type, severity, description,
+    mac_range_prefix, mac_range_prefix_length. Returns ``(id, inserted)``.
+    """
+    existing = conn.execute(
+        "SELECT id FROM watchlist WHERE pattern = ? AND pattern_type = ? LIMIT 1",
+        row[:2],
+    ).fetchone()
+    if existing is not None:
+        return int(existing[0]), False
+    cur = conn.execute(
+        "INSERT INTO watchlist (pattern, pattern_type, severity, description, "
+        "mac_range_prefix, mac_range_prefix_length) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        row,
+    )
+    return int(cur.lastrowid), True
+
+
 #: Return type of the callable passed to ``Database.run``.
 _T = TypeVar("_T")
 
@@ -4356,7 +4378,7 @@ class Database:
                     f"one against an observation, so this row could never fire"
                 )
         with self.unit() as conn:
-            return self._insert_watchlist_if_absent(
+            return insert_watchlist_if_absent(
                 conn,
                 (
                     pattern,
@@ -4367,27 +4389,6 @@ class Database:
                     mac_range_prefix_length,
                 ),
             )
-
-    @staticmethod
-    def _insert_watchlist_if_absent(conn: sqlite3.Connection, row: tuple) -> tuple[int, bool]:
-        """``add_watchlist``'s check and insert, inside the caller's ``unit()``.
-
-        ``row`` is already validated: pattern, pattern_type, severity,
-        description, mac_range_prefix, mac_range_prefix_length.
-        """
-        existing = conn.execute(
-            "SELECT id FROM watchlist WHERE pattern = ? AND pattern_type = ? LIMIT 1",
-            row[:2],
-        ).fetchone()
-        if existing is not None:
-            return int(existing["id"]), False
-        cur = conn.execute(
-            "INSERT INTO watchlist (pattern, pattern_type, severity, description, "
-            "mac_range_prefix, mac_range_prefix_length) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            row,
-        )
-        return int(cur.lastrowid), True
 
     def get_watchlist_entry_by_pattern(
         self, pattern: str, pattern_type: str
