@@ -279,3 +279,47 @@ def test_add_refuses_a_lone_surrogate(make_client, pattern_type):
     assert "invalid characters" in resp.text
     assert _saved(client) == []
     assert client.get("/allowlist").status_code == 200
+
+
+@pytest.mark.parametrize(
+    "field,message",
+    [
+        ("note", "note must not contain invalid characters"),
+        ("pattern_type", "invalid pattern_type"),
+        ("expires_at", "invalid expires_at"),
+    ],
+)
+def test_add_refuses_a_lone_surrogate_in_the_other_fields(make_client, field, message):
+    client = make_client()
+    token = _token(client)
+    fields = {"pattern": b"Cafe", "pattern_type": b"ssid", field: b"a+2AA-"}
+    body = b"".join(
+        b'--x\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % (k.encode(), v)
+        for k, v in fields.items()
+    )
+
+    resp = client.post(
+        "/allowlist/add",
+        content=body + b"--x--\r\n",
+        headers={
+            "content-type": "multipart/form-data; boundary=x; charset=utf-7",
+            CSRF_HEADER_NAME: token,
+        },
+    )
+
+    assert resp.status_code == 400
+    assert message in resp.text
+    assert _saved(client) == []
+    assert client.get("/allowlist").status_code == 200
+
+
+def test_add_keeps_a_line_break_in_a_note(make_client):
+    client = make_client()
+    data = {
+        CSRF_FORM_FIELD: _token(client),
+        "pattern": "Cafe",
+        "pattern_type": "ssid",
+        "note": "first\nsecond",
+    }
+    assert client.post("/allowlist/add", data=data).status_code == 303
+    assert _saved(client) == ["Cafe"]

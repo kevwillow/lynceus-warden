@@ -7019,13 +7019,14 @@ def create_app(
                 status_code=400,
                 detail="allowlist_path is not configured; nothing to write to",
             )
-        echo = {
-            # The error page is sent as UTF-8, which has no lone surrogates.
-            "pattern": pattern.encode("utf-8", "replace").decode("utf-8"),
+        submitted = {
+            "pattern": pattern,
             "pattern_type": pattern_type,
             "note": note or "",
             "expires_at": expires_at or "",
         }
+        # The error page is sent as UTF-8, which has no lone surrogates.
+        echo = {k: v.encode("utf-8", "replace").decode("utf-8") for k, v in submitted.items()}
         pattern_stripped = pattern.strip()
         if not pattern_stripped:
             return _render_allowlist(
@@ -7084,6 +7085,15 @@ def create_app(
                 q=None, source="all", status="all", type_="all",
                 add_form=echo,
                 add_error="note must be 500 characters or fewer.",
+                http_status=400,
+            )
+        # Surrogates only: a line break in a note is fine.
+        if any(unicodedata.category(ch) == "Cs" for ch in note_clean or ""):
+            return _render_allowlist(
+                request,
+                q=None, source="all", status="all", type_="all",
+                add_form=echo,
+                add_error="note must not contain invalid characters.",
                 http_status=400,
             )
         try:
