@@ -42,8 +42,21 @@ fi
 set -euo pipefail
 # A start file named by BASH_ENV may have changed it.
 IFS=$' \t\n'
+# Inherited, these would change where cd goes, what a glob finds and how deep
+# functions may call. Every other variable is set here before it is read,
+# except HOME and PATH, which are the caller's.
+unset CDPATH GLOBIGNORE FUNCNEST
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# $0, not BASH_SOURCE: a BASH_SOURCE in the environment replaces bash's own.
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+
+# Root's own home, from the account list: neither HOME nor the environment.
+ROOT_HOME=~root
+# Root in its own home goes by that name from here on: a link in HOME could
+# change between the check and a removal.
+if [[ "$(id -u)" -eq 0 && "$HOME" -ef "$ROOT_HOME" ]]; then
+    HOME="$ROOT_HOME"
+fi
 SYSTEMD_SRC_DIR="$SCRIPT_DIR/systemd"
 SYSTEMD_DEST_DIR="/etc/systemd/system"
 
@@ -52,8 +65,6 @@ USER_BIN_DIR="$HOME/.local/bin"
 USER_CONFIG_DIR="$HOME/.config/lynceus"
 USER_DATA_DIR="$HOME/.local/share/lynceus"
 USER_STATE_DIR="$HOME/.local/state/lynceus"
-# Root's own home, from the account list: neither HOME nor the environment.
-ROOT_HOME=~root
 SYSTEM_PREFIX="/opt/lynceus"
 SYSTEM_VENV="$SYSTEM_PREFIX/.venv"
 SYSTEM_BIN_DIR="/usr/local/bin"
@@ -382,7 +393,8 @@ with_lock() {
 # removes a --user install from its own home alone. Other accounts are not
 # checked: what they may remove is what they may remove by hand.
 refuse_another_home() {
-    if [[ "$EUID" -ne 0 || "$HOME" -ef "$ROOT_HOME" ]]; then
+    # Not $EUID: bash keeps one that the environment already has.
+    if [[ "$(id -u)" -ne 0 || "$HOME" == "$ROOT_HOME" ]]; then
         return 0
     fi
     local uid name again

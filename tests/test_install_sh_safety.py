@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import re
 import shutil
 import signal
 import stat
@@ -1295,3 +1296,127 @@ def test_a_start_file_that_changes_ifs_does_no_harm(box, script):
 def test_the_security_notes_checkpoint_runs_as_the_service_account():
     text = (REPO_ROOT / "SECURITY.md").read_text(encoding="utf-8")
     assert "  sudo -u lynceus sqlite3 /var/lib/lynceus/lynceus.db " in text
+
+
+# ---- what the caller's environment can give --------------------------------
+
+
+@_needs_root
+@pytest.mark.parametrize("script", ["install.sh", "uninstall.sh"])
+def test_a_uid_in_the_environment_does_not_let_root_on(open_box, script):
+    box = open_box
+    home = _another_home(box, "dot")
+    before = box.snapshot()
+    start = () if script == "uninstall.sh" else ("--uninstall",)
+    r = box.run(*start, "--user", "--purge", script=box.install_sh.parent / script,
+                env_extra={"HOME": home, "EUID": "1000", "UID": "1000"})
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert box.snapshot() == before
+
+
+@_needs_root
+@pytest.mark.parametrize("script", ["install.sh", "uninstall.sh"])
+def test_a_uid_in_the_environment_does_not_stop_an_account(open_box, script):
+    box = open_box
+    box.roots_home(box.tmp / "root-home")
+    box.user_install()
+    _give(box.tmp / "home")
+    start = () if script == "uninstall.sh" else ("--uninstall",)
+    r = _as_account(box, *start, "--user", script=box.install_sh.parent / script,
+                    env_extra={"EUID": "0", "UID": "0"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not (box.tmp / "home/.local/share/lynceus/.venv").exists()
+
+
+@pytest.mark.parametrize(("uid", "given", "code"), [(0, "1000", 2), (1000, "0", 0)],
+                         ids=["root", "account"])
+def test_a_uid_in_the_environment_does_not_decide_the_sudo_refusal(box, uid, given, code):
+    _installable(box).user(uid=uid)
+    r = box.run("--user", script=box.install_sh, env_extra={"EUID": given, "UID": given})
+    assert r.returncode == code, r.stdout + r.stderr
+    assert ("Refusing to install --user under sudo" in r.stderr) is (code == 2)
+
+
+def _own_names() -> list[str]:
+    """Every variable the two scripts read, and the shell's own that would
+    change what they do."""
+    found = {"BASH_SOURCE", "UID", "EUID"}
+    found |= {"IFS", "CDPATH", "GLOBIGNORE", "FUNCNEST", "POSIXLY_CORRECT"}
+    for script in ("install.sh", "uninstall.sh"):
+        text = (REPO_ROOT / script).read_text(encoding="utf-8")
+        found |= set(re.findall(r"\$\{?[#!]?([A-Za-z_]\w*)", text))
+    # The two left to the caller on purpose.
+    return sorted(found - {"HOME", "PATH"})
+
+
+_SCENARIOS = {
+    "system install": ("install.sh", ["--system"], 0),
+    "system dry run": ("install.sh", ["--uninstall", "--system", "--purge", "--dry-run"], 0),
+    "system purge": ("install.sh", ["--uninstall", "--system", "--purge"], 0),
+    "wrapper": ("uninstall.sh", ["--system", "--purge"], 0),
+    "wrapper finds it": ("uninstall.sh", ["--purge"], 0),
+    "user install": ("install.sh", ["--user"], 1000),
+    "user purge": ("install.sh", ["--uninstall", "--user", "--purge"], 1000),
+}
+
+
+def _outcome(base: Path, scenario: str, env: dict) -> tuple:
+    """Exit code, output and what is left, with the sandbox's own path removed.
+    The script is started by a relative path, as CDPATH only acts on those."""
+    base.mkdir()
+    script, args, uid = _SCENARIOS[scenario]
+    box = _installable(_Sandbox(base))
+    box.user(uid=uid)
+    if uid:
+        box.user_install()
+    else:
+        box.install()
+        box.file("opt/lynceus/notes")  # so that the prefix is not empty
+    decoy = base / "decoy/repo"
+    decoy.mkdir(parents=True)
+    env = {key: value.replace("DECOY", str(decoy.parent)) for key, value in env.items()}
+    r = box.run(*args, script=f"repo/{script}", cwd=base, env_extra=env)
+    left = sorted(
+        str(p.relative_to(base)) for p in base.rglob("*")
+        if p.parts[len(base.parts)] in ("root", "home")
+    )
+    return (r.returncode, r.stdout.replace(str(base), "."), r.stderr.replace(str(base), "."), left)
+
+
+@pytest.mark.parametrize("options", ["", "localvar_inherit:nocaseglob"], ids=["", "inherit"])
+@pytest.mark.parametrize("value", ["1", "/nonexistent", "*"])
+@pytest.mark.parametrize("scenario", _SCENARIOS)
+def test_variables_from_the_environment_change_nothing(tmp_path, scenario, value, options):
+    env = dict.fromkeys(_own_names(), value)
+    env["CDPATH"] = "DECOY"
+    if options:
+        env["BASHOPTS"] = options
+    plain = _outcome(tmp_path / "a", scenario, {})
+    assert plain[0] == 0, plain
+    assert _outcome(tmp_path / "b", scenario, env) == plain
+
+
+@pytest.mark.parametrize("written", ["way", "way/./"])
+def test_a_link_to_roots_home_that_changes_during_the_run(box, written):
+    box.user_install()
+    other = box.tmp / "other"
+    (other / ".local/share/lynceus/.venv").mkdir(parents=True)
+    (other / ".config/lynceus").mkdir(parents=True)
+    way = box.tmp / "way"
+    way.symlink_to(box.tmp / "home")
+    startup = box.tmp / "startup.sh"
+    startup.write_text(
+        'if [[ "$0" == */install.sh ]]; then\n'
+        "    set -T\n"
+        f'    from="{way}" to="{other}"\n'
+        '    change="ln -sfn"\n'
+        """    trap '[[ $BASH_COMMAND != refuse_another_home ]] || $change "$to" "$from"' DEBUG\n"""
+        "fi\n"
+    )
+    r = box.run("--uninstall", "--user", "--purge", script=box.install_sh,
+                env_extra={"HOME": f"{box.tmp}/{written}", "BASH_ENV": str(startup)})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert way.resolve() == other  # it did change
+    assert (other / ".config/lynceus").is_dir()
+    assert (other / ".local/share/lynceus/.venv").is_dir()
+    assert not (box.tmp / "home/.config/lynceus").exists()

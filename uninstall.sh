@@ -35,8 +35,13 @@ fi
 set -euo pipefail
 # A start file named by BASH_ENV may have changed it.
 IFS=$' \t\n'
+# Inherited, these would change where cd goes, what a glob finds and how deep
+# functions may call. Every other variable is set here before it is read,
+# except HOME and PATH, which are the caller's.
+unset CDPATH GLOBIGNORE FUNCNEST
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# $0, not BASH_SOURCE: a BASH_SOURCE in the environment replaces bash's own.
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
 INSTALL_SH="$SCRIPT_DIR/install.sh"
 
 USER_VENV_MARKER="$HOME/.local/share/lynceus/.venv"
