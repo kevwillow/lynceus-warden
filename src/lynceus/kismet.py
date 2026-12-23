@@ -1012,6 +1012,8 @@ class KismetClient:
         if "@" in netloc:
             login, _, host = netloc.rpartition("@")
             # Only the login is parsed here: a bad host is the request's error.
+            # A bare bracket there reads as part of an IPv6 address.
+            login = login.replace("[", "%5B").replace("]", "%5D")
             auth = get_auth_from_url(f"http://{login}@host")
             if any(auth):
                 self._session.auth = auth

@@ -332,3 +332,15 @@ def test_what_is_sent_and_where(login, tail, sent):
         health = KismetClient(f"http://{login}@{host}{tail}", timeout=2.0).health_check()
     assert health["reachable"] is True
     assert seen == ["Basic " + base64.b64encode(sent.encode()).decode()]
+
+
+@pytest.mark.parametrize("password", ["p[w", "p]w", "p[]w"])
+def test_a_bracket_in_the_password_of_an_ipv6_address(password):
+    url = f"http://u:{password}@[::1]:2501"
+    try:
+        config = Config(kismet_url=url)
+    except ValidationError:
+        pytest.skip("this Python's urlsplit refuses it, so config does")
+    client = KismetClient(config.kismet_url)
+    assert client.base_url == "http://[::1]:2501"
+    assert client._session.auth == ("u", password)
