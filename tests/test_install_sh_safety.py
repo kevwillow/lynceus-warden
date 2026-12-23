@@ -1257,6 +1257,20 @@ def test_a_new_data_folder_is_never_open(box):
     assert seen.read_text() == "750\n"
 
 
+@pytest.mark.parametrize("umask", [0o000, 0o022, 0o077, 0o777], ids=oct)
+def test_the_callers_umask_does_not_decide_the_modes(box, umask):
+    _installable(box)
+    old = os.umask(umask)
+    try:
+        r = _install(box)
+    finally:
+        os.umask(old)
+    assert r.returncode == 0, r.stdout + r.stderr
+    for path in ("opt/lynceus", "opt/lynceus/.venv", "opt/lynceus/.venv/bin", "var/log/lynceus"):
+        assert _mode(box, path) == 0o755, path
+    assert _mode(box) == 0o750
+
+
 # ---- a start file that changes IFS ------------------------------------------
 
 

@@ -927,6 +927,8 @@ install_system() {
     fi
 
     log "Installing Lynceus (--system) from $SCRIPT_DIR"
+    # What is made here has the same modes whatever the caller's umask is.
+    umask 022
     if [[ "$DRY_RUN" -eq 1 ]]; then
         note_unseen
     fi
