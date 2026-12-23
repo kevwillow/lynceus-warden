@@ -81,6 +81,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`.github/requirements/`), so a tampered package on PyPI fails the CI
   install instead of running in it. The weekly drift check still resolves
   fresh, on purpose.
+- The build now requires `setuptools>=84.1.0`.
 
 ## [1.6.0] - 2026-12-15
 
