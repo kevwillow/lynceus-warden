@@ -11,6 +11,21 @@
 # Like install.sh, this is intentionally self-contained and OFFLINE,
 # no network access of any kind.
 
+# Functions exported by the calling shell would stand in for the programs and
+# builtins used here, so all are dropped before anything else runs. In POSIX
+# mode bash finds unset before a function of that name, and an assignment
+# cannot be replaced by a function.
+POSIXLY_CORRECT=1
+unset -f unset builtin declare read
+unset POSIXLY_CORRECT
+while read -r _ _ name; do
+    builtin unset -f -- "$name"
+done < <(declare -F)
+if [[ -n "$(declare -F)" ]]; then
+    echo "Could not drop the functions defined in this shell. Nothing was changed." >&2
+    exit 1
+fi
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -97,6 +112,18 @@ if [[ -z "$SCOPE" ]]; then
     [[ -d "$USER_VENV_MARKER" ]]   && user_present=1
     [[ -d "$SYSTEM_VENV_MARKER" ]] && system_present=1
     system_found="$SYSTEM_VENV_MARKER"
+
+    # Without root a closed /opt/lynceus hides its venv. Say so.
+    if [[ -d /opt/lynceus && ! -x /opt/lynceus ]]; then
+        err "Cannot see inside /opt/lynceus, so it was not checked for a system install."
+        if [[ "$user_present" -eq 1 ]]; then
+            err "Run as root, this looks inside, and asks which one when both are there."
+        else
+            err "Nothing was removed. Run with sudo, which looks inside, or pass --system"
+            err "(with --dry-run for a preview)."
+            exit 2
+        fi
+    fi
 
     # As root, what an uninstall left behind counts too: the venv goes first,
     # and without this the next run would take the user install instead. The

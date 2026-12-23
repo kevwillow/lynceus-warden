@@ -18,6 +18,21 @@
 # We do not ship a curl|bash one-liner, that contradicts the project's
 # threat model.
 
+# Functions exported by the calling shell would stand in for the programs and
+# builtins used here, so all are dropped before anything else runs. In POSIX
+# mode bash finds unset before a function of that name, and an assignment
+# cannot be replaced by a function.
+POSIXLY_CORRECT=1
+unset -f unset builtin declare read
+unset POSIXLY_CORRECT
+while read -r _ _ name; do
+    builtin unset -f -- "$name"
+done < <(declare -F)
+if [[ -n "$(declare -F)" ]]; then
+    echo "Could not drop the functions defined in this shell. Nothing was changed." >&2
+    exit 1
+fi
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,6 +47,10 @@ USER_STATE_DIR="$HOME/.local/state/lynceus"
 SYSTEM_PREFIX="/opt/lynceus"
 SYSTEM_VENV="$SYSTEM_PREFIX/.venv"
 SYSTEM_BIN_DIR="/usr/local/bin"
+# One install or uninstall at a time. Neither file is in a folder --purge
+# removes, and both are readable by their owner only.
+SYSTEM_LOCK="/run/lynceus-install.lock"
+USER_LOCK="$HOME/.local/state/lynceus-install.lock"
 
 # Mirrors [project.scripts] in pyproject.toml. Any new entry point added
 # there must be appended here so the symlink layer keeps it on PATH.
@@ -90,6 +109,9 @@ Scopes (apply to BOTH install and uninstall):
                 /var/log/lynceus, copies the systemd units into
                 /etc/systemd/system, and runs daemon-reload. Does NOT
                 auto-enable the units. Requires systemd.
+
+Only one install or uninstall of a scope runs at a time. A second one says
+so, changes nothing and exits non-zero. A dry run is not held up.
 
 Options:
   --dry-run     Print every command that would have run, without
@@ -272,7 +294,60 @@ preflight() {
     fi
 }
 
+# --- one run at a time -----------------------------------------------------
+
+# Runs "$@" while holding the lock of the scope. The kernel drops the lock when
+# the script ends, however it ends.
+with_lock() {
+    # A dry run changes nothing, and a --system run without root is refused.
+    if [[ "$DRY_RUN" -eq 1 ]] || [[ "$SCOPE" == system && "$(id -u)" -ne 0 ]]; then
+        "$@"
+        return
+    fi
+    if ! command -v flock >/dev/null 2>&1; then
+        log "flock is not installed, so it was not checked whether another install or uninstall is running."
+        "$@"
+        return
+    fi
+    local lock="$SYSTEM_LOCK" folder status=0
+    if [[ "$SCOPE" == user ]]; then
+        lock="$USER_LOCK"
+        folder="${lock%/*}"
+        mkdir -p -- "$folder"
+    fi
+    if [[ -L "$lock" || ( -e "$lock" && ! -f "$lock" ) ]]; then
+        err "$lock is not a plain file. Nothing was changed."
+        exit 1
+    fi
+    if [[ ! -e "$lock" ]]; then
+        # noclobber creates the file only if it is new, and follows no link.
+        # Another run may create it first, which is fine.
+        ( umask 077; set -C; : > "$lock" ) 2>/dev/null || true
+        # Run as root for another user's home: the file must stay that user's.
+        if [[ "$SCOPE" == user && "$(id -u)" -eq 0 \
+              && "$(stat -L -c %u -- "$folder")" == "$(stat -L -c %u -- "$HOME")" ]]; then
+            chown -h --reference="$HOME" -- "$lock"
+        fi
+    fi
+    {
+        flock -n -E 75 9 || status=$?
+        if [[ "$status" -eq 75 ]]; then
+            err "Another Lynceus install or uninstall is running. Nothing was changed."
+            exit 1
+        elif [[ "$status" -ne 0 ]]; then
+            err "Could not lock $lock. Nothing was changed."
+            exit 1
+        fi
+        # 9>&- so that no program started from here keeps the lock.
+        "$@" 9>&-
+    } 9<"$lock"
+}
+
 # --- venv + symlink helpers -----------------------------------------------
+
+# True for a folder this user cannot list, so nothing can be said about what is
+# in it. Never true for root, so only a dry run can meet it in a --system plan.
+cannot_see_into() { [[ -d "$1" && ! ( -r "$1" && -x "$1" ) ]]; }
 
 create_or_update_venv() {
     local venv="$1"
@@ -284,7 +359,9 @@ create_or_update_venv() {
     # as User=lynceus crashes at import every start. A non-editable
     # install makes /opt/lynceus self-contained and independent of $HOME.
     local editable="${2:-0}"
-    if [[ -d "$venv" && -x "$venv/bin/pip" ]]; then
+    if cannot_see_into "${venv%/*}" || cannot_see_into "$venv" || cannot_see_into "$venv/bin"; then
+        log "Cannot see inside $venv or the folder it is in. A real run reuses a venv that is there, creates one otherwise, and removes an old 'lynceus' distribution from it."
+    elif [[ -d "$venv" && -x "$venv/bin/pip" ]]; then
         log "Reusing existing venv at $venv"
     else
         log "Creating venv at $venv"
@@ -476,6 +553,10 @@ remove_prefix_if_empty() {
         remove_tree "$SYSTEM_PREFIX"  # a link, a file or nothing: no rm -rf
         return 0
     fi
+    if cannot_see_into "$SYSTEM_PREFIX"; then
+        log "Cannot see inside $SYSTEM_PREFIX. A real run removes it only if it is empty once the venv is gone."
+        return 0
+    fi
     local entry found=()
     shopt -u failglob  # an empty folder is not an error
     for entry in "$SYSTEM_PREFIX"/* "$SYSTEM_PREFIX"/.[!.]* "$SYSTEM_PREFIX"/..?*; do
@@ -618,6 +699,8 @@ install_system() {
 
     if [[ -d /etc/lynceus || -d /var/lib/lynceus || -d "$SYSTEM_VENV" ]]; then
         log "Already installed; updating."
+    elif cannot_see_into "$SYSTEM_PREFIX"; then
+        log "Cannot see inside $SYSTEM_PREFIX, so it is not known whether this is an update."
     else
         log "Installing fresh."
     fi
@@ -640,6 +723,8 @@ install_system() {
 
     create_symlinks "$SYSTEM_VENV" "$SYSTEM_BIN_DIR"
 
+    local data_is_new=0
+    [[ -e /var/lib/lynceus || -L /var/lib/lynceus ]] || data_is_new=1
     run mkdir -p /etc/lynceus /var/lib/lynceus /var/log/lynceus
     # /etc/lynceus is root-owned but lynceus-group readable so the
     # daemon (User=lynceus) can traverse the directory to reach
@@ -649,6 +734,15 @@ install_system() {
     run chown root:lynceus /etc/lynceus
     run chmod 0750 /etc/lynceus
     run chown -R lynceus:lynceus /var/lib/lynceus /var/log/lynceus
+    # The data folder is closed to other users. On an update bits are only
+    # taken away, so a stricter mode the operator set stays.
+    if [[ -L /var/lib/lynceus ]]; then
+        log "/var/lib/lynceus is a link to $(quoted "$(readlink -- /var/lib/lynceus)"). The mode of that folder is not changed."
+    elif [[ "$data_is_new" -eq 1 ]]; then
+        run chmod 0750 /var/lib/lynceus
+    else
+        run chmod g-w,o-rwx /var/lib/lynceus
+    fi
 
     run install -m 0644 "$SYSTEMD_SRC_DIR/lynceus.service"         "$SYSTEMD_DEST_DIR/lynceus.service"
     run install -m 0644 "$SYSTEMD_SRC_DIR/lynceus-ui.service"      "$SYSTEMD_DEST_DIR/lynceus-ui.service"
@@ -752,6 +846,8 @@ uninstall_system() {
     if [[ -L "$SYSTEM_PREFIX" ]]; then
         # The path to the venv goes through the link, so leave it there.
         log "$SYSTEM_PREFIX is a link to $(quoted "$(readlink -- "$SYSTEM_PREFIX")"). The venv there is not removed."
+    elif cannot_see_into "$SYSTEM_PREFIX"; then
+        log "Cannot see inside $SYSTEM_PREFIX. A real run removes $SYSTEM_VENV if it is there."
     else
         remove_tree "$SYSTEM_VENV"
     fi
@@ -783,10 +879,10 @@ uninstall_system() {
 preflight
 
 case "$ACTION:$SCOPE" in
-    install:user)     install_user ;;
-    install:system)   install_system ;;
-    uninstall:user)   uninstall_user ;;
-    uninstall:system) uninstall_system ;;
+    install:user)     with_lock install_user ;;
+    install:system)   with_lock install_system ;;
+    uninstall:user)   with_lock uninstall_user ;;
+    uninstall:system) with_lock uninstall_system ;;
     *)
         err "Internal error: unknown ACTION:SCOPE '$ACTION:$SCOPE'"
         exit 2

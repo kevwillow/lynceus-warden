@@ -449,7 +449,7 @@ Releases up to 1.6.0 could be stopped between a migration and its row, after whi
 
 Lynceus tracks DB schema state via the `schema_migrations` table: one row per applied migration, populated when the migration runner first ran the corresponding `NNN_*.sql` file. As of v0.5.0 every shipped migration has a paired `NNN_*_down.sql` rollback file, and `lynceus-validate rollback` is the operator surface for reversing applied migrations.
 
-> **Back up the DB first. Always.** Rollback is destructive: every migration that added a column or table loses the rows in it on the way down. Run `sqlite3 <DB_PATH> ".backup '<DB_PATH>.bak-$(date +%Y%m%d%H%M%S)'"` (or, with all Lynceus programs stopped, copy the file, together with its `-wal` file if there is one, into a new, empty folder) before invoking rollback.
+> **Back up the DB first. Always.** Rollback is destructive: every migration that added a column or table loses the rows in it on the way down. Run `sqlite3 <DB_PATH> ".backup '<DB_PATH>.bak-$(date +%Y%m%d%H%M%S)'"` (or, with all Lynceus programs stopped, copy the file, together with its `-wal` file if there is one, into a new, empty folder) before invoking rollback. On a `--system` install the data folder is closed to other users: run `sqlite3` as `sudo -u lynceus`, or copy the files with `sudo cp`.
 
 Stop all Lynceus programs first: rollback does not stop them, and a running one does not hold the upgrade lock. `lynceus-validate rollback` first upgrades the database to the newest version and then rolls back.
 

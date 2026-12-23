@@ -1027,6 +1027,7 @@ _SYSTEM_PATHS = (
     "/usr/local/bin",
     "/etc/systemd/system",
     "/proc",
+    "/run/lynceus-install.lock",
 )
 _DATA_FOLDERS = ("etc/lynceus", "var/lib/lynceus", "var/log/lynceus")
 
@@ -1042,7 +1043,7 @@ class _Sandbox:
         self.root = tmp_path / "root"
         repo = tmp_path / "repo"
         repo.mkdir()
-        for folder in ("etc/systemd/system", "usr/local/bin", "opt", "var/lib", "var/log"):
+        for folder in ("etc/systemd/system", "usr/local/bin", "opt", "var/lib", "var/log", "run"):
             (self.root / folder).mkdir(parents=True)
         (self.root / "proc/self").mkdir(parents=True)
 
@@ -1117,7 +1118,7 @@ class _Sandbox:
                 f'echo >> "{self.removals}"\n{refuse}exec {real} "$@"\n',
             )
 
-    def run(self, *args, script=None, system_path=None, env_extra=None, cwd=None):
+    def run(self, *args, script=None, system_path=None, env_extra=None, cwd=None, user=None):
         env = os.environ.copy()
         env["PATH"] = f"{self.bin}{os.pathsep}{system_path or env.get('PATH', '')}"
         env["HOME"] = str(self.tmp / "home")
@@ -1133,6 +1134,7 @@ class _Sandbox:
             env=env,
             cwd=cwd,
             timeout=30,
+            **({} if user is None else {"user": user, "group": user, "extra_groups": []}),
         )
 
     def file(self, path: str, text: str = "x") -> Path:
@@ -1171,7 +1173,12 @@ class _Sandbox:
 
     def snapshot(self) -> list[str]:
         logs = (self.removals, self.calls)
-        return sorted(str(p) for p in self.tmp.rglob("*") if p not in logs)
+        # The lock file stays behind on purpose, also after a refused removal.
+        return sorted(
+            str(p)
+            for p in self.tmp.rglob("*")
+            if p not in logs and p.name != "lynceus-install.lock"
+        )
 
 
 @pytest.fixture
