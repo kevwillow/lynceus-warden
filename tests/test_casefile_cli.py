@@ -306,3 +306,9 @@ def test_a_bad_value_in_a_withheld_snapshot_does_not_block_the_export(seeded, tm
     conn.commit()
     conn.close()
     assert main(_args(seeded, tmp_path)) == 0, capsys.readouterr().err
+
+
+def test_a_bad_value_outside_the_dates_asked_for_does_not_block(seeded, tmp_path, capsys):
+    _spoil(seeded, "sightings", "gps_lat", "north")
+    args = [*_args(seeded, tmp_path), "--since", "2100-01-01"]
+    assert main(args) == 0, capsys.readouterr().err

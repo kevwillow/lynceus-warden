@@ -569,19 +569,21 @@ def test_an_export_edited_while_the_new_one_was_built_is_not_deleted(
 
 
 def test_an_export_that_appears_without_force_is_not_replaced(db, tmp_path, monkeypatch):
+    """Two runs at once: the other one's finished export turns up mid-build."""
+    other, _ = export_all.write_directory(db, tmp_path / "other", now_ts=NOW)
     out = tmp_path / "out"
+    root = out / other.name
     real = export_all._write_bundle
-    root = out / export_all.bundle_name(NOW)
 
     def slow(*a, **k):
-        root.mkdir()
-        (root / "theirs.txt").write_text("theirs")
+        shutil.copytree(other, root)
         return real(*a, **k)
 
     monkeypatch.setattr(export_all, "_write_bundle", slow)
+    db.insert_sighting(A, T0 + 3 * DAY, -40, None, "default")  # ours would differ
     with pytest.raises(OSError):
         export_all.write_directory(db, out, now_ts=NOW)
-    assert (root / "theirs.txt").read_text() == "theirs"
+    assert _tree(root) == _tree(other)
     assert [p.name for p in out.iterdir()] == [root.name]
 
 
@@ -683,6 +685,15 @@ def test_force_keeps_a_folder_someone_added_inside_an_export(db, tmp_path, capsy
     assert _force(tmp_path, out) == 1
     assert (root / extra).is_dir()
     assert "not an unmodified lynceus export" in capsys.readouterr().err
+
+
+def test_force_keeps_a_link_put_where_a_file_was(db, tmp_path):
+    out, root = _out(tmp_path)
+    moved = tmp_path / "alerts.csv"
+    (root / "data" / "alerts.csv").rename(moved)
+    (root / "data" / "alerts.csv").symlink_to(moved)
+    assert _force(tmp_path, out) == 1
+    assert (root / "data" / "alerts.csv").is_symlink()
 
 
 # --- failures are one line ----------------------------------------------------
