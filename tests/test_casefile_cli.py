@@ -9,9 +9,16 @@ is that a failure is loud and a success is checkable.
 from __future__ import annotations
 
 import json
+import os
+import signal
+import sqlite3
+import tempfile
+import time
+from pathlib import Path
 
 import pytest
 
+from lynceus.cli import export_case
 from lynceus.cli.export_case import main
 from tests.test_casefile_query import TARGET, _add_evidence, _seed
 
@@ -90,3 +97,91 @@ def test_a_missing_database_is_reported_rather_than_created(tmp_path, capsys):
     assert code != 0
     assert "nope.db" in capsys.readouterr().err
     assert not missing.exists(), "the CLI created the database it was told to read"
+
+
+def _one_line_failure(args, capsys):
+    assert main(args) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("lynceus-export-case: ") and err.count("\n") == 1, err
+    return err
+
+
+def _args(db_path, tmp_path):
+    return [TARGET, "--db", str(db_path), "--out", str(tmp_path / "cases")]
+
+
+def test_a_locked_database_that_needs_an_upgrade_fails_cleanly(seeded, tmp_path, capsys):
+    conn = sqlite3.connect(seeded)
+    conn.execute(
+        "DELETE FROM schema_migrations WHERE version = (SELECT MAX(version) FROM schema_migrations)"
+    )
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        err = _one_line_failure(_args(seeded, tmp_path), capsys)
+    finally:
+        conn.close()
+    assert "could not read" in err and "locked" in err
+
+
+@pytest.mark.parametrize("where", ["Database", "build_case_file"])
+def test_a_read_only_database_fails_cleanly(seeded, tmp_path, capsys, monkeypatch, where):
+    """Root ignores file modes, so the error is raised by hand."""
+
+    def read_only(*a, **k):
+        raise sqlite3.OperationalError("attempt to write a readonly database")
+
+    monkeypatch.setattr(export_case, where, read_only)
+    err = _one_line_failure(_args(seeded, tmp_path), capsys)
+    assert "could not read" in err and "readonly" in err
+
+
+def test_a_damaged_database_fails_cleanly(seeded, tmp_path, capsys):
+    conn = sqlite3.connect(seeded)
+    page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+    page = conn.execute(
+        "SELECT rootpage FROM sqlite_master WHERE name = 'alerts'"
+    ).fetchone()[0]
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()
+    with seeded.open("r+b") as fh:
+        fh.seek((page - 1) * page_size)
+        fh.write(b"\xff" * page_size)
+
+    err = _one_line_failure(_args(seeded, tmp_path), capsys)
+    assert "could not read" in err and "malformed" in err
+
+
+def test_the_database_is_closed_when_reading_it_fails(seeded, tmp_path, capsys, monkeypatch):
+    closed = []
+
+    def broken(*a, **k):
+        raise sqlite3.DatabaseError("database disk image is malformed")
+
+    monkeypatch.setattr(export_case, "build_case_file", broken)
+    monkeypatch.setattr(export_case.Database, "close", lambda self: closed.append(True))
+    _one_line_failure(_args(seeded, tmp_path), capsys)
+    assert closed
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP])
+def test_being_killed_leaves_no_partial_bundle(seeded, tmp_path, monkeypatch, signum):
+    def killed(*a, **k):
+        os.kill(os.getpid(), signum)
+        time.sleep(5)
+
+    previous = signal.getsignal(signum)
+    monkeypatch.setattr(Path, "write_bytes", killed)
+    with pytest.raises(SystemExit) as exc:
+        main(_args(seeded, tmp_path))
+    assert exc.value.code == 128 + signum
+    assert list((tmp_path / "cases").iterdir()) == []
+    assert signal.getsignal(signum) == previous
+
+
+def test_a_folder_that_cannot_be_written_to_fails_cleanly(seeded, tmp_path, capsys, monkeypatch):
+    def denied(*a, **k):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(tempfile, "mkdtemp", denied)
+    assert "could not write" in _one_line_failure(_args(seeded, tmp_path), capsys)

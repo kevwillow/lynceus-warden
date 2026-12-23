@@ -19,15 +19,24 @@ produced it.
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
+from lynceus.casefile import bundle
 from lynceus.casefile.bundle import (
     REDACTED_ADDRESS,
     BundleExists,
     build_artifacts,
     write_directory,
 )
+from lynceus.casefile.manifest import build_manifest
 from lynceus.casefile.query import build_case_file
 from lynceus.cli.export_case import main
 from tests.test_casefile_query import CO_OBS_ON, NOW, START, TARGET, _add_evidence, _seed
@@ -62,11 +71,12 @@ def test_force_replaces_the_bundle_leaving_no_file_the_manifest_disclaims(tmp_pa
     _add_evidence(db, alert_id, TARGET)
     out = tmp_path / "cases"
     root = write_directory(build_case_file(db, TARGET, now_ts=NOW, config=CO_OBS_ON), out)
+    stale = root / "evidence" / f"{alert_id}.json"
+    assert stale.exists()
 
-    # A leftover from an earlier export that the new one does not produce.
-    stale = root / "evidence" / "9999.json"
-    stale.write_text('{"mac": "aa:bb:cc:dd:ee:01"}')
-
+    # The new export does not produce the earlier one's evidence file.
+    with db.transaction() as conn:
+        conn.execute("UPDATE evidence_snapshots SET do_not_publish = 1")
     root = write_directory(
         build_case_file(db, TARGET, now_ts=NOW, config=CO_OBS_ON), out, overwrite=True
     )
@@ -78,6 +88,7 @@ def test_force_replaces_the_bundle_leaving_no_file_the_manifest_disclaims(tmp_pa
     assert on_disk - {"manifest.json"} == set(manifest["files"]), (
         "the bundle holds a file the manifest does not cover"
     )
+    assert [p.name for p in out.iterdir()] == [root.name], "something was left beside it"
 
 
 def test_the_cli_refuses_the_second_export_and_says_how_to_proceed(tmp_path, capsys):
@@ -295,3 +306,330 @@ def test_every_file_including_a_rebuilt_one_is_swept(tmp_path):
     db.close()
     for name, payload in artifacts.items():
         assert STRANGER.encode() not in payload, f"unswept: {name}"
+
+
+# --force deletes a folder, so it must be sure the folder is one it wrote.
+
+
+@pytest.fixture
+def exported(tmp_path):
+    """A case with evidence, already written once. Yields (case, out, root)."""
+    db, alert_id = _seed(tmp_path)
+    _add_evidence(db, alert_id, TARGET)
+    case = build_case_file(db, TARGET, now_ts=NOW, config=CO_OBS_ON)
+    db.close()
+    out = tmp_path / "cases"
+    return case, out, write_directory(case, out)
+
+
+def _tree(folder):
+    """Every entry under ``folder``, with what a file or link holds."""
+    return {
+        p.relative_to(folder).as_posix(): (
+            os.readlink(p) if p.is_symlink() else p.read_bytes() if p.is_file() else None
+        )
+        for p in folder.rglob("*")
+    }
+
+
+def _rewrite_manifest(root):
+    """A manifest that adds up over whatever files are there now."""
+    files = {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in root.rglob("*")
+        if p.is_file() and p.name != "manifest.json"
+    }
+    (root / "manifest.json").write_text(
+        json.dumps(build_manifest(files), indent=2, sort_keys=True)
+    )
+
+
+def _foreign_manifest(root):
+    (root / "manifest.json").write_text('{"name": "my web app"}')
+    (root / "thesis.txt").write_text("mine")
+
+
+def _only_a_foreign_manifest(root):
+    (root / "manifest.json").write_text('{"name": "my web app"}')
+
+
+def _extra_file(root):
+    (root / "data" / "notes.txt").write_text("mine")
+
+
+def _extra_file_with_a_matching_manifest(root):
+    (root / "notes.txt").write_text("mine")
+    _rewrite_manifest(root)
+
+
+def _missing_file_with_a_matching_manifest(root):
+    (root / "data" / "alerts.csv").unlink()
+    _rewrite_manifest(root)
+
+
+def _missing_file(root):
+    (root / "README.txt").unlink()
+
+
+def _extra_empty_folder(root):
+    (root / "photos").mkdir()
+
+
+def _edited_file(root):
+    with (root / "data" / "alerts.csv").open("a") as fh:
+        fh.write("my notes\n")
+
+
+def _edited_manifest(root):
+    manifest = json.loads((root / "manifest.json").read_text())
+    manifest["note"] = "mine"
+    (root / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True))
+
+
+def _linked_file(root):
+    copy = root.parent.parent / "readme-copy"
+    copy.write_bytes((root / "README.txt").read_bytes())
+    (root / "README.txt").unlink()
+    (root / "README.txt").symlink_to(copy)
+
+
+def _fifo(root):
+    os.mkfifo(root / "pipe")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _foreign_manifest,
+        _only_a_foreign_manifest,
+        _extra_file,
+        _extra_file_with_a_matching_manifest,
+        _missing_file_with_a_matching_manifest,
+        _missing_file,
+        _extra_empty_folder,
+        _edited_file,
+        _edited_manifest,
+        _linked_file,
+        _fifo,
+    ],
+)
+def test_force_leaves_alone_a_folder_the_program_did_not_write(exported, change):
+    case, out, root = exported
+    change(root)
+    before = _tree(root)
+
+    with pytest.raises(BundleExists) as exc:
+        write_directory(case, out, overwrite=True)
+
+    assert not exc.value.ours
+    assert _tree(root) == before
+    assert [p.name for p in out.iterdir()] == [root.name]
+
+
+@pytest.mark.parametrize("target", ["bundle", "empty", "nothing"])
+def test_force_refuses_a_symlink(exported, tmp_path, target):
+    case, out, root = exported
+    elsewhere = tmp_path / "elsewhere"
+    if target == "bundle":
+        root.rename(elsewhere)
+    else:
+        shutil.rmtree(root)
+        if target == "empty":
+            elsewhere.mkdir()
+    root.symlink_to(elsewhere)
+    before = _tree(elsewhere)
+
+    with pytest.raises(BundleExists):
+        write_directory(case, out, overwrite=True)
+
+    assert root.is_symlink() and _tree(elsewhere) == before
+
+
+def test_an_empty_folder_is_still_accepted(exported):
+    case, out, root = exported
+    shutil.rmtree(root)
+    root.mkdir()
+    assert write_directory(case, out) == root
+    assert (root / "manifest.json").exists()
+
+
+def test_a_new_bundle_folder_is_private(exported):
+    _, _, root = exported
+    assert stat.S_IMODE(root.stat().st_mode) == 0o700
+
+
+def test_the_cli_says_an_edited_bundle_will_not_be_replaced(tmp_path, capsys):
+    db, _ = _seed(tmp_path)
+    db.close()
+    args = [TARGET, "--db", str(tmp_path / "case.db"), "--out", str(tmp_path / "cases")]
+    assert main(args) == 0
+    (root,) = (tmp_path / "cases").iterdir()
+    _edited_file(root)
+    capsys.readouterr()
+
+    for extra in ([], ["--force"]):
+        assert main([*args, *extra]) == 1
+        err = capsys.readouterr().err
+        assert "even with --force" in err and err.count("\n") == 1
+
+
+def test_a_disk_that_fills_halfway_leaves_the_old_bundle_whole(exported, monkeypatch):
+    case, out, root = exported
+    before = _tree(root)
+    real, calls = Path.write_bytes, []
+
+    def full(self, data):
+        calls.append(self)
+        if len(calls) == 4:
+            raise OSError(28, "No space left on device")
+        return real(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", full)
+    with pytest.raises(OSError, match="No space left"):
+        write_directory(case, out, overwrite=True)
+
+    assert _tree(root) == before
+    assert [p.name for p in out.iterdir()] == [root.name]
+
+
+def _fail_renames(monkeypatch, failing, exc):
+    """Make the numbered calls to Path.rename raise. 1 moves the old bundle
+    aside, 2 moves the new one in, 3 puts the old one back."""
+    real, calls = Path.rename, []
+
+    def rename(self, target):
+        calls.append(self)
+        if len(calls) in failing:
+            raise exc
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+
+
+@pytest.mark.parametrize("failing", [{1}, {2}])
+@pytest.mark.parametrize("exc", [OSError(5, "I/O error"), KeyboardInterrupt()])
+def test_a_failed_swap_keeps_the_old_bundle(exported, monkeypatch, failing, exc):
+    case, out, root = exported
+    before = _tree(root)
+    _fail_renames(monkeypatch, failing, exc)
+
+    with pytest.raises(type(exc)):
+        write_directory(case, out, overwrite=True)
+
+    assert _tree(root) == before
+    assert [p.name for p in out.iterdir()] == [root.name]
+
+
+def test_when_the_old_bundle_cannot_be_put_back_the_error_says_where_it_is(
+    exported, monkeypatch
+):
+    case, out, root = exported
+    before = _tree(root)
+    _fail_renames(monkeypatch, {2, 3}, OSError(5, "I/O error"))
+
+    with pytest.raises(OSError) as exc:
+        write_directory(case, out, overwrite=True)
+
+    (aside,) = out.iterdir()
+    assert _tree(aside) == before
+    assert str(aside) in str(exc.value)
+
+
+def test_a_kill_between_the_renames_leaves_the_old_bundle_in_plain_sight(exported, tmp_path):
+    """Nothing can be printed or cleaned up then, so the folder's name has to say it."""
+    _, out, root = exported
+    before = _tree(root)
+    code = f"""
+import os
+from pathlib import Path
+from lynceus.cli.export_case import main
+
+real, calls = Path.rename, []
+
+def rename(self, target):
+    calls.append(self)
+    if len(calls) == 2:
+        os._exit(9)
+    return real(self, target)
+
+Path.rename = rename
+main([{TARGET!r}, "--db", {str(tmp_path / "case.db")!r}, "--out", {str(out)!r}, "--force"])
+"""
+    # The CLI names the folder by today's date, so give the old one that name.
+    today = root.with_name(root.name[:-10] + datetime.now(UTC).strftime("%Y-%m-%d"))
+    root.rename(today)
+
+    assert subprocess.run([sys.executable, "-c", code], timeout=60).returncode == 9
+
+    (aside,) = (p for p in out.iterdir() if p.name.endswith("-previous"))
+    assert aside.name.startswith(today.name)
+    assert _tree(aside) == before
+
+
+def _while_building(monkeypatch, action):
+    """Run ``action`` after the first look at the folder and before the swap."""
+    real = bundle.build_artifacts
+
+    def build(case):
+        action()
+        return real(case)
+
+    monkeypatch.setattr(bundle, "build_artifacts", build)
+
+
+def test_a_file_added_while_the_new_bundle_is_built_is_not_deleted(exported, monkeypatch):
+    case, out, root = exported
+    _while_building(monkeypatch, lambda: _extra_file(root))
+
+    with pytest.raises(BundleExists):
+        write_directory(case, out, overwrite=True)
+
+    assert (root / "data" / "notes.txt").read_text() == "mine"
+    assert [p.name for p in out.iterdir()] == [root.name]
+
+
+def test_without_force_a_folder_that_appears_meanwhile_is_not_replaced(exported, monkeypatch):
+    """Two exports to the same place at once: the second one loses."""
+    case, out, root = exported
+    other = out.parent / "other"
+    root.rename(other)
+    _while_building(monkeypatch, lambda: other.rename(root))
+
+    with pytest.raises(BundleExists):
+        write_directory(case, out)
+
+    assert (root / "manifest.json").exists()
+    assert [p.name for p in out.iterdir()] == [root.name]
+
+
+def test_when_another_export_takes_the_name_mid_swap_the_old_one_is_kept(
+    exported, monkeypatch
+):
+    case, out, root = exported
+    before = _tree(root)
+    real = Path.rename
+
+    def rename(self, target):
+        result = real(self, target)
+        if self == root:  # just moved aside: someone else moves in
+            (root).mkdir()
+            (root / "theirs").write_text("x")
+        return result
+
+    monkeypatch.setattr(Path, "rename", rename)
+    with pytest.raises(OSError) as exc:
+        write_directory(case, out, overwrite=True)
+
+    (aside,) = (p for p in out.iterdir() if p.name.endswith("-previous"))
+    assert _tree(aside) == before and str(aside) in str(exc.value)
+    assert (root / "theirs").read_text() == "x"
+
+
+def test_an_old_bundle_that_cannot_be_removed_is_reported(exported, monkeypatch, caplog):
+    case, out, root = exported
+    monkeypatch.setattr(shutil, "rmtree", lambda *a, **k: None)
+
+    assert write_directory(case, out, overwrite=True) == root
+
+    (aside,) = (p for p in out.iterdir() if p.name.endswith("-previous"))
+    assert str(aside) in caplog.text

@@ -8,7 +8,6 @@ zip in memory; this has no cap because it streams rows straight to disk. See
 from __future__ import annotations
 
 import argparse
-import signal
 import sqlite3
 import sys
 import time
@@ -17,7 +16,7 @@ from pathlib import Path
 from .. import paths
 from ..db import Database, is_lynceus_database
 from ..export_all import BundleExists, write_directory
-from .export_case import _parse_date, _parse_until
+from .export_case import _parse_date, _parse_until, run_with_cleanup_on_signals
 
 PROG = "lynceus-export-all"
 
@@ -65,27 +64,8 @@ def _fail(message: str) -> int:
     return 1
 
 
-def _exit_on_signal(signum, _frame) -> None:
-    # Once is enough: a second one would cut short the cleanup the first began.
-    for s in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(s, signal.SIG_IGN)
-    raise SystemExit(128 + signum)
-
-
 def main(argv: list[str] | None = None) -> int:
-    # A plain SIGTERM, or SIGHUP from a dropped SSH session, skips every cleanup
-    # and would leave a half-written copy of the data behind in a hidden folder.
-    # One that is being ignored (nohup) stays ignored.
-    ours = [
-        s for s in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(s) == signal.SIG_DFL
-    ]
-    for s in ours:
-        signal.signal(s, _exit_on_signal)
-    try:
-        return _run(argv)
-    finally:
-        for s in ours:
-            signal.signal(s, signal.SIG_DFL)
+    return run_with_cleanup_on_signals(_run, argv)
 
 
 def _run(argv: list[str] | None) -> int:

@@ -18,6 +18,7 @@ directory the operator named. No network of any kind.
 from __future__ import annotations
 
 import argparse
+import signal
 import sqlite3
 import sys
 import time
@@ -112,10 +113,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--force",
         action="store_true",
         help=(
-            "replace an existing bundle for this device and date. Without it "
-            "an existing directory is refused rather than merged into, "
-            "because leftover files from the earlier export would still be "
-            "handed over while the new manifest disclaims them."
+            "replace an earlier bundle for this device and date. Only an "
+            "unedited case bundle is replaced: a folder with a changed, added "
+            "or missing file, or a symlink, is left alone."
         ),
     )
     p.add_argument(
@@ -215,7 +215,37 @@ def _day(ts) -> str:
     return datetime.fromtimestamp(int(ts), tz=UTC).strftime("%Y-%m-%d")
 
 
+def _exit_on_signal(signum, _frame) -> None:
+    # Once is enough: a second one would cut short the cleanup the first began.
+    for s in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, signal.SIG_IGN)
+    raise SystemExit(128 + signum)
+
+
+def run_with_cleanup_on_signals(run, argv) -> int:
+    """``run(argv)``, turning SIGTERM and SIGHUP into an exit that cleans up.
+
+    A plain SIGTERM, or SIGHUP from a dropped SSH session, skips every cleanup
+    and would leave a half-written copy of the data behind in a hidden folder.
+    One that is being ignored (nohup) stays ignored.
+    """
+    ours = [
+        s for s in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(s) == signal.SIG_DFL
+    ]
+    for s in ours:
+        signal.signal(s, _exit_on_signal)
+    try:
+        return run(argv)
+    finally:
+        for s in ours:
+            signal.signal(s, signal.SIG_DFL)
+
+
 def main(argv: list[str] | None = None) -> int:
+    return run_with_cleanup_on_signals(_run, argv)
+
+
+def _run(argv: list[str] | None) -> int:
     args = _build_parser().parse_args(argv)
 
     db_path, err = _resolve_db_path(args)
@@ -237,13 +267,11 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = (args.out or Path.cwd()).expanduser()
     config = _load_retention_config(args.config)
 
+    db = None
     try:
         if not is_lynceus_database(db_path):
             return _fail(f"{db_path} is not a Lynceus database. Nothing was changed.")
-    except sqlite3.Error as exc:
-        return _fail(f"could not read {db_path}: {exc}")
-    db = Database(db_path)
-    try:
+        db = Database(db_path)
         try:
             case = build_case_file(
                 db,
@@ -267,20 +295,29 @@ def main(argv: list[str] | None = None) -> int:
         try:
             root = write_directory(case, out_dir, overwrite=args.force)
         except BundleExists as exc:
+            if exc.ours:
+                return _fail(
+                    f"{exc.root} already exists. Nothing was written. Use --force to "
+                    "replace it, or --out to write somewhere else."
+                )
             return _fail(
-                f"{exc.root} already exists. Nothing was written. Merging into it "
-                "would leave files from the earlier export in a bundle whose "
-                "manifest no longer covers them, including evidence that has "
-                "since been marked do_not_publish. Use --force to replace it, "
-                "or --out to write somewhere else."
+                f"{exc.root} already exists and is not an unmodified case bundle, so "
+                "it will not be replaced, even with --force. Nothing was written. Use "
+                "--out to write somewhere else."
             )
         except OSError as exc:
             return _fail(f"could not write the bundle under {out_dir}: {exc}")
 
         payload = {k: v for k, v in build_artifacts(case).items() if k != "manifest.json"}
         digest = build_manifest(payload)["manifest_sha256"]
+    except sqlite3.Error as exc:
+        return _fail(
+            f"could not read {db_path}: {exc}. It must be a Lynceus database that this "
+            "user can write to: opening one brings it up to the current version."
+        )
     finally:
-        db.close()
+        if db is not None:
+            db.close()
 
     _summarise(case, root, digest)
     return 0
