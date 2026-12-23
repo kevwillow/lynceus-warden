@@ -371,6 +371,11 @@ def _missing_file(root):
     (root / "README.txt").unlink()
 
 
+def _odd_name_under_evidence(root):
+    (root / "evidence" / "notes.txt").write_text("mine")
+    _rewrite_manifest(root)
+
+
 def _extra_empty_folder(root):
     (root / "photos").mkdir()
 
@@ -406,6 +411,7 @@ def _fifo(root):
         _extra_file_with_a_matching_manifest,
         _missing_file_with_a_matching_manifest,
         _missing_file,
+        _odd_name_under_evidence,
         _extra_empty_folder,
         _edited_file,
         _edited_manifest,
@@ -642,3 +648,20 @@ def test_without_force_the_refusal_comes_before_anything_is_built(exported, monk
     with pytest.raises(BundleExists) as exc:
         write_directory(case, out)
     assert exc.value.ours
+
+
+def test_a_folder_that_cannot_be_read_is_not_ours(exported, monkeypatch):
+    """Root can read any file, so the error is raised by hand."""
+    case, out, root = exported
+    before = _tree(root)
+
+    def denied(self):
+        raise PermissionError(13, "Permission denied")
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "read_bytes", denied)
+        with pytest.raises(BundleExists) as exc:
+            write_directory(case, out, overwrite=True)
+
+    assert not exc.value.ours
+    assert _tree(root) == before

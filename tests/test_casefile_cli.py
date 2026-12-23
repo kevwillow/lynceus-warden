@@ -185,3 +185,51 @@ def test_a_folder_that_cannot_be_written_to_fails_cleanly(seeded, tmp_path, caps
 
     monkeypatch.setattr(tempfile, "mkdtemp", denied)
     assert "could not write" in _one_line_failure(_args(seeded, tmp_path), capsys)
+
+
+def test_a_damaged_schema_page_fails_cleanly(seeded, tmp_path, capsys):
+    """SQLite quotes the damaged text in its error, which Python then cannot decode."""
+    conn = sqlite3.connect(seeded)
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()
+    data = bytearray(seeded.read_bytes())
+    data[data.index(b"CREATE TABLE schema_migrations") + 7] = 0xFF
+    seeded.write_bytes(data)
+
+    assert "could not read" in _one_line_failure(_args(seeded, tmp_path), capsys)
+
+
+def test_undecodable_text_while_reading_is_not_taken_for_a_bad_address(
+    seeded, tmp_path, capsys, monkeypatch
+):
+    def undecodable(*a, **k):
+        b"\xff".decode()
+
+    monkeypatch.setattr(export_case, "build_case_file", undecodable)
+    assert "could not read" in _one_line_failure(_args(seeded, tmp_path), capsys)
+
+
+def test_an_error_that_quotes_line_breaks_stays_on_one_line(
+    seeded, tmp_path, capsys, monkeypatch
+):
+    def broken(*a, **k):
+        raise sqlite3.DatabaseError("malformed database schema (x\n  y\r\nz)")
+
+    monkeypatch.setattr(export_case, "build_case_file", broken)
+    assert "(x y z)" in _one_line_failure(_args(seeded, tmp_path), capsys)
+
+
+def test_a_database_in_a_folder_the_user_cannot_enter_fails_cleanly(
+    seeded, tmp_path, capsys, monkeypatch
+):
+    """Root can enter any folder, so the error is raised by hand."""
+    real = Path.exists
+
+    def exists(self, **kw):
+        if self == seeded:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self, **kw)
+
+    monkeypatch.setattr(Path, "exists", exists)
+    err = _one_line_failure(_args(seeded, tmp_path), capsys)
+    assert "could not read" in err and "Permission denied" in err

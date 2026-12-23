@@ -256,7 +256,11 @@ def _run(argv: list[str] | None) -> int:
     # that does not exist, so a typo would otherwise produce an empty
     # database, an empty case file and an exit code of zero: the exact
     # shape of failure this product keeps finding and refusing.
-    if not Path(db_path).exists():
+    try:
+        found = Path(db_path).exists()
+    except OSError as exc:  # a folder on the way that this user cannot enter
+        return _fail(f"could not read {db_path}: {exc}")
+    if not found:
         return _fail(f"database not found: {db_path}")
 
     if args.sighting_limit < 1 or args.sighting_limit > MAX_SIGHTINGS:
@@ -282,6 +286,8 @@ def _run(argv: list[str] | None) -> int:
                 sighting_limit=args.sighting_limit,
                 config=config,
             )
+        except UnicodeDecodeError:  # a ValueError too, but it is the database's
+            raise
         except ValueError as exc:
             # normalize_mac refused it. Nothing has been written.
             return _fail(f"{exc}")
@@ -310,9 +316,12 @@ def _run(argv: list[str] | None) -> int:
 
         payload = {k: v for k, v in build_artifacts(case).items() if k != "manifest.json"}
         digest = build_manifest(payload)["manifest_sha256"]
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, UnicodeDecodeError) as exc:
+        # UnicodeDecodeError: SQLite's message quoted damaged text. Either way
+        # the text may hold line breaks.
+        reason = " ".join(str(exc).split())
         return _fail(
-            f"could not read {db_path}: {exc}. It must be a Lynceus database that this "
+            f"could not read {db_path}: {reason}. It must be a Lynceus database that this "
             "user can write to: opening one brings it up to the current version."
         )
     finally:

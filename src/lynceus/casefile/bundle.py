@@ -545,13 +545,10 @@ def write_directory(case, out_dir, *, overwrite: bool = False) -> Path:
     # Not hidden, and outside ``work``: if we die mid-swap the operator must see it.
     old = root.with_name(work.name[1:] + "-previous")
     try:
-        new = work / "new"
-        new.mkdir()
         for name, payload in build_artifacts(case).items():
-            target = new / name
+            target = work / name
             target.parent.mkdir(exist_ok=True)
             target.write_bytes(payload)
-        new.chmod(0o700)
         try:
             if overwrite and os.path.lexists(root):
                 root.rename(old)
@@ -559,7 +556,7 @@ def write_directory(case, out_dir, *, overwrite: bool = False) -> Path:
                 if not (_is_free(old) or _is_our_bundle(old)):
                     raise BundleExists(root, ours=False)
             # Fails if a file or a folder with anything in it is there.
-            new.rename(root)
+            work.rename(root)
         except BaseException as exc:  # Ctrl-C too
             if os.path.lexists(old):
                 try:
