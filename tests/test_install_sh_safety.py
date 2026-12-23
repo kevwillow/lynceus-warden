@@ -413,7 +413,8 @@ def test_the_shebang_drops_functions_too(box, script):
 def test_a_function_that_cannot_be_dropped_stops_the_run(box, script):
     box.install()
     startup = box.tmp / "startup.sh"
-    startup.write_text("rm() { :; }\nreadonly -f rm\n")
+    # Only in the script under test: the wrapper starts a second one.
+    startup.write_text(f'[[ "$0" != */{script} ]] || {{ rm() {{ :; }}; readonly -f rm; }}\n')
     r = box.run("--system", "--purge", script=getattr(box, script.replace(".", "_")),
                 env_extra={"BASH_ENV": str(startup)})
     assert r.returncode == 1, r.stdout + r.stderr
