@@ -169,8 +169,8 @@ if [[ -z "$SCOPE" ]]; then
             err "  $path"
         done
         err ""
-        err "Nothing was removed. Re-run with --system to work on them. For a user"
-        err "install in another account's home, use --user with HOME set to it."
+        err "Nothing was removed. Re-run with --system to work on them. For another"
+        err "account's user install, run uninstall.sh --user as that account."
         exit 2
     fi
 

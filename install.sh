@@ -325,32 +325,15 @@ with_lock() {
         "$@"
         return
     fi
-    local lock="$SYSTEM_LOCK" folder="" owner="" as_owner=() status=0
+    local lock="$SYSTEM_LOCK" status=0
     if [[ "$SCOPE" == user ]]; then
         lock="$USER_LOCK"
-        folder="${lock%/*}"
-        # Root working on another account's home makes nothing there as root.
-        if [[ "$(id -u)" -eq 0 ]]; then
-            owner="$(stat -L -c %u:%g -- "$HOME" 2>/dev/null)" || owner=""
-            if [[ -n "$owner" && "$owner" != 0:* ]]; then
-                if ! command -v setpriv >/dev/null 2>&1; then
-                    log "setpriv is not installed, so it was not checked whether another install or uninstall is running."
-                    "$@"
-                    return
-                fi
-                as_owner=(setpriv --reuid="${owner%:*}" --regid="${owner#*:}" --clear-groups --)
-            fi
-        fi
-        ${as_owner[@]+"${as_owner[@]}"} mkdir -p -- "$folder" 2>/dev/null || true
+        mkdir -p -- "${lock%/*}" 2>/dev/null || true
     fi
     if [[ ! -e "$lock" && ! -L "$lock" ]]; then
         # noclobber creates the file only if it is new, and follows no link.
         # Another run may create it first, which is fine.
-        if [[ ${#as_owner[@]} -gt 0 ]]; then
-            "${as_owner[@]}" bash -pc 'umask 077; set -C; : > "$1"' _ "$lock" 2>/dev/null || true
-        else
-            ( umask 077; set -C; : > "$lock" ) 2>/dev/null || true
-        fi
+        ( umask 077; set -C; : > "$lock" ) 2>/dev/null || true
     fi
     if [[ -L "$lock" || ( -e "$lock" && ! -f "$lock" ) ]]; then
         cannot_lock "$lock is not a plain file"
@@ -379,6 +362,129 @@ with_lock() {
             "$@" 8>&- 9>&-
         } 8<>/dev/fd/9
     } 9<"$lock"
+}
+
+# --- whose folders a --user uninstall may touch ------------------------------
+#
+# It removes files by name. A folder or link of another account on the way can
+# lead anywhere, so only the account's own are walked, root's account included.
+
+# The uid that owns $1 itself, not what a link points at.
+owner_of() { stat -c %u -- "$1" 2>/dev/null || echo unknown; }
+
+system_or_mine() {
+    local uid
+    uid="$(owner_of "$1")"
+    [[ "$uid" == "$EUID" || "$uid" == 0 ]]
+}
+
+# Follows the link $1. Each link on the way must be root's or this account's,
+# and so must each folder above where it ends.
+link_is_sound() {
+    local hop="$1" target hops=0
+    while [[ -L "$hop" ]]; do
+        system_or_mine "$hop" && (( ++hops < 40 )) || return 1
+        target="$(readlink -- "$hop")" || return 1
+        [[ "$target" == /* ]] || target="${hop%/*}/$target"
+        hop="$target"
+    done
+    [[ -e "$hop" ]] || return 0  # it leads nowhere, so nothing is reached
+    hop="$(readlink -f -- "$hop")" || return 1
+    while hop="${hop%/*}"; [[ -n "$hop" ]]; do
+        system_or_mine "$hop" || return 1
+    done
+}
+
+# Walks $1 from / down. Returns 0 and sets NOT_MINE at the first folder or link
+# that may not be walked. From the home $2 downward each must be this account's.
+# The home itself may be reached by root's links, and above it root's folders
+# are the system's own.
+found_on_the_way() {
+    local rest="$1" home="$2" seen="" part
+    while [[ -n "$rest" ]]; do
+        part="${rest%%/*}"
+        rest="${rest#"$part"}"
+        rest="${rest#/}"
+        [[ -n "$part" && "$part" != . ]] || continue
+        seen+="/$part"
+        [[ -e "$seen" || -L "$seen" ]] || return 1
+        NOT_MINE="$seen"
+        if [[ "$seen" == "$home"/* ]]; then
+            [[ "$(owner_of "$seen")" == "$EUID" ]] || return 0
+            if [[ -L "$seen" ]]; then
+                link_is_sound "$seen" || return 0
+                [[ ! -e "$seen" || -O "$seen" ]] || return 0
+            fi
+        elif [[ -L "$seen" ]]; then
+            link_is_sound "$seen" || return 0
+        else
+            system_or_mine "$seen" || return 0
+        fi
+        if [[ "$seen" == "$home" && ! -O "$seen" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Stops a --user uninstall before anything is made, opened or removed.
+refuse_other_accounts() {
+    local home="${HOME:-/}" own="" rest part path script
+    [[ "$home" == /* ]] || home="$PWD/$home"
+    # The home as the walk writes it.
+    rest="$home"
+    while [[ -n "$rest" ]]; do
+        part="${rest%%/*}"
+        rest="${rest#"$part"}"
+        rest="${rest#/}"
+        [[ -z "$part" || "$part" == . ]] || own+="/$part"
+    done
+
+    local walk=("$home" "${USER_LOCK%/*}") removed=("$USER_VENV")
+    if [[ "$PURGE" -eq 1 ]]; then
+        removed+=("$USER_CONFIG_DIR" "$USER_DATA_DIR" "$USER_STATE_DIR")
+    fi
+    for path in "${removed[@]}"; do
+        # A link is removed by itself, so only the way to it counts.
+        if [[ -L "$path" ]]; then
+            walk+=("${path%/*}")
+        elif [[ -e "$path" ]]; then
+            walk+=("$path")
+        fi
+    done
+    for script in "${CONSOLE_SCRIPTS[@]}"; do
+        if [[ -L "$USER_BIN_DIR/$script" || -e "$USER_BIN_DIR/$script" ]]; then
+            walk+=("$USER_BIN_DIR")
+            break
+        fi
+    done
+
+    for path in "${walk[@]}"; do
+        [[ "$path" == /* ]] || path="$PWD/$path"
+        if found_on_the_way "$path" "$own"; then
+            refuse_as_another_account
+        fi
+    done
+}
+
+refuse_as_another_account() {
+    local home="${HOME:-/}" uid name again
+    if [[ -e "$home" && ! -O "$home" ]]; then
+        uid="$(stat -L -c %u -- "$home")"
+        name="$(stat -L -c %U -- "$home")"
+        [[ "$name" != UNKNOWN ]] || name="#$uid"
+        again=(sudo -u "$name" -H env "HOME=$HOME" "$SCRIPT_DIR/install.sh" --uninstall --user)
+        [[ "$PURGE" -eq 0 ]] || again+=(--purge)
+        [[ "$DRY_RUN" -eq 0 ]] || again+=(--dry-run)
+        err "Nothing was removed: $(quoted "$home") belongs to another account. Run this as that account:"
+        printf ' ' >&2
+        printf ' %q' "${again[@]}" >&2
+        printf '\n' >&2
+    else
+        name="$(stat -c %U -- "$NOT_MINE" 2>/dev/null)" || name="?"
+        err "Nothing was removed: $(quoted "$NOT_MINE") belongs to another account ($name), or leads through its folders. Remove it or make it yours, then run this again."
+    fi
+    exit 2
 }
 
 # True if a --user install, or anything it left, is there.
@@ -975,6 +1081,7 @@ case "$ACTION:$SCOPE" in
     install:user)     with_lock install_user ;;
     install:system)   with_lock install_system ;;
     uninstall:user)
+        refuse_other_accounts
         # With nothing to remove, and no lock file that another run could hold,
         # no folder and no file is made.
         if user_install_found || [[ -e "$USER_LOCK" ]]; then

@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_install_sh import REPO_ROOT, _Sandbox, _stub
+from tests.test_install_sh import REPO_ROOT, _quoted, _Sandbox, _stub
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="install.sh is Linux-only")
 
@@ -495,6 +495,8 @@ def test_the_wrapper_says_it_cannot_see_a_system_install(closed_prefix):
 def test_the_wrapper_goes_on_with_a_user_install_and_says_so(closed_prefix):
     box, run, mode = closed_prefix
     box.user_install()
+    if os.geteuid() == 0:
+        _give(box.tmp / "home", 65534)
     if mode & 0o111:
         pytest.skip("the venv can be seen")
     r = run("--dry-run", script=box.uninstall_sh)
@@ -511,9 +513,9 @@ def test_deploy_files_do_not_call_the_web_page_read_only(path):
     assert "read-only dashboard" not in (REPO_ROOT / path).read_text(encoding="utf-8")
 
 
-# ---- the lock: root on another account's home -------------------------------
+# ---- a --user uninstall works on its own account's folders only -------------
 
-_ACCOUNT = 61001
+_ACCOUNT = 61001  # a number with no name on this machine
 _needs_root = pytest.mark.skipif(os.geteuid() != 0, reason="needs root to run as other accounts")
 
 
@@ -522,114 +524,247 @@ def _user_lock(box) -> Path:
 
 
 def _give(path: Path, uid: int = _ACCOUNT) -> None:
-    os.chown(path, uid, uid)
-    for folder, names, files in os.walk(path):
-        for name in (*names, *files):
-            os.lchown(os.path.join(folder, name), uid, uid)
+    os.lchown(path, uid, uid)
+    if not path.is_symlink():
+        for folder, names, files in os.walk(path):
+            for name in (*names, *files):
+                os.lchown(os.path.join(folder, name), uid, uid)
 
 
-def _owned_by_root(home: Path) -> list[str]:
-    found = []
-    for folder, names, files in os.walk(home):
-        found += [
-            os.path.join(folder, n) for n in (*names, *files)
-            if os.lstat(os.path.join(folder, n)).st_uid == 0
-        ]
-    return found
-
-
-def _as_account(box, *args):
+def _as_account(box, *args, script=None):
     """A run by the account. The stand-ins that log each rm lead to programs on
     this machine's PATH that another account may not reach, so they go."""
     for name in ("rm", "rmdir"):
         (box.bin / name).unlink(missing_ok=True)
     box.user(uid=_ACCOUNT)
-    return box.run(*args, script=box.install_sh, user=_ACCOUNT, system_path=os.defpath)
+    return box.run(*args, script=script or box.install_sh, user=_ACCOUNT, system_path=os.defpath)
 
 
-def _other_home(box, layout: str) -> Path:
+def _command(box, account: str, *flags: str) -> str:
+    """The line that tells how to run this as the account that owns the home."""
+    return (
+        f"  sudo -u {_quoted(account)} -H env HOME={_quoted(box.tmp / 'home')} "
+        f"{_quoted(box.install_sh)} --uninstall --user{''.join(' ' + f for f in flags)}\n"
+    )
+
+
+def _refused(box, r, before):
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "Nothing was removed" in r.stderr, r.stderr
+    assert box.snapshot() == before
+
+
+# The six rows of the review: the folder that becomes a link, where it points,
+# and whether --purge is needed for anything to go.
+_LINKS = [
+    (".local/bin", "usr/local/bin", []),
+    (".local/share", "opt", []),
+    (".local/share", "var/lib", ["--purge"]),
+    (".config", "etc", ["--purge"]),
+    (".local/state", "var/log", ["--purge"]),
+    (".local", "usr/local", ["--purge"]),
+]
+
+
+def _linked_home(box, folder: str, target: str) -> Path:
+    """A user install next to a system one, with ``folder`` a link into the latter."""
+    box.install()
+    box.user_install()
     home = box.tmp / "home"
-    (home / ".config/lynceus").mkdir(parents=True)
-    (box.tmp / "elsewhere").mkdir()
-    if layout == "no-state":
-        (home / ".local").mkdir()
-    elif layout == "linked-local":
-        (home / ".local").symlink_to(box.tmp / "elsewhere")
-    elif layout == "linked-state":
-        (home / ".local").mkdir()
-        (home / ".local/state").symlink_to(box.tmp / "elsewhere")
-    _give(home)
-    _give(box.tmp / "elsewhere")
+    (home / folder).mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(home / folder)
+    (home / folder).symlink_to(box.root / target)
     return home
 
 
-_LAYOUTS = ["no-local", "no-state", "linked-local", "linked-state"]
+@_needs_root
+@pytest.mark.parametrize("owner", ["the account", "root"])
+@pytest.mark.parametrize(("folder", "target", "purge"), _LINKS)
+def test_root_removes_nothing_through_another_accounts_link(
+    open_box, folder, target, purge, owner
+):
+    box = open_box
+    home = _linked_home(box, folder, target)
+    if owner == "the account":
+        _give(home)
+    else:  # the home is root's, the link is the account's
+        os.lchown(home / folder, _ACCOUNT, _ACCOUNT)
+    before = box.snapshot()
+    r = box.run("--uninstall", "--user", *purge, script=box.install_sh)
+    _refused(box, r, before)
+    assert not os.path.lexists(_user_lock(box))
+    if owner == "the account":
+        assert r.stderr.endswith(_command(box, f"#{_ACCOUNT}", *purge)), r.stderr
+    else:
+        assert f"{home / folder} belongs to another account" in r.stderr
+        assert r.stderr.count("\n") == 1 and "sudo -u" not in r.stderr
 
 
 @_needs_root
-@pytest.mark.parametrize("layout", _LAYOUTS)
-def test_root_leaves_nothing_of_its_own_in_another_home(open_box, layout):
-    box = _installable(open_box)
-    home = _other_home(box, layout)
+@pytest.mark.parametrize("entry", ["a link", "a pipe"])
+def test_root_does_not_reach_the_lock_in_another_home(open_box, entry):
+    box = open_box
+    box.user_install()
+    home = box.tmp / "home"
+    _user_lock(box).parent.mkdir(parents=True, exist_ok=True)
+    if entry == "a link":
+        _user_lock(box).symlink_to(box.file("etc/target"))
+    else:
+        os.mkfifo(_user_lock(box))
+    _give(home)
+    before = box.snapshot()
     r = box.run("--uninstall", "--user", script=box.install_sh)
-    assert r.returncode == 0, r.stdout + r.stderr
-    assert "not checked" not in r.stdout
-    assert _user_lock(box).stat().st_uid == _ACCOUNT
-    assert not _owned_by_root(home) and not _owned_by_root(box.tmp / "elsewhere")
-    for args in (("--user",), ("--uninstall", "--user", "--purge")):
-        r = _as_account(box, *args)
-        assert r.returncode == 0, (args, r.stdout + r.stderr)
+    _refused(box, r, before)
 
 
 @_needs_root
-@pytest.mark.parametrize("layout", ["no-local", "linked-state"])
-def test_root_killed_at_any_command_leaves_nothing_of_its_own(open_box, layout):
+def test_a_home_of_roots_with_an_accounts_folder_gets_nothing_new(open_box):
     box = open_box
-    home = _other_home(box, layout)
-    startup = box.tmp / "startup.sh"
-    startup.write_text(
-        'if [[ "$0" == */install.sh ]]; then\n'
-        "    set -T\n"
-        "    steps=0\n"
-        "    trap '(( ++steps == KILL_AT )) && kill -9 $$' DEBUG\n"
-        "fi\n"
-    )
-    for step in range(1, 1000):
-        r = box.run("--uninstall", "--user", script=box.install_sh,
-                    env_extra={"BASH_ENV": str(startup), "KILL_AT": str(step)})
-        assert not _owned_by_root(home), step
-        assert not _owned_by_root(box.tmp / "elsewhere"), step
-        if r.returncode == 0:
-            break
-    assert r.returncode == 0 and step > 40, (step, r.stderr)
+    (box.tmp / "home/.local").mkdir(parents=True)
+    (box.tmp / "home/.config/lynceus").mkdir(parents=True)
+    os.lchown(box.tmp / "home/.local", _ACCOUNT, _ACCOUNT)
+    before = box.snapshot()
+    r = box.run("--uninstall", "--user", script=box.install_sh)
+    _refused(box, r, before)
+    assert not (box.tmp / "home/.local/state").exists()
 
 
 @_needs_root
-def test_without_setpriv_root_says_so_and_makes_nothing(open_box):
+@pytest.mark.parametrize(
+    "deeper",
+    [".local/share/lynceus", ".local/share/lynceus/.venv", ".local/state/lynceus",
+     ".config/lynceus", ".local/bin/lynceus"],
+)
+def test_a_link_of_another_account_deeper_down(open_box, deeper):
     box = open_box
-    home = _other_home(box, "no-local")
-    tools = box.tmp / "tools"
-    tools.mkdir()
-    for tool in ("bash", "dirname", "uname", "readlink", "rm", "rmdir", "stat", "flock", "mkdir"):
-        (tools / tool).symlink_to(shutil.which(tool, path=os.defpath))
-    path = str(tools)
-    wrapper = Path(shutil.which("rm")).parent
-    if not (wrapper / "setpriv").exists():
-        path = f"{wrapper}{os.pathsep}{path}"
-    r = box.run("--uninstall", "--user", script=box.install_sh, system_path=path)
+    box.user_install()
+    home = box.tmp / "home"
+    (home / ".local/bin").mkdir(exist_ok=True)
+    path = home / deeper
+    kept = box.tmp / "kept"
+    if path.is_dir():
+        path.rename(kept)
+    else:
+        path.unlink(missing_ok=True)
+        kept.mkdir()
+    path.symlink_to(kept)
+    os.lchown(path, _ACCOUNT, _ACCOUNT)
+    before = box.snapshot()
+    r = box.run("--uninstall", "--user", "--purge", script=box.install_sh)
+    if deeper == ".local/share/lynceus":  # the venv is reached through it
+        _refused(box, r, before)
+    else:  # the last part: the link itself is removed from root's own folder
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert kept.is_dir() and not os.path.lexists(path)
+
+
+@_needs_root
+@pytest.mark.parametrize("home", ["{}/", "{}/./", "{}//.", "{}/.local/..", "a link"])
+def test_other_ways_to_write_another_accounts_home(open_box, home):
+    box = open_box
+    box.user_install()
+    _give(box.tmp / "home")
+    if home == "a link":
+        (box.tmp / "way").symlink_to(box.tmp / "home")
+        home = str(box.tmp / "way")
+    else:
+        home = home.format(box.tmp / "home")
+    before = box.snapshot()
+    r = box.run("--uninstall", "--user", "--purge", script=box.install_sh,
+                env_extra={"HOME": home})
+    _refused(box, r, before)
+
+
+@_needs_root
+def test_a_link_an_account_made_to_folders_of_roots(open_box):
+    """The home is that link, so what it leads to looks like root's own."""
+    box = open_box
+    box.user_install()
+    (box.tmp / "way").symlink_to(box.tmp / "home")
+    os.lchown(box.tmp / "way", _ACCOUNT, _ACCOUNT)
+    before = box.snapshot()
+    r = box.run("--uninstall", "--user", script=box.install_sh,
+                env_extra={"HOME": str(box.tmp / "way")})
+    _refused(box, r, before)
+
+
+@_needs_root
+@pytest.mark.parametrize("flags", [[], ["--purge"], ["--dry-run"], ["--purge", "--dry-run"]],
+                         ids=" ".join)
+@pytest.mark.parametrize("script", ["install.sh", "uninstall.sh"])
+def test_the_printed_command_has_the_same_options(open_box, script, flags):
+    box = open_box
+    box.user_install()
+    _give(box.tmp / "home")
+    before = box.snapshot()
+    args = ("--user", *flags) if script == "uninstall.sh" else ("--uninstall", "--user", *flags)
+    r = box.run(*args, script=box.install_sh.parent / script)
+    _refused(box, r, before)
+    assert r.stderr.endswith(_command(box, f"#{_ACCOUNT}", *flags)), r.stderr
+    assert r.stderr.count("\n") == 2
+
+
+@_needs_root
+def test_the_printed_command_names_an_account_that_has_a_name(open_box):
+    box = open_box  # nobody has no login shell
+    box.user_install()
+    _give(box.tmp / "home", 65534)
+    r = box.run("--uninstall", "--user", script=box.install_sh)
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert r.stderr.endswith(_command(box, "nobody")), r.stderr
+
+
+@_needs_root
+def test_an_account_uninstalls_its_own_install_with_its_own_links(open_box):
+    box = open_box
+    box.user_install()
+    home = box.tmp / "home"
+    (home / ".config").rename(box.tmp / "disk")
+    (home / ".config").symlink_to(box.tmp / "disk")
+    _give(home)
+    _give(box.tmp / "disk")
+    r = _as_account(box, "--uninstall", "--user", "--purge")
     assert r.returncode == 0, r.stdout + r.stderr
-    assert r.stdout.count("setpriv is not installed, so it was not checked") == 1
-    assert not (home / ".local").exists()
+    assert not (box.tmp / "disk/lynceus").exists()
+    assert not (home / ".local/share/lynceus").exists()
+
+
+@_needs_root
+def test_an_account_is_stopped_at_a_folder_that_is_not_its_own(open_box):
+    box = open_box
+    home = _linked_home(box, ".local/bin", "usr/local/bin")
+    _give(home)
+    for name in ("rm", "rmdir"):  # as _as_account does, before the snapshot
+        (box.bin / name).unlink()
+    before = box.snapshot()
+    r = _as_account(box, "--uninstall", "--user")
+    _refused(box, r, before)
+    assert f"{home / '.local/bin'} belongs to another account" in r.stderr
+
+
+def test_root_uninstalls_from_its_own_home_as_before(box):
+    mine = box.user_install()
+    r = box.run("--uninstall", "--user", "--purge", script=box.install_sh)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not any(path.exists() for path in mine)
+
+
+def test_the_wrapper_does_not_advise_another_home(box):
+    box.file("etc/lynceus/lynceus.yaml")
+    r = box.run(script=box.uninstall_sh)
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "HOME" not in r.stderr
+    assert "uninstall.sh --user as that account" in r.stderr
 
 
 @pytest.mark.parametrize("home", ["home", ""], ids=["home", "empty-HOME"])
-@pytest.mark.parametrize("uid", [0, 1000])
-def test_a_user_uninstall_with_nothing_to_remove_makes_nothing(box, uid, home):
-    box.user(uid=uid)
+def test_a_user_uninstall_with_nothing_to_remove_makes_nothing(box, home):
     (box.tmp / "home").mkdir()
     made = box.tmp / "mkdir-called"
     _stub(box.bin / "mkdir", f'echo "$*" >> "{made}"\n')  # an empty HOME is /
     env = {} if home else {"HOME": ""}
+    if not home and os.geteuid() != 0:
+        pytest.skip("/ is another account's")
     r = box.run("--uninstall", "--user", script=box.install_sh, env_extra=env)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "No --user install found" in r.stdout
@@ -763,6 +898,7 @@ def test_a_lock_file_that_cannot_be_opened(open_box):
 def test_a_home_that_cannot_be_written_with_nothing_installed(open_box):
     box = open_box
     (box.tmp / "home").mkdir(mode=0o555)
+    os.chown(box.tmp / "home", 65534, 65534)
     box.user(uid=65534)
     r = box.run("--uninstall", "--user", script=box.install_sh, user=65534)
     assert r.returncode == 0, r.stdout + r.stderr
