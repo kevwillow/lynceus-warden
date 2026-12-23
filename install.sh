@@ -96,7 +96,9 @@ Options:
                 ~/.config/lynceus, ~/.local/share/lynceus, and
                 ~/.local/state/lynceus (the latter two contain
                 lynceus.db and logs). With --system, also deletes
-                /etc/lynceus and /var/lib/lynceus.
+                /etc/lynceus, /var/lib/lynceus and /var/log/lynceus,
+                and /opt/lynceus if nothing is left in it. Where one of
+                these is a link, only the link is removed.
   --help, -h    Show this help and exit.
 
 Lynceus uses a dedicated Python venv to comply with PEP 668 (the
@@ -318,13 +320,68 @@ create_symlinks() {
 
 remove_symlinks() {
     local bindir="$1"
+    local remover="${2:-run}"  # run, or try_remove to carry on after a failure
     log "Removing $bindir symlinks for: ${CONSOLE_SCRIPTS[*]}"
     local script
     for script in "${CONSOLE_SCRIPTS[@]}"; do
         if [[ -L "$bindir/$script" || -e "$bindir/$script" ]]; then
-            run rm -f "$bindir/$script"
+            "$remover" rm -f "$bindir/$script"
         fi
     done
+}
+
+# --- removal helpers for --uninstall --system ------------------------------
+#
+# These run as root, so none of them follows a link.
+
+# Paths that could not be removed. uninstall_system lists them at the end.
+LEFT=()
+
+# try_remove <command...> <path>: like run, but a failure is remembered
+# instead of ending the script halfway.
+try_remove() {
+    run "$@" || LEFT+=("${!#}")
+}
+
+remove_link() {
+    log "$1 is a link to $(readlink -m -- "$1"). Removing the link, not what it points at."
+    try_remove rm -f "$1"
+}
+
+# Removes a folder the installer made, with everything in it.
+remove_tree() {
+    if [[ -L "$1" ]]; then
+        remove_link "$1"
+    elif [[ -d "$1" ]]; then
+        # --one-file-system: never empty something mounted inside the folder.
+        try_remove rm -rf --one-file-system "$1"
+    elif [[ -e "$1" ]]; then
+        log "$1 is not a folder, so the installer did not make it. Leaving it."
+    fi
+}
+
+# /opt/lynceus goes only when it is empty. rmdir, never rm -rf.
+remove_prefix_if_empty() {
+    if [[ -L "$SYSTEM_PREFIX" || ! -d "$SYSTEM_PREFIX" ]]; then
+        remove_tree "$SYSTEM_PREFIX"  # a link, a file or nothing: no rm -rf
+        return 0
+    fi
+    local entry found=()
+    for entry in "$SYSTEM_PREFIX"/* "$SYSTEM_PREFIX"/.[!.]* "$SYSTEM_PREFIX"/..?*; do
+        [[ -e "$entry" || -L "$entry" ]] || continue
+        # A dry run removed nothing, so skip the venv the real run removes.
+        if [[ "$DRY_RUN" -eq 1 && "$entry" == "$SYSTEM_VENV" ]] \
+           && [[ -L "$entry" || -d "$entry" ]]; then
+            continue
+        fi
+        found+=("$entry")
+    done
+    if [[ ${#found[@]} -eq 0 ]]; then
+        try_remove rmdir "$SYSTEM_PREFIX"
+    else
+        log "Leaving $SYSTEM_PREFIX, it is not empty:"
+        printf '  %s\n' "${found[@]}"
+    fi
 }
 
 note_path_if_missing() {
@@ -560,23 +617,36 @@ uninstall_system() {
             run systemctl stop "$unit" || true
         fi
         if [[ -f "$SYSTEMD_DEST_DIR/$unit" ]]; then
-            run rm -f "$SYSTEMD_DEST_DIR/$unit"
+            try_remove rm -f "$SYSTEMD_DEST_DIR/$unit"
         fi
     done
     run systemctl daemon-reload
 
-    remove_symlinks "$SYSTEM_BIN_DIR"
+    remove_symlinks "$SYSTEM_BIN_DIR" try_remove
 
     log "Removing venv at $SYSTEM_VENV (if present)."
-    if [[ -d "$SYSTEM_VENV" ]]; then
-        run rm -rf "$SYSTEM_VENV"
+    if [[ -L "$SYSTEM_PREFIX" ]]; then
+        # The path to the venv goes through the link, so leave it there.
+        log "$SYSTEM_PREFIX is a link to $(readlink -m -- "$SYSTEM_PREFIX"). The venv there is not removed."
+    else
+        remove_tree "$SYSTEM_VENV"
     fi
 
     if [[ "$PURGE" -eq 1 ]]; then
-        log "Purging /etc/lynceus and /var/lib/lynceus."
-        run rm -rf /etc/lynceus /var/lib/lynceus
+        log "Purging /etc/lynceus, /var/lib/lynceus and /var/log/lynceus."
+        remove_tree /etc/lynceus
+        remove_tree /var/lib/lynceus
+        remove_tree /var/log/lynceus
+        remove_prefix_if_empty
     else
-        log "Leaving /etc/lynceus and /var/lib/lynceus in place. Pass --purge to remove them."
+        log "Leaving /etc/lynceus, /var/lib/lynceus and /var/log/lynceus in place. Pass --purge to remove them."
+    fi
+
+    if [[ ${#LEFT[@]} -gt 0 ]]; then
+        err ""
+        err "Uninstall incomplete. Could not remove:"
+        printf '  %s\n' "${LEFT[@]}" >&2
+        exit 1
     fi
 
     log ""

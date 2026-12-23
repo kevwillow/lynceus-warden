@@ -41,7 +41,9 @@ Options:
   --system      Force the system-wide uninstall path (requires sudo).
   --purge       Also delete config / data / state directories. With
                 --user that's the three XDG dirs; with --system that's
-                /etc/lynceus and /var/lib/lynceus.
+                /etc/lynceus, /var/lib/lynceus and /var/log/lynceus,
+                and /opt/lynceus if nothing is left in it. Where one of
+                these is a link, only the link is removed.
   --dry-run     Print every command that would have run, without
                 running it.
   --help, -h    Show this help and exit.
