@@ -135,16 +135,16 @@ def test_new_outage_drops_the_waiting_recovery_and_raises_its_own_notice(tmp_pat
 
 
 def test_recovery_still_comes_when_the_second_down_notice_fails(tmp_path):
-    """The operator heard "unreachable" once and was never told otherwise."""
+    """The operator heard "unreachable" once and was never told otherwise. The new
+    outage's end is a notice of its own, with all its attempts."""
     p, n = _poller(tmp_path)
     _outage(p)
     n.mode = "down"
-    _good(p)
+    _good(p, 3)
     _fail(p, 20)
     assert n.count(DOWN) == 1 + NOTIFY_MAX_ATTEMPTS
-    n.mode = "ok"
-    _good(p, 3)
-    assert n.count(BACK) == 2
+    _good(p, 10)
+    assert n.count(BACK) == 3 + NOTIFY_MAX_ATTEMPTS
 
 
 def test_after_a_given_up_recovery_a_new_outage_gets_full_attempts(tmp_path):
