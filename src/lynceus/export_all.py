@@ -4,7 +4,8 @@ The case file (``casefile/``) is the record for ONE device, built to be handed
 to someone else, so it decides what may be disclosed. This is the operator's own
 copy of the rows, for their own analysis. It holds every device the scanner
 heard, bystanders included, and leaves out the evidence records, and the README
-says both. It is not a backup: that is a copy of the database file.
+says both. It is not a backup: that is a copy of the database file and its -wal
+file, taken with Lynceus stopped, into a new, empty folder.
 
 Rows are streamed, so the command line needs little memory however big the
 database is. The web download has to be built in memory, so it has two caps.
@@ -188,7 +189,8 @@ Not included
   settings (your schedule and home networks). Each device's case
   file has the evidence for its alerts, up to a limit, with some fields left out,
   and without what you marked do not publish. This is not a backup: to back up,
-  copy the database.
+  stop all Lynceus programs, then copy the database file, and its -wal file if
+  there is one, into a new, empty folder.
 
   Sightings older than sightings_retention_days, if that is set, were deleted before
   this export and cannot be in it.

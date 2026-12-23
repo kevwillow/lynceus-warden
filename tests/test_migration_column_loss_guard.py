@@ -133,30 +133,19 @@ def test_replaying_a_rebuild_migration_refuses_instead_of_dropping_a_column(tmp_
     assert "devices" in message
 
 
-def test_the_data_is_still_there_after_the_refusal(tmp_path):
-    """Refusing must not itself destroy anything.
-
-    The rebuild runs inside `executescript`, which commits — so the guard
-    fires *after* the damage would have been done to the table. This pins what
-    actually survives, rather than assuming the raise rolled anything back.
-    """
+def test_the_refusal_leaves_the_database_unchanged(tmp_path):
     path = _seeded_db(tmp_path)
     _unstamp(path, REBUILD_MIGRATION)
+    before = _dump(path)
     with pytest.raises(RuntimeError):
         Database(path)
+    assert _dump(path) == before
 
+
+def _dump(path: str) -> list[str]:
     conn = sqlite3.connect(path)
     try:
-        row = conn.execute(
-            "SELECT mac FROM devices WHERE mac = ?", (SEED_MAC,)
-        ).fetchone()
-        assert row is not None, "the device row itself was destroyed"
-        # ⚠️ Deliberately NOT asserting the column survived. It does not — the
-        # rebuild already committed. The guard's job is to stop the daemon
-        # STAMPING that state and carrying on, not to undo it. Recorded here
-        # so nobody reads the refusal as a rollback it is not.
-        columns = {r[1] for r in conn.execute("PRAGMA table_info(devices)")}
-        assert LOST_COLUMN not in columns
+        return list(conn.iterdump())
     finally:
         conn.close()
 

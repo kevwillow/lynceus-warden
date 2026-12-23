@@ -1588,8 +1588,6 @@ the leaks, the bypasses, the lost-alert retry and the other higher items; these 
 - ~~**`systemd/lynceus.service` has no `SupplementaryGroups=bluetooth`** (glm 12.5). Plausible
   D-Bus denial for the BLE bridge under system scope.~~ Decided 2026-12-22: not added, see
   `deploy/README.md`, "Bluetooth". Not run on a Pi.
-- **Migrations:** the column-loss check runs after `executescript` has committed.
-  ~~The two daemons can migrate concurrently on upgrade~~ (glm 5.3, 5.4): that half is done, 2026-12-22.
 - **The CSRF cookie parser doesn't strip quotes like the session parser does** (opus). It
   fails closed.
 - **Doc drift:** ~~the README badge and status say v1.2.0 (the package is 1.5.1)~~ Done
@@ -1729,12 +1727,9 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
 
 ## Database upgrades and watchlist duplicates (2026-12-22)
 
-- **`lynceus-validate rollback` (`rollback_to`) takes no upgrade lock.** Stop the services first.
-- **A kill between a migration's SQL and its stamp stops every later start** (1 to 6, 9, 12, 15 to 18,
-  23 to 27 and 29); for 16, 24 and 25 a kill inside the SQL can't be mended by adding the stamp.
 - **Anyone who can open `/var/lib/lynceus` can lock it and hold up an upgrade**; limit its mode.
 - **A program that is stopped, not dead, while it upgrades** (Ctrl+Z, a frozen container) holds up
-  every later start. Each one says so once and then waits. It could repeat the line every minute.
+  every later start. Each one waits and says so once a minute.
 - **The watchlist has no UNIQUE constraint on (pattern, pattern_type)**, and databases already damaged
   or duplicated by the old race are not repaired.
 - **Two seeder runs adding first metadata to the same existing row at once** can fail one run on the
@@ -1768,6 +1763,17 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
 
 - **Two saved allowlist entries with the same pattern and type are both removed when one is ticked.**
   Refuse or merge duplicates when adding.
+
+## Database upgrades (2026-12-23)
+
+- **`lynceus-export-config --include-state` can bundle a damaged database.** It
+  copies the database, `-shm` and `-wal` one after the other, so a bundle made
+  while Lynceus writes can restore to a damaged database. Use
+  `sqlite3.Connection.backup()`.
+- **A rollback that release 1.6.0 or older left half done is not detected** (a
+  down file applied, its `schema_migrations` row still there). The next start
+  treats that migration as applied, and the missing table or column shows up
+  only when used. Restore a backup.
 
 ## Full export and GPS with every sighting (2026-12-21)
 

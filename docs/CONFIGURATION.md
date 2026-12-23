@@ -437,11 +437,21 @@ sudo systemctl restart lynceus-ui
 
 General live reload (SIGHUP or a control socket) for the *other* files is tracked in [BACKLOG.md](../BACKLOG.md) under web-UI editing. That work needs the validation/rollback machinery first. Until then, plan to bundle those edits and restart deliberately rather than tweaking and hoping.
 
+## Database upgrades
+
+Lynceus upgrades its database by itself when it starts. Each migration and its `schema_migrations` row are one transaction, so a program that is killed, loses power or runs out of disk leaves the database as it was before or after that migration. The next start carries on. Free some space first if the disk filled up.
+
+While one program upgrades, others that start wait for it and log `waiting for the upgrade lock` once a minute.
+
+Releases up to 1.6.0 could be stopped between a migration and its row, after which no start worked. Lynceus now adds the missing row, and logs one line, when it is certain the whole migration is there. Otherwise it stops with a message that names the migration. Restore a backup of the database: stop all Lynceus programs, delete the `-wal` and `-shm` files next to the database, then copy the backup over it, and the backup's own `-wal` file if you saved one (each backup is a copy made into a new, empty folder). If that happens on a brand new database that never started, it holds no data and can be deleted instead.
+
 ## Database migration rollback
 
 Lynceus tracks DB schema state via the `schema_migrations` table: one row per applied migration, populated when the migration runner first ran the corresponding `NNN_*.sql` file. As of v0.5.0 every shipped migration has a paired `NNN_*_down.sql` rollback file, and `lynceus-validate rollback` is the operator surface for reversing applied migrations.
 
-> **Back up the DB first. Always.** Rollback is destructive: every migration that added a column or table loses the rows in it on the way down. Run `sqlite3 <DB_PATH> ".backup '<DB_PATH>.bak-$(date +%Y%m%d%H%M%S)'"` (or copy the file while the daemon is stopped) before invoking rollback.
+> **Back up the DB first. Always.** Rollback is destructive: every migration that added a column or table loses the rows in it on the way down. Run `sqlite3 <DB_PATH> ".backup '<DB_PATH>.bak-$(date +%Y%m%d%H%M%S)'"` (or, with all Lynceus programs stopped, copy the file, together with its `-wal` file if there is one, into a new, empty folder) before invoking rollback.
+
+Stop all Lynceus programs first: rollback does not stop them, and a running one does not hold the upgrade lock. `lynceus-validate rollback` first upgrades the database to the newest version and then rolls back.
 
 **Invocation.**
 
@@ -464,6 +474,6 @@ lynceus-validate rollback --db /tmp/lynceus.db --target-version 0 --yes
 
 **Irreversible migrations.** Migration 010 (`normalize_watchlist_patterns`) ran a one-way `UPDATE` that case-folded `watchlist.pattern` and collapsed separators. The pre-normalization text is not recoverable from the post-normalization row. There's no forensic column to reverse from. Its down file carries the sentinel comment `IRREVERSIBLE:` which the runner detects: it logs a `WARNING`, removes the `schema_migrations` row so the chain can continue past this point, and executes NO SQL. The current data state is unchanged. If you need the original pattern text restored, you must do so from a pre-010 backup before re-running rollback.
 
-**Schema-version after rollback.** Each step that successfully runs (or skips, for IRREVERSIBLE) removes its `schema_migrations` row. After `--target-version 0`, the table is empty. Restarting the daemon at that point will RE-APPLY the full chain forward via the standard `_apply_migrations` path. Handy if you wanted to roll back, edit a seed CSV, then start fresh. If you don't want that, stop the daemon and keep it stopped until you've inspected the state.
+**Schema-version after rollback.** Each step that successfully runs (or skips, for IRREVERSIBLE) removes its `schema_migrations` row, in the same transaction as its SQL. A rollback that is killed or fails leaves the steps already done and nothing of the step in progress. Rollback waits for the upgrade lock. After `--target-version 0`, the table is empty. Restarting the daemon at that point will RE-APPLY the full chain forward via the standard `_apply_migrations` path. Handy if you wanted to roll back, edit a seed CSV, then start fresh. If you don't want that, stop the daemon and keep it stopped until you've inspected the state.
 
-**Recovery from a bad rollback.** Restore the backup file you took at the start (you took one, right?), restart the daemon, confirm `lynceus-validate` reports a clean config, and (if the rollback was triggered by a real problem) think about whether the issue is in the DB or in the schema-migration logic itself.
+**Recovery from a bad rollback.** Stop all Lynceus programs, delete the `-wal` and `-shm` files next to the database, restore the backup you took at the start (you took one, right?) with its own `-wal` file if you saved one (each backup is a copy made into a new, empty folder), restart the daemon, confirm `lynceus-validate` reports a clean config, and (if the rollback was triggered by a real problem) think about whether the issue is in the DB or in the schema-migration logic itself.

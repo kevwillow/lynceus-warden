@@ -38,6 +38,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A database upgrade survives being stopped.** If Lynceus was killed, lost
+  power or ran out of disk during an upgrade, no later start could open the
+  database. Each migration now happens completely or not at all, and the next
+  start carries on.
+- **Databases already stuck this way are repaired at start** when it is certain
+  the whole migration is there. Otherwise Lynceus names the migration and says
+  to restore a backup.
+- **A refused upgrade changes nothing.** When the lost-column check stopped an
+  upgrade, the columns were already gone. Now they are kept.
+- **A table of your own with a space or other odd character in its name no
+  longer stops an upgrade.**
+- **Rollback undoes each step completely or not at all**, waits while another
+  program upgrades, and refuses a database from a newer release.
+- **A program waiting for an upgrade says so once a minute**, not only once.
+- **The advice on backing up and restoring the database is corrected.** Stop all
+  Lynceus programs, and copy the database and its `-wal` file into a new, empty
+  folder.
 - **The weekly dependency check can fail now.** It ignored its own result, so a
   package with a known vulnerability never turned it red. It also runs on pull
   requests that change dependencies.
