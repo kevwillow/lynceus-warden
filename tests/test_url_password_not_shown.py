@@ -316,3 +316,19 @@ def test_a_password_holding_a_hash_or_question_mark_is_refused_and_not_shown(url
     health = KismetClient(url.replace(":p", f":{PASSWORD}")).health_check()
     assert health["reachable"] is False
     assert PASSWORD not in health["error"]
+
+
+@pytest.mark.parametrize(
+    ("login", "tail", "sent"),
+    [
+        ("watcher:", "", "watcher:"),
+        (f"watcher:{PASSWORD}", "/base@pi.invalid", f"watcher:{PASSWORD}"),
+    ],
+    ids=["empty-password", "at-sign-in-the-path"],
+)
+def test_what_is_sent_and_where(login, tail, sent):
+    with _server(200) as (address, seen):
+        host = address.rpartition("@")[2]
+        health = KismetClient(f"http://{login}@{host}{tail}", timeout=2.0).health_check()
+    assert health["reachable"] is True
+    assert seen == ["Basic " + base64.b64encode(sent.encode()).decode()]

@@ -221,3 +221,73 @@ def test_a_longer_configured_timeout_stretches_the_deadline(short_deadlines):
     with _server(reply) as (url, _):
         outcome, _ = _finish(lambda: KismetClient(url, timeout=2.0).list_sources())
     assert outcome == {"value": []}
+
+
+def test_the_client_works_again_once_given_up_requests_have_ended(short_deadlines):
+    frozen = threading.Event()
+    frozen.set()
+
+    def reply(conn, stop):
+        if not frozen.is_set():
+            conn.sendall(_head("200 OK", "Content-Length: 2") + b"[]")
+            return
+        conn.sendall(b"HTTP/1.1 200 OK\r\nX-Slow: ")
+        while frozen.is_set() and not stop.wait(0.05):
+            conn.sendall(b" ")
+        # Closing mid-header ends the request the client gave up on.
+
+    with _server(reply) as (url, _):
+        client = KismetClient(url, timeout=0.2)
+        for _ in range(kismet.KISMET_MAX_STUCK_REQUESTS):
+            _finish(client.list_sources)
+        outcome, _ = _finish(client.list_sources)
+        assert "still running" in str(outcome["error"])
+        stuck = list(client._stuck)
+        frozen.clear()
+        for thread in stuck:
+            thread.join(HUNG_AFTER)
+        assert not any(thread.is_alive() for thread in stuck)
+        outcome, _ = _finish(client.list_sources)
+    assert outcome == {"value": []}
+
+
+@pytest.mark.parametrize(
+    ("timeout", "device", "small"), [(10.0, 180, 30), (30.0, 180, 90), (40.0, 240, 120)]
+)
+def test_the_total_time_the_client_waits(timeout, device, small, monkeypatch):
+    waited: list[float] = []
+    real_join = threading.Thread.join
+
+    def join(thread, seconds=None):
+        if thread.name == "kismet-get":
+            waited.append(seconds)
+        return real_join(thread, seconds)
+
+    monkeypatch.setattr(threading.Thread, "join", join)
+    with _server(_whole(_head("200 OK", "Content-Length: 2") + b"[]")) as (url, _):
+        client = KismetClient(url, timeout=timeout)
+        client.get_devices_since(0)
+        client.health_check()
+        client.list_sources()
+    assert waited == [device, small, small]
+
+
+@pytest.mark.parametrize("name", CALLS)
+def test_a_reply_that_starts_after_its_deadline_is_not_read(name, short_deadlines):
+    def reply(conn, stop):
+        # The header trickles past the deadline, each wait well within timeout.
+        conn.sendall(b"HTTP/1.1 200 OK\r\nX-Slow: ")
+        for _ in range(30):
+            stop.wait(0.05)
+            conn.sendall(b" ")
+        conn.sendall(b"\r\n\r\n")
+        while not stop.wait(0.05):
+            conn.sendall(b" ")
+
+    with _server(reply) as (url, _):
+        client = KismetClient(url, timeout=0.15)
+        outcome, _ = _finish(lambda: CALLS[name](client))
+        assert "total deadline" in _error_text(name, outcome)
+        (thread,) = client._stuck
+        thread.join(3)
+        assert not thread.is_alive()
