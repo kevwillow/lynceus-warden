@@ -1416,16 +1416,7 @@ def import_csv(
     # of same content" via the existing argus_record_id DB lookup.
     for c in survivors:
         try:
-            # Read the natural key BEFORE the metadata. Another import saves
-            # both in one commit, so if its row is seen here, its metadata is
-            # seen too and the row does not read as the operator's.
-            natural_wl = _watchlist_row_by_natural_key(db, c.pattern, c.pattern_type)
             existing_md = db.get_metadata_by_argus_record_id(c.argus_id)
-            existing_wl = (
-                _watchlist_row_for(db, existing_md["watchlist_id"])
-                if existing_md is not None
-                else None
-            )
 
             # Operator-seeded collision (G4): Argus has no metadata for
             # this argus_record_id, yet a watchlist row already exists at
@@ -1446,7 +1437,22 @@ def import_csv(
             # to a harmless WARN + declined-update rather than the silent
             # severity clobber it replaces. This is the argument for the
             # later operator-override flag (option D).
-            operator_wl = natural_wl if existing_md is None else None
+            operator_wl = (
+                _watchlist_row_by_natural_key(db, c.pattern, c.pattern_type)
+                if existing_md is None
+                else None
+            )
+            if operator_wl is not None:
+                # Another import saves a row and its metadata in one commit.
+                # It may have done so between the two reads above.
+                existing_md = db.get_metadata_by_argus_record_id(c.argus_id)
+                if existing_md is not None:
+                    operator_wl = None
+            existing_wl = (
+                _watchlist_row_for(db, existing_md["watchlist_id"])
+                if existing_md is not None
+                else None
+            )
 
             wl_changed = existing_wl is not None and (
                 existing_wl["severity"] != c.severity
