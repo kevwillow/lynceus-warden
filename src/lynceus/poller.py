@@ -2183,12 +2183,7 @@ def _record_shadow_field_presence(db, obs, now_ts: int) -> None:
             # broken-plumbing case this exists to expose.
             if value is None or value == () or value == "":
                 continue
-            key = f"shadow_seen:{field}"
-            try:
-                current = int(db.get_state(key) or 0)
-            except ValueError:
-                current = 0
-            db.set_state(key, str(current + 1))
+            db.increment_state(f"shadow_seen:{field}")
     except Exception as exc:  # noqa: BLE001
         logger.warning("shadow field-presence accounting failed: %s", exc)
 
@@ -2266,17 +2261,13 @@ def _record_shadow_hits(db, shadow_hits: list, now_ts: int) -> None:
             per_rule[hit.rule_name] = per_rule.get(hit.rule_name, 0) + 1
         for rule_name, n in per_rule.items():
             key = f"shadow:{rule_name}"
-            try:
-                current = int(db.get_state(key) or 0)
-            except ValueError:
-                current = 0
-            db.set_state(key, str(current + n))
+            db.increment_state(key, n)
             logger.info(
                 "shadow rule %s would have alerted %d time(s) this tick "
-                "(cumulative %d since %s); no alert was sent",
+                "(cumulative %s since %s); no alert was sent",
                 rule_name,
                 n,
-                current + n,
+                db.get_state(key),
                 db.get_state("shadow_since"),
             )
     except Exception as exc:  # noqa: BLE001

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import multiprocessing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -379,3 +380,58 @@ def test_allowlist_notice_goes_on_when_a_poll_raises(tmp_path, monkeypatch):
     p, n, _ = _bad_allowlist_poller(tmp_path, monkeypatch, "down", on_tick=boom)
     _run(p)
     assert n.count(ALLOWLIST) == NOTIFY_MAX_ATTEMPTS
+
+
+# --- shadow counts ----------------------------------------------------------------
+
+
+def _count_hits(path: str, what: str) -> None:
+    from lynceus.db import Database
+
+    db = Database(path)
+    hit = SimpleNamespace(rule_name="s")
+    obs = SimpleNamespace(**{f: None for f in poller_mod._SHADOW_DENOMINATOR_FIELDS})
+    obs.ssid = "net"
+    try:
+        for _ in range(1000):
+            if what == "hits":
+                poller_mod._record_shadow_hits(db, [hit], 1_700_000_000)
+            else:
+                poller_mod._record_shadow_field_presence(db, obs, 1_700_000_000)
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize(
+    ("what", "key"), [("hits", "shadow:s"), ("seen", "shadow_seen:ssid")]
+)
+def test_two_processes_lose_no_shadow_count(tmp_path, what, key):
+    from lynceus.db import Database
+
+    path = str(tmp_path / "s.db")
+    Database(path).close()
+    ctx = multiprocessing.get_context("spawn")
+    procs = [ctx.Process(target=_count_hits, args=(path, what)) for _ in range(2)]
+    for proc in procs:
+        proc.start()
+    for proc in procs:
+        proc.join(120)
+    assert [proc.exitcode for proc in procs] == [0, 0]
+    db = Database(path)
+    assert db.get_state(key) == "2000"
+    db.close()
+
+
+def test_shadow_hit_log_gives_the_total_and_junk_counts_as_zero(tmp_path, caplog):
+    from lynceus.db import Database
+
+    db = Database(str(tmp_path / "s.db"))
+    db.set_state("shadow:s", "junk")
+    caplog.set_level(logging.INFO, logger="lynceus.poller")
+    hit = SimpleNamespace(rule_name="s")
+    poller_mod._record_shadow_hits(db, [hit, hit], 1_700_000_000)
+    poller_mod._record_shadow_hits(db, [hit], 1_700_000_100)
+    assert db.get_state("shadow:s") == "3"
+    assert "(cumulative 2 since 1700000000)" in caplog.text
+    assert "(cumulative 3 since 1700000000)" in caplog.text
+    db.close()
