@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import re
 import traceback
+from pathlib import Path
 
 import pytest
 import yaml
@@ -26,8 +28,13 @@ LINES = {
     "alias": (f"kismet_url: *{SECRET}", "found undefined alias"),
     "tag": (f"kismet_url: !{SECRET} x", "could not determine a constructor"),
     "tag-handle": (f"kismet_url: !{SECRET}!x y", "found undefined tag handle"),
-    "int-tag": (f"kismet_url: !!int {URL}", "not valid for its YAML type"),
-    "bool-tag": (f"kismet_url: !!bool {SECRET}", "not valid for its YAML type"),
+    "int-tag": (f"kismet_url: !!int {URL}", "not a valid int"),
+    "bool-tag": (f"kismet_url: !!bool {SECRET}", "not a valid bool"),
+    "time-tag": (f"kismet_url: !!timestamp {SECRET}", "not a valid timestamp"),
+    "bad-date": ("since: 2026-13-01", "not a valid timestamp: month must be in 1..12"),
+    "tag-with-apostrophe": (f"kismet_api_key: !{SECRET}'x y", "could not determine a constructor"),
+    "tab": ("kismet_url:\n\tx", r"found character '\t' that cannot start any token"),
+    "no-bracket": ("kismet_sources: [wlan0, wlan1", "expected ',' or ']', but got"),
 }
 
 
@@ -40,7 +47,7 @@ def _load(path, capsys):
 
 def _validate(path, capsys):
     report, _ = validate.validate_lynceus_yaml(path)
-    return str(report.issues)
+    return "\n".join(f"{i.message} line={i.line}" for i in report.issues)
 
 
 def _daemon(path, capsys):
@@ -85,8 +92,7 @@ def test_the_error_names_the_place_and_not_the_line(case, reader, tmp_path, caps
     said = f"{returned}\n{out.out}\n{out.err}\n{caplog.text}"
     assert SECRET not in said
     assert what in said
-    if "YAML type" not in what:
-        assert "line 2, column" in said or "line 3, column" in said
+    assert re.search(r"line [2-4], column|:[2-4] |line=[2-4]\b", said)
 
 
 def test_a_good_file_still_loads(tmp_path):
@@ -101,3 +107,36 @@ def test_the_error_is_still_a_yaml_error(tmp_path):
     with pytest.raises(yaml.composer.ComposerError) as raised:
         load_config(str(path))
     assert raised.value.problem_mark.line == 0
+
+
+#: Text a plain ``yaml.safe_load`` reads, with the things a loader could change.
+GOOD = """\
+a: 1
+a: 2
+base: &base {x: 1, y: [2, three]}
+other: {<<: *base, y: 4}
+when: 2026-01-02 03:04:05+01:00
+flags: [yes, no, null, 0x1f, 1.5, !!str 7]
+"""
+
+
+def test_a_good_file_loads_as_safe_load_does():
+    from lynceus.redact import load_yaml
+
+    root = Path(__file__).resolve().parents[1]
+    texts = [GOOD] + [p.read_text(encoding="utf-8") for p in root.glob("**/*.y*ml")
+                      if ".git" not in p.parts and "venv" not in p.parts]
+    assert len(texts) > 3
+    for text in texts:
+        try:
+            yaml.safe_load(text)
+        except yaml.YAMLError:
+            continue  # not a single document
+        assert repr(load_yaml(text)) == repr(yaml.safe_load(text))
+
+
+def test_a_quoted_part_with_escaped_quotes_is_dropped_whole():
+    from lynceus.redact import _unquoted
+
+    text = f"tag {'!a' + chr(39) + 'b' + chr(34) + SECRET!r}, got ':'"
+    assert _unquoted(text) == "tag '...', got ':'"

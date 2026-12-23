@@ -141,6 +141,22 @@ def redact_topic_in_url(url: str | None) -> str:
     return urlunsplit((parts.scheme, parts.netloc, new_path, parts.query, parts.fragment))
 
 
+class _Loader(yaml.SafeLoader):
+    """``SafeLoader``, giving a place for a value its own type cannot read."""
+
+    def construct_object(self, node, deep=False):
+        try:
+            return super().construct_object(node, deep)
+        except (ValueError, KeyError, AttributeError, TypeError) as exc:
+            # A date that does not exist, or a tag such as !!int on other text.
+            # Python's message can quote the text; a date's ValueError does not.
+            kind = node.tag.rpartition(":")[2]
+            why = f": {exc}" if kind == "timestamp" and isinstance(exc, ValueError) else ""
+            raise yaml.constructor.ConstructorError(
+                None, None, f"this value is not a valid {kind}{why}", node.start_mark
+            ) from None
+
+
 def load_yaml(source: object) -> object:
     """``yaml.safe_load``, with errors that quote nothing from the file.
 
@@ -149,7 +165,7 @@ def load_yaml(source: object) -> object:
     kind of problem are kept, and so is the exception's class.
     """
     try:
-        return yaml.safe_load(source)
+        return yaml.load(source, Loader=_Loader)  # noqa: S506 -- a SafeLoader
     except yaml.MarkedYAMLError as exc:
         raise type(exc)(
             _unquoted(exc.context),
@@ -158,18 +174,18 @@ def load_yaml(source: object) -> object:
             _unmarked(exc.problem_mark),
             _unquoted(exc.note),
         ) from None
-    except UnicodeError:
-        raise
-    except (ValueError, KeyError, AttributeError, TypeError):
-        # A tag such as !!int on text that is none; the message quotes the text.
-        raise ValueError("a value in the file is not valid for its YAML type") from None
+
+
+#: One quoted part, escaped quotes and all, and those that hold no word.
+_QUOTED_RE = re.compile(r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*\"""")
+_NO_WORD_RE = re.compile(r"'(\\t|<[a-z ]+>|[^A-Za-z0-9\\]*)'")
 
 
 def _unquoted(text: str | None) -> str | None:
-    """Keep quoted punctuation and "<stream end>"; drop quoted words."""
+    """Keep quoted punctuation, a tab and "<stream end>"; drop quoted words."""
     if text is None:
         return None
-    return re.sub(r"'(?!<[a-z ]+>')[^']*[A-Za-z0-9\\][^']*'", "'...'", text)
+    return _QUOTED_RE.sub(lambda m: m[0] if _NO_WORD_RE.fullmatch(m[0]) else "'...'", text)
 
 
 def _unmarked(mark: yaml.Mark | None) -> yaml.Mark | None:

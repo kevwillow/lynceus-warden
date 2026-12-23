@@ -270,10 +270,6 @@ def _try_load_yaml(path: Path) -> tuple[Any, Issue | None]:
             file=path,
             line=line,
         )
-    except UnicodeError:
-        raise
-    except ValueError as exc:
-        return None, Issue(severity="error", message=f"YAML parse error: {exc}", file=path)
     except OSError as exc:
         return None, Issue(
             severity="error",
