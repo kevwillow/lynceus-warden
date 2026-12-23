@@ -31,6 +31,7 @@ from urllib.request import urlopen
 import yaml
 
 from .. import __version__, paths
+from ..redact import load_yaml
 from ..yaml_duplicates import warn_duplicate_keys
 
 logger = logging.getLogger(__name__)
@@ -452,7 +453,7 @@ def _read_ui_port_from_config(config_path: str) -> int:
     """
     try:
         with open(config_path, encoding="utf-8") as f:
-            data = yaml.safe_load(f) or {}
+            data = load_yaml(f) or {}
     except OSError:
         return DEFAULT_UI_PORT
     # ⚠️ Deliberately OUTSIDE the `try` above. A diagnostic that can be caught
@@ -476,7 +477,7 @@ def _write_port_override_config(config_path: str, port: int) -> str:
     ``safe_dump`` the evidence no longer exists.
     """
     with open(config_path, encoding="utf-8") as f:
-        data = yaml.safe_load(f) or {}
+        data = load_yaml(f) or {}
     warn_duplicate_keys(Path(config_path), logger=logger, subject="config file")
     data["ui_bind_port"] = port
     fd, tmp = tempfile.mkstemp(suffix=".yaml", prefix="lynceus-quickstart-")

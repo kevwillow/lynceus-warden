@@ -133,6 +133,42 @@ def redact_topic_in_url(url: str | None) -> str:
     return urlunsplit((parts.scheme, parts.netloc, new_path, parts.query, parts.fragment))
 
 
+def load_yaml(source: object) -> object:
+    """``yaml.safe_load``, with errors that quote nothing from the file.
+
+    PyYAML's messages show the line in question, or a name taken from it, and
+    that line may hold an address with a password. The line and column and the
+    kind of problem are kept, and so is the exception's class.
+    """
+    try:
+        return yaml.safe_load(source)
+    except yaml.MarkedYAMLError as exc:
+        raise type(exc)(
+            _unquoted(exc.context),
+            _unmarked(exc.context_mark),
+            _unquoted(exc.problem),
+            _unmarked(exc.problem_mark),
+            _unquoted(exc.note),
+        ) from None
+    except UnicodeError:
+        raise
+    except (ValueError, KeyError, AttributeError, TypeError):
+        # A tag such as !!int on text that is none; the message quotes the text.
+        raise ValueError("a value in the file is not valid for its YAML type") from None
+
+
+def _unquoted(text: str | None) -> str | None:
+    """Keep quoted punctuation and "<stream end>"; drop quoted words."""
+    if text is None:
+        return None
+    return re.sub(r"'(?!<[a-z ]+>')[^']*[A-Za-z0-9\\][^']*'", "'...'", text)
+
+
+def _unmarked(mark: yaml.Mark | None) -> yaml.Mark | None:
+    """The same place, without the line's text."""
+    return mark and yaml.Mark(mark.name, mark.index, mark.line, mark.column, None, None)
+
+
 # --- YAML config redaction (for lynceus-export-config) ---------------------
 
 # Top-level scalar fields in lynceus.yaml whose values are credentials and

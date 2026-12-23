@@ -8,13 +8,13 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-import yaml
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 from lynceus.redact import (
     AT_SIGN_ADVICE,
     HidesPassword,
     at_sign_after_host,
+    load_yaml,
     url_without_password,
 )
 from lynceus.yaml_duplicates import warn_duplicate_keys
@@ -549,7 +549,7 @@ def load_config(path: str) -> Config:
     if not p.exists():
         raise FileNotFoundError(path)
     with open(p, encoding="utf-8") as f:
-        data = yaml.safe_load(f) or {}
+        data = load_yaml(f) or {}
     # ⚠️ The sharpest case here leaves no trace anywhere else. A duplicate
     # `heartbeat_enabled:` returns the dead-man's switch to its default
     # (False), and `poller.py:1252` then returns early on every tick without

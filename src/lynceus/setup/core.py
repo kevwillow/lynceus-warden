@@ -39,6 +39,7 @@ from pydantic import TypeAdapter, ValidationError
 from lynceus import paths
 from lynceus.config import BleBridgeConfig, Config
 from lynceus.kismet import KismetClient
+from lynceus.redact import load_yaml
 from lynceus.setup.models import ApplyReport, ApplyStep, ArgusChoice, ProgressSink
 from lynceus.yaml_duplicates import warn_duplicate_keys
 
@@ -815,7 +816,7 @@ def _existing_mapping(path: Path) -> tuple[dict, str | None]:
     except (OSError, UnicodeDecodeError) as exc:
         return {}, f"could not read {path}: {exc}"
     try:
-        loaded = yaml.safe_load(raw)
+        loaded = load_yaml(raw)
     except (yaml.YAMLError, ValueError) as exc:  # ValueError: an impossible date
         return {}, f"could not parse {path}: {exc}"
     if loaded is None:
