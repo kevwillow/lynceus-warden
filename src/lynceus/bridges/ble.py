@@ -36,7 +36,7 @@ from ..ble_odid import decode_service_data
 from ..config import load_config
 from ..db import Database
 from ..kismet import DeviceObservation, normalize_mac, normalize_uuid
-from ..notify import NullNotifier, build_notifier
+from ..notify import Notifier, NullNotifier, build_notifier
 from ..poller import STATE_KEY_BLE_BRIDGE_SCAN_TS, ClockAnchor, process_observation
 from ..rules import Ruleset, load_ruleset, load_runtime_severity_overrides
 
@@ -197,6 +197,9 @@ def _address_type(device) -> str | None:
 #: reported at the flush.
 MAX_BUFFERED_ADDRESSES = 10_000
 
+#: Flushes a buffered device gets to be stored before it is given up.
+MAX_FLUSH_TRIES = 3
+
 
 @dataclass
 class _BufferEntry:
@@ -226,6 +229,26 @@ class _BufferEntry:
     local_name: str | None = None
     # BlueZ's AddressType for this MAC ("public"/"random"), when bleak gave it.
     address_type: str | None = None
+    # Flushes that failed to store this entry.
+    tries: int = 0
+
+
+class _StopAwareNotifier(Notifier):
+    """Once stop is requested, send nothing and report failure.
+
+    A hanging ntfy would otherwise keep the last flush from storing the rest of
+    its devices before the process exits. The alert stays undelivered in the
+    database, with one attempt used, for a later retry.
+    """
+
+    def __init__(self, notifier, stop_requested: threading.Event) -> None:
+        self._notifier = notifier
+        self._stop_requested = stop_requested
+
+    def send(self, severity, title, message, priority_override=None) -> bool:
+        if self._stop_requested.is_set():
+            return False
+        return self._notifier.send(severity, title, message, priority_override=priority_override)
 
 
 class BleBridge:
@@ -432,12 +455,15 @@ class BleBridge:
             drone_id_prefix=entry.drone_id_prefix,
         )
 
-    def _flush(self, now_ts: int) -> int:
+    def _flush(self, now_ts: int, *, final: bool = False) -> int:
         """Drain the buffer: one process_observation call per buffered MAC.
 
-        Returns the number of observations handed to the pipeline. The buffer is
-        cleared up front so adverts arriving during the flush land in a fresh
-        window.
+        Returns the number of observations the pipeline took. An entry it fails
+        on goes back into the buffer for the next flush, up to MAX_FLUSH_TRIES
+        flushes. If the database is locked, the rest of the window goes back
+        untried: each try would wait for the lock again, and this blocks the
+        event loop. ``final`` is the flush at shutdown, which has no next one, so
+        it tries every entry once.
         """
         if self._dropped_over_cap:
             logger.warning(
@@ -461,8 +487,14 @@ class BleBridge:
         # it per-observation would burn CLOCK_JUMP_MAX_HOLDS inside one flush
         # and re-anchor to the jumped clock immediately.
         clock_trusted = self._clock.is_trusted(now_ts)
+        notifier = _StopAwareNotifier(self.notifier, self._stop_requested)
         count = 0
+        lost = 0
+        locked = False
         for mac, entry in buffered:
+            if locked:
+                self._buffer[mac] = entry
+                continue
             try:
                 obs = self._build_observation(mac, entry)
                 process_observation(
@@ -477,15 +509,25 @@ class BleBridge:
                     admitted_counter=admitted,
                     ruleset=self.ruleset,
                     allowlist=allowlist,
-                    notifier=self.notifier,
+                    notifier=notifier,
                     clock_trusted=clock_trusted,
                     severity_overrides=self.severity_overrides,
                     rule_type_suppression_counter=self._rule_type_suppression_counter,
                 )
             except Exception as exc:
                 logger.warning("BLE flush: process_observation failed for %s: %s", mac, exc)
+                # The message, not the type: a failed alert write is re-raised
+                # as a RuntimeError.
+                locked = not final and "database is locked" in str(exc)
+                entry.tries += 1
+                if final or entry.tries >= MAX_FLUSH_TRIES:
+                    lost += 1
+                else:
+                    self._buffer[mac] = entry
                 continue
             count += 1
+        if lost:
+            logger.error("BLE flush: lost %d device(s) that could not be stored", lost)
         return count
 
     # --- scan loop -------------------------------------------------------
@@ -672,7 +714,7 @@ class BleBridge:
                         except TimeoutError:
                             pass
         finally:
-            self._flush(int(time.time()))  # drain whatever is buffered at shutdown
+            self._flush(int(time.time()), final=True)  # drain the buffer at shutdown
             self.db.close()  # bridge owns its connection lifecycle
 
 
