@@ -541,11 +541,33 @@ def _as_account(box, *args, script=None):
 
 
 def _command(box, account: str, *flags: str) -> str:
-    """The line that tells how to run this as the account that owns the home."""
+    """The line that tells how to run this as the account that owns the home.
+    sudo refuses a number with no account, so setpriv takes it."""
+    if account.startswith("#"):
+        number = account[1:]
+        start = f"sudo setpriv --reuid={number} --regid={number} --clear-groups"
+    else:
+        start = f"sudo -u {account} -H"
     return (
-        f"  sudo -u {_quoted(account)} -H env HOME={_quoted(box.tmp / 'home')} "
+        f"  {start} env HOME={_quoted(box.tmp / 'home')} "
         f"{_quoted(box.install_sh)} --uninstall --user{''.join(' ' + f for f in flags)}\n"
     )
+
+
+@_needs_root
+def test_the_command_printed_for_a_number_runs(open_box):
+    box = open_box
+    mine = box.user_install()
+    _give(box.tmp / "home")
+    r = box.run("--uninstall", "--user", "--purge", script=box.install_sh)
+    line = r.stderr.splitlines()[-1].strip()
+    assert line.startswith("sudo "), r.stderr
+    again = subprocess.run(
+        ["bash", "-c", line.removeprefix("sudo ")], capture_output=True, text=True, timeout=30,
+        env=dict(os.environ, PATH=os.defpath),
+    )
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert not any(path.exists() for path in mine)
 
 
 def _refused(box, r, before):

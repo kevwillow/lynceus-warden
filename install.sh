@@ -485,8 +485,13 @@ refuse_as_another_account() {
     if [[ -e "$home" && ! -O "$home" ]]; then
         uid="$(stat -L -c %u -- "$home")"
         name="$(stat -L -c %U -- "$home")"
-        [[ "$name" != UNKNOWN ]] || name="#$uid"
-        again=(sudo -u "$name" -H env "HOME=$HOME" "$SCRIPT_DIR/install.sh" --uninstall --user)
+        if [[ "$name" == UNKNOWN ]]; then
+            # A number with no account. sudo -u refuses those.
+            again=(sudo setpriv --reuid="$uid" --regid="$(stat -L -c %g -- "$home")" --clear-groups)
+        else
+            again=(sudo -u "$name" -H)
+        fi
+        again+=(env "HOME=$HOME" "$SCRIPT_DIR/install.sh" --uninstall --user)
         [[ "$PURGE" -eq 0 ]] || again+=(--purge)
         [[ "$DRY_RUN" -eq 0 ]] || again+=(--dry-run)
         err "Nothing was removed: $(quoted "$home") belongs to another account. Run this as that account:"
