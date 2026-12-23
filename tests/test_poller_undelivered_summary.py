@@ -81,7 +81,7 @@ def _run(tmp_path, ticks, seen_at, *, down, restart_before=(), step=60):
     config = _config(tmp_path)
     rules = tmp_path / "rules.yaml"
     rules.write_text(
-        "rules:\n  - {name: new, rule_type: new_non_randomized_device, severity: low}\n"
+        "rules:\n  - {name: new, rule_type: watchlist_oui, severity: low, patterns: [\"02:11:22\"]}\n"
     )
     ruleset = load_ruleset(str(rules))
     fixture = tmp_path / "kismet.json"
