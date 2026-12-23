@@ -78,10 +78,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   that need no sign-in.
 - **Alerts are not lost after a crash or a long database lock.** A first-seen
   alert interrupted part way now fires on the next sighting, an alert saved just
-  before a restart is pushed, and its evidence is saved with it.
+  before a restart is pushed if it is less than an hour old, and its evidence is
+  saved with it.
 - `lynceus-bootstrap-kismet`: a `--reset-config` dry run now previews the fresh
   file, and the Kismet signing key is checked before it is used; with
-  `--install`, an unusable installed key is fetched again.
+  `--install`, an unusable installed key is fetched again. If that fails and
+  Kismet is already installed, setup still finishes, but the exit code is 1.
 - `lynceus-export-case` reports a locked, read-only or damaged database in one
   line instead of a traceback.
 - `lynceus-export-case --force` replaces only an unedited case bundle. Before,
@@ -92,21 +94,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **The Bluetooth bridge keeps what it heard.** A device that cannot be stored is
   tried again on the next flush. A locked database costs it nothing; after three
   other failures it is given up. A hanging ntfy no longer costs devices at stop:
-  no push starts more than 3 seconds after the bridge is told to stop.
+  no push starts more than 3 seconds after the bridge is told to stop. With the
+  bridge on and a hanging ntfy, stopping can take up to 20 seconds.
 - A Kismet device reply over 64 MiB (after decompression) is now refused: the
-  poll fails and is retried from the same point, instead of using up memory. If
-  it keeps happening, restart Kismet or clear its device list.
+  poll fails and is retried from the same point, instead of using up memory. One
+  notice tells you to restart Kismet or clear its device list.
 - The "Kismet reachable again" and "allowlist failed to load" notices are tried
   again when ntfy doesn't take them: once per poll, 4 times in all. After that
   the log says you were not told.
-- A Kismet reply over the size limit now sends one notice, which says to restart
-  Kismet or clear its device list.
 - Shadow rule counts no longer lose hits when the poller and the Bluetooth bridge
   count at the same time.
-- The GPS switch is now checked in the same step as the write.
+- The GPS switch is now checked in the same step as the write. Once you turn it
+  off, no new sighting is stored with a position.
 - **Services starting together after an update no longer damage the database.** Two
   of them could run the same upgrade at once and lose a table, column or index,
-  or fail to start. Now one upgrades and the others wait.
+  or fail to start. Now one upgrades and the others wait. A database that was
+  already damaged is not repaired.
 - The web page, `lynceus-seed-watchlist` and the Argus import adding the same
   watchlist pattern at once now store one row. Two imports of the same file at
   once no longer report row errors.
@@ -122,8 +125,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   system uninstall; when only data folders are left it asks for `--system`.
   With a user install there too, it asks for `--user` or `--system`.
 - **The system uninstall stops if Lynceus is still running**, because a running
-  Lynceus writes in the folders it deletes. A removal or `systemctl` command
-  that fails is named at the end, with exit code 1. A masked unit is removed.
+  Lynceus writes in the folders it deletes. Lynceus commands started as root are
+  not noticed. A removal or `systemctl` command that fails is named at the end,
+  with exit code 1. A masked unit is removed.
 - **`useradd` in `install.sh` and the manual steps** now always makes the
   `lynceus` group.
 - **The permissions fix in `docs/DEPLOYMENT.md`** no longer locks the service

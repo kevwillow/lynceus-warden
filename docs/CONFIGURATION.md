@@ -389,7 +389,7 @@ Mutation endpoints (POST, redirect on success):
 | `/alerts/{id}/allowlist/remove` | Reverse a prior allowlist promotion. |
 | `/alerts/bulk-ack` | Acknowledge a list of alert IDs (form field `alert_ids`, capped at 1000). |
 | `/alerts/ack-all-visible` | Acknowledge everything matching the current `/alerts` filter (capped at 1000; the cap is enforced via a count read before any write). |
-| `/allowlist/add` | Add a single allowlist entry (`pattern`, `pattern_type`, optional `note`). Validated against the seven supported `pattern_type` values. |
+| `/allowlist/add` | Add a single allowlist entry (`pattern`, `pattern_type`, optional `note`). Validated against the eight supported `pattern_type` values. A pattern may not hold control characters or line breaks. An `ssid` pattern may be 32 bytes at most, or 128 if it contains a backslash. A note may be 500 characters at most. |
 | `/allowlist/bulk_remove` | Remove a list of allowlist entries by composite key (`pattern_type` + `pattern`). |
 | `/presence/config` | Save the home presence setup. |
 | `/presence/arm`, `/presence/disarm`, `/presence/resume` | Arm or disarm now, or go back to the schedule. |

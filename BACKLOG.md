@@ -1753,6 +1753,17 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
 - **`install.sh --system` and an uninstall can run at once** (X8 11), and both report success. There is
   no lock.
 
+## Final check 2026-12-22: not fixed
+
+- **Two lines in `docs/PROJECT_STATUS.md` are untrue**: "No Kismet-died ntfy alert" and "No retry
+  policy on transient Kismet failures". Its deferred list still names the alert too.
+- **Only tests use the half of `capture_evidence` that writes a row** (`evidence.py`, called with an
+  alert id). The poller passes `None` and saves the row with the alert.
+- **Does the real Kismet's `last-time` reply hold a device seen in the same second as the last poll?**
+  Not settled. If it does not, that device could be missed. Check on a rig.
+- **`test_apply_stream_reports_a_cancelled_apply_instead_of_going_silent` can fail under heavy load**:
+  the apply finishes before the cancel reaches it ("completed" in place of "failed").
+
 ## Full export and GPS with every sighting (2026-12-21)
 
 - **Does Kismet ever put the device's own position in `kismet.common.location.last`?** A drone that

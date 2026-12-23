@@ -74,6 +74,9 @@ Actions:
   --uninstall   Reverse an install. Combine with --user or --system to
                 pick the scope; defaults to --user when not root,
                 --system when root (same euid rule as install).
+                With --system it stops while a process of the lynceus
+                account is running. Lynceus commands started as root
+                are not noticed.
 
 Scopes (apply to BOTH install and uninstall):
   --user        Per-user scope. Venv at ~/.local/share/lynceus/.venv,

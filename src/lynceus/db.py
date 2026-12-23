@@ -2032,7 +2032,6 @@ class Database:
             with self._conn:
                 return insert()
 
-
     def _insert_alert_row(
         self,
         *,
