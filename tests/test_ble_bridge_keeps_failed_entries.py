@@ -102,12 +102,12 @@ def _hold_lock(tmp_path, seconds):
     return proc
 
 
-def _fail_for(monkeypatch, bridge, mac):
-    """Storing this one device always fails."""
+def _fail_for(monkeypatch, bridge, *macs):
+    """Storing these devices always fails."""
     real = bridge.db.upsert_device
 
     def upsert(**kwargs):
-        if kwargs["mac"] == mac:
+        if kwargs["mac"] in macs:
             raise ValueError("cannot store this one")
         return real(**kwargs)
 
@@ -186,11 +186,78 @@ def test_a_lock_at_the_alert_write_also_holds_the_rest_of_the_window(tmp_path, m
 
     assert _flush(bridge) == 0
     assert list(bridge._buffer) == MACS[:2]
-    assert (bridge._buffer[MACS[0]].tries, bridge._buffer[MACS[1]].tries) == (1, 0)
+    assert (bridge._buffer[MACS[0]].tries, bridge._buffer[MACS[1]].tries) == (0, 0)
     assert _devices(tmp_path) == [MACS[0]]
     assert _flush(bridge) == 2
     holders[0].wait(timeout=10)
     assert _alert_macs(tmp_path) == MACS[:2]
+    bridge.db.close()
+
+
+def test_a_device_behind_a_lock_of_eight_windows_is_still_stored(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(ble, "MAX_BUFFERED_ADDRESSES", 3)
+    bridge = _bridge(tmp_path)
+    # The same lock, with a shorter wait in each window.
+    bridge.db._conn.execute("PRAGMA busy_timeout = 100")
+    for mac in MACS[:3]:
+        _hear(bridge, mac)
+    holder = _hold_lock(tmp_path, 60.0)
+
+    for _ in range(8):
+        assert _flush(bridge) == 0
+        _hear(bridge, MACS[3])  # past the cap
+        assert list(bridge._buffer) == MACS[:3]
+    assert _errors(caplog) == []
+    holder.kill()
+    holder.wait(timeout=10)
+
+    assert _flush(bridge) == 3
+    assert _devices(tmp_path) == MACS[:3]
+    bridge.db.close()
+
+
+@pytest.mark.parametrize("text", ["database is busy", "database table is locked"])
+def test_the_other_lock_messages_also_hold_the_rest_of_the_window(tmp_path, monkeypatch, text):
+    bridge = _bridge(tmp_path)
+    _hear(bridge, MACS[0])
+    _hear(bridge, MACS[1])
+
+    def upsert(**kwargs):
+        raise sqlite3.OperationalError(text)
+
+    monkeypatch.setattr(bridge.db, "upsert_device", upsert)
+    _flush(bridge)
+
+    assert [entry.tries for entry in bridge._buffer.values()] == [0, 0]
+    assert _devices(tmp_path) == []
+    bridge.db.close()
+
+
+def test_a_rule_named_like_a_lock_does_not_make_an_error_a_lock(tmp_path, monkeypatch, caplog):
+    """The wrapped alert error carries the rule name."""
+    bridge = _bridge(tmp_path)
+    bridge.ruleset = Ruleset(
+        rules=[
+            Rule(name="blocked devices", rule_type="new_non_randomized_device", severity="low")
+        ]
+    )
+    _hear(bridge, MACS[0])
+    real = bridge.db.add_alert_if_none_since
+
+    def add(**kwargs):
+        if kwargs["mac"] == MACS[0]:
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(**kwargs)
+
+    monkeypatch.setattr(bridge.db, "add_alert_if_none_since", add)
+    _flush(bridge)
+    _hear(bridge, MACS[1])
+    _flush(bridge)
+    _flush(bridge)
+
+    assert bridge._buffer == {}
+    assert len(_errors(caplog)) == 1 and "lost 1 device(s)" in _errors(caplog)[0]
+    assert _alert_macs(tmp_path) == [MACS[1]]
     bridge.db.close()
 
 
@@ -244,15 +311,15 @@ def test_entries_put_back_merge_new_adverts_and_count_towards_the_cap(tmp_path, 
 
 def test_the_final_flush_says_how_many_devices_it_lost(tmp_path, monkeypatch, caplog):
     bridge = _bridge(tmp_path)
-    _fail_for(monkeypatch, bridge, MACS[0])
-    _hear(bridge, MACS[0])
-    _hear(bridge, MACS[1])
+    _fail_for(monkeypatch, bridge, MACS[0], MACS[1])
+    for mac in MACS[:3]:
+        _hear(bridge, mac)
 
     bridge.stop()
     asyncio.run(bridge.run())
 
-    assert len(_errors(caplog)) == 1 and "lost 1 device(s)" in _errors(caplog)[0]
-    assert _devices(tmp_path) == [MACS[1]]
+    assert len(_errors(caplog)) == 1 and "lost 2 device(s)" in _errors(caplog)[0]
+    assert _devices(tmp_path) == [MACS[2]]
 
 
 def test_the_final_flush_still_tries_the_devices_after_a_lock(tmp_path, caplog):
@@ -498,6 +565,7 @@ def test_a_watchful_escalation_in_the_last_window_is_pushed_at_stop(tmp_path):
     asyncio.run(bridge.run())
 
     assert [title for _, title, _ in bridge.notifier.calls] == ["lynceus: watchful escalation"]
+    assert bridge.notifier.priority_overrides == [4]
 
 
 def test_a_watchful_escalation_held_back_at_stop_is_sent_when_the_device_is_next_seen(tmp_path):

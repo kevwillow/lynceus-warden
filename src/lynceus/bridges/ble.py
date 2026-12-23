@@ -197,7 +197,7 @@ def _address_type(device) -> str | None:
 #: reported at the flush.
 MAX_BUFFERED_ADDRESSES = 10_000
 
-#: Flushes a buffered device gets to be stored before it is given up.
+#: Failed flushes, lock errors apart, before a buffered device is given up.
 MAX_FLUSH_TRIES = 3
 
 #: How long after stop() the bridge may still start a push.
@@ -232,7 +232,7 @@ class _BufferEntry:
     local_name: str | None = None
     # BlueZ's AddressType for this MAC ("public"/"random"), when bleak gave it.
     address_type: str | None = None
-    # Flushes that failed to store this entry.
+    # Flushes that failed to store this entry, lock errors apart.
     tries: int = 0
 
 
@@ -466,11 +466,12 @@ class BleBridge:
         """Drain the buffer: one process_observation call per buffered MAC.
 
         Returns the number of observations the pipeline took. An entry it fails
-        on goes back into the buffer for the next flush, up to MAX_FLUSH_TRIES
-        flushes. If the database is locked, the rest of the window goes back
-        untried: each try would wait for the lock again, and this blocks the
-        event loop. ``final`` is the flush at shutdown, which has no next one, so
-        it tries every entry once.
+        on goes back into the buffer for the next flush, and is given up after
+        MAX_FLUSH_TRIES failures. A locked database is not the entry's fault, so
+        it does not count, and the rest of the window goes back untried: each try
+        would wait for the lock again, and this blocks the event loop. ``final``
+        is the flush at shutdown, which has no next one, so it tries every entry
+        once.
         """
         if self._dropped_over_cap:
             logger.warning(
@@ -523,10 +524,12 @@ class BleBridge:
                 )
             except Exception as exc:
                 logger.warning("BLE flush: process_observation failed for %s: %s", mac, exc)
-                # The message, not the type: a failed alert write is re-raised
-                # as a RuntimeError.
-                locked = not final and "database is locked" in str(exc)
-                entry.tries += 1
+                # A failed alert write is re-raised as a RuntimeError whose text
+                # holds the rule name, so ask about the error under it.
+                contention = Database._is_lock_contention(exc.__cause__ or exc)
+                locked = not final and contention
+                if not contention:
+                    entry.tries += 1
                 if final or entry.tries >= MAX_FLUSH_TRIES:
                     lost += 1
                 else:
