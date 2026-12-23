@@ -1782,18 +1782,18 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
   scanner's. Unmeasured; check on a rig with a Remote ID drone before relying on one of those rows.
 - **`/export.zip` holds the web UI's database lock while it builds.** 4 to 9 seconds at the row cap on
   a desktop, unmeasured on a Pi. Other pages wait; the daemon does not.
-- **`lynceus-export-all --force`: if the new export cannot be moved into place and the old one cannot
-  be moved back, the cleanup deletes the old one.** This also happens when another process takes the
-  name mid-swap (`export_all.write_directory`).
-- **`lynceus-export-all --force`: an empty folder added inside an export is not noticed**, and is
-  deleted with it (`export_all._is_our_bundle`).
-- **`lynceus-export-all` ends in a traceback** on a database with a damaged schema page
-  (`UnicodeDecodeError`) and on one in a folder the user cannot enter (`PermissionError`)
-  (`cli/export_all.py`).
-- **`lynceus-export-case`: a wrong kind of value in a healthy database**, such as text in `alerts.ts`
-  or infinity in `sightings.ts`, still ends in a traceback (`casefile/query.py`, `db.py`).
 - **The settings page shows a future-dated position as the newest** without the clock warning that the
   exports give.
+- **Two quick Ctrl+C during `lynceus-export-all --force` can leave a hidden folder** with the new
+  copy, or nothing, in it, and no line says so. The export under the name stays whole.
+- **An earlier export with a read-only `data` folder is replaced, but its files stay** in the
+  hidden folder (`export_all.write_directory`).
+- **`--db` pointing at a named pipe hangs** both export commands.
+- **A refused full export leaves the empty `--out` folders it made.**
+- **`lynceus-export-case --force` replaces an empty folder that appears mid-swap**
+  (`casefile/bundle._is_free`, on purpose today).
+- **`/export.zip` and the case file route answer a bare 500 on a damaged database file.**
+- **A line break in `--out` or `--db` gives more than one error line.**
 
 ## Home presence (2026-12-20): measured on hardware, not yet
 
