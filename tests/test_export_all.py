@@ -5,12 +5,15 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 import os
 import shutil
 import signal
 import sqlite3
+import sys
 import tempfile
 import time
+import traceback
 import zipfile
 from pathlib import Path
 
@@ -425,3 +428,377 @@ def test_readme_warns_about_spreadsheets_and_withheld_evidence(db):
     readme = " ".join(_build(db, now_ts=NOW)["README.txt"].decode().split())
     assert "set every column to text" in readme
     assert "marked do not publish" in readme
+
+
+# --- the swap never loses the earlier export ---------------------------------
+
+
+def _tree(root):
+    """Every path under ``root`` with its bytes, or a link's target."""
+    out = {}
+    for p in [root, *sorted(root.rglob("*"))]:
+        if p.is_symlink():
+            out[p.relative_to(root)] = ("link", os.readlink(p))
+        else:
+            out[p.relative_to(root)] = p.read_bytes() if p.is_file() else "dir"
+    return out
+
+
+def _earlier(db, tmp_path):
+    out = tmp_path / "out"
+    root, _ = export_all.write_directory(db, out, now_ts=NOW)
+    db.insert_sighting(A, T0 + 3 * DAY, -40, None, "default")  # the new one differs
+    return out, root, _tree(root)
+
+
+def _fail_renames(monkeypatch, *which, error=OSError, after=False):
+    """The n-th Path.rename calls raise ``error``, before or after renaming."""
+    real, calls = Path.rename, []
+
+    def rename(self, target):
+        calls.append(target)
+        hit = len(calls) in which
+        if hit and not after:
+            raise error("planted")
+        result = real(self, target)
+        if hit:
+            raise error("planted")
+        return result
+
+    monkeypatch.setattr(Path, "rename", rename)
+
+
+def _kept(out):
+    (work,) = [p for p in out.iterdir() if p.name.startswith(".")]
+    return work
+
+
+def _force(tmp_path, out):
+    try:
+        return cli.main(["--db", str(tmp_path / "x.db"), "--out", str(out), "--force"])
+    except (KeyboardInterrupt, SystemExit) as exc:  # would end the whole pytest run
+        pytest.fail(f"the command did not handle {exc!r}")
+
+
+def _cli_day(monkeypatch):
+    monkeypatch.setattr(cli.time, "time", lambda: NOW)
+
+
+@pytest.mark.parametrize("which", [(1,), (2,)])
+def test_one_failed_rename_leaves_the_earlier_export_in_place(
+    db, tmp_path, monkeypatch, capsys, which
+):
+    out, root, before = _earlier(db, tmp_path)
+    _cli_day(monkeypatch)
+    _fail_renames(monkeypatch, *which)
+    assert _force(tmp_path, out) == 1
+    assert _tree(root) == before
+    assert [p.name for p in out.iterdir()] == [root.name]
+    assert capsys.readouterr().err.count("\n") == 1
+
+
+def test_when_the_way_back_fails_too_the_earlier_export_is_kept_and_named(
+    db, tmp_path, monkeypatch, capsys
+):
+    out, root, before = _earlier(db, tmp_path)
+    _cli_day(monkeypatch)
+    _fail_renames(monkeypatch, 2, 3)
+    assert _force(tmp_path, out) == 1
+    err = capsys.readouterr().err
+    work = _kept(out)
+    assert err.count("\n") == 1 and str(work / "old") in err
+    assert _tree(work / "old") == before
+    assert [p.name for p in work.iterdir()] == ["old"]  # no half-finished new one
+    assert work.stat().st_mode & 0o777 == 0o700
+    assert (work / "old").stat().st_mode & 0o777 == 0o700
+    assert not os.path.lexists(root)  # our own stand-in folder is gone
+
+
+def _theirs(kind, root, tmp_path):
+    if kind == "file":
+        root.write_text("theirs")
+    elif kind == "link":
+        (tmp_path / "elsewhere").mkdir()
+        root.symlink_to(tmp_path / "elsewhere")
+    else:
+        root.mkdir()
+        if kind == "folder":
+            (root / "theirs.txt").write_text("theirs")
+
+
+@pytest.mark.parametrize("kind", ["file", "folder", "empty", "link"])
+def test_a_name_taken_mid_swap_is_left_alone_and_nothing_is_lost(
+    db, tmp_path, monkeypatch, capsys, kind
+):
+    out, root, before = _earlier(db, tmp_path)
+    _cli_day(monkeypatch)
+    real, seen = Path.rename, []
+
+    def rename(self, target):
+        result = real(self, target)
+        if not seen:  # the earlier export has just been moved aside
+            seen.append(True)
+            _theirs(kind, root, tmp_path)
+            seen.append((_tree(root), os.lstat(root).st_ino))
+        return result
+
+    monkeypatch.setattr(Path, "rename", rename)
+    assert _force(tmp_path, out) == 1
+    assert (_tree(root), os.lstat(root).st_ino) == seen[1]
+    assert _tree(_kept(out) / "old") == before
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and str(_kept(out) / "old") in err
+
+
+def test_an_export_edited_while_the_new_one_was_built_is_not_deleted(
+    db, tmp_path, monkeypatch, capsys
+):
+    out, root, _ = _earlier(db, tmp_path)
+    _cli_day(monkeypatch)
+    real = export_all._write_bundle
+
+    def slow(*a, **k):
+        (root / "my-notes.txt").write_text("added during the export")
+        return real(*a, **k)
+
+    monkeypatch.setattr(export_all, "_write_bundle", slow)
+    assert _force(tmp_path, out) == 1
+    assert (root / "my-notes.txt").read_text() == "added during the export"
+    assert [p.name for p in out.iterdir()] == [root.name]
+    assert "not an unmodified lynceus export" in capsys.readouterr().err
+
+
+def test_an_export_that_appears_without_force_is_not_replaced(db, tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    real = export_all._write_bundle
+    root = out / export_all.bundle_name(NOW)
+
+    def slow(*a, **k):
+        root.mkdir()
+        (root / "theirs.txt").write_text("theirs")
+        return real(*a, **k)
+
+    monkeypatch.setattr(export_all, "_write_bundle", slow)
+    with pytest.raises(OSError):
+        export_all.write_directory(db, out, now_ts=NOW)
+    assert (root / "theirs.txt").read_text() == "theirs"
+    assert [p.name for p in out.iterdir()] == [root.name]
+
+
+#: Every step of the swap: each rename, and the mkdir that holds the name.
+_STEPS = [(op, n, after) for op, n in (("rename", 1), ("mkdir", 1), ("rename", 2))
+          for after in (False, True)]
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize(("op", "n", "after"), _STEPS)
+def test_a_signal_at_each_step_of_the_swap_loses_nothing(
+    db, tmp_path, monkeypatch, capsys, signum, op, n, after
+):
+    out, root, before = _earlier(db, tmp_path)
+    _cli_day(monkeypatch)
+    real, calls = getattr(Path, op), []
+
+    def step(self, *a, **k):
+        # Only the swap's own calls, not the ones that build the new export.
+        if not (op == "rename" or self == root):
+            return real(self, *a, **k)
+        calls.append(self)
+        if len(calls) == n and not after:
+            os.kill(os.getpid(), signum)
+            time.sleep(1)
+        result = real(self, *a, **k)
+        if len(calls) == n and after:
+            os.kill(os.getpid(), signum)
+            time.sleep(1)
+        return result
+
+    monkeypatch.setattr(Path, op, step)
+    # The way back works, so the signal ends the command as it always has.
+    with pytest.raises((KeyboardInterrupt, SystemExit)) as exc:
+        cli.main(["--db", str(tmp_path / "x.db"), "--out", str(out), "--force"])
+    if signum == signal.SIGTERM:
+        assert exc.value.code == 128 + signum
+    else:
+        assert exc.type is KeyboardInterrupt
+    if (op, n, after) == ("rename", 2, True):  # the new one is already in place
+        assert _tree(root) != before and export_all._is_our_bundle(root)
+    else:
+        assert _tree(root) == before
+    assert [p.name for p in out.iterdir()] == [root.name]
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_a_signal_when_the_way_back_fails_still_says_where_the_export_is(
+    db, tmp_path, monkeypatch, capsys, signum
+):
+    out, root, before = _earlier(db, tmp_path)
+    _cli_day(monkeypatch)
+    real, calls = Path.rename, []
+
+    def rename(self, target):
+        calls.append(target)
+        if len(calls) == 2:
+            os.kill(os.getpid(), signum)
+            time.sleep(1)
+        if len(calls) == 3:
+            raise OSError("planted")
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    assert _force(tmp_path, out) == 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "interrupted" in err
+    assert str(_kept(out) / "old") in err
+    assert _tree(_kept(out) / "old") == before
+
+
+@pytest.mark.parametrize("error", [OSError, KeyboardInterrupt, SystemExit])
+def test_a_cleanup_that_fails_halfway_keeps_the_earlier_export(db, tmp_path, monkeypatch, error):
+    out, root, before = _earlier(db, tmp_path)
+    _fail_renames(monkeypatch, 2, 3)
+    real, hits = shutil.rmtree, []
+
+    def halfway(path, **kw):
+        hits.append(path)
+        if len(hits) == 1:
+            next(p for p in Path(path).rglob("*.csv")).unlink()
+            if error is not OSError:  # rmtree itself swallows OSError
+                raise error
+            return None
+        return real(path, **kw)
+
+    monkeypatch.setattr(export_all.shutil, "rmtree", halfway)
+    with pytest.raises(BaseException) as exc:  # noqa: B017, PT011
+        export_all.write_directory(db, out, now_ts=NOW, overwrite=True)
+    assert isinstance(exc.value, OSError)
+    assert _tree(_kept(out) / "old") == before
+    assert str(_kept(out) / "old") in str(exc.value)
+
+
+@pytest.mark.parametrize("extra", ["empty", "data/empty", "a/b"])
+def test_force_keeps_a_folder_someone_added_inside_an_export(db, tmp_path, capsys, extra):
+    out, root = _out(tmp_path)
+    (root / extra).mkdir(parents=True)
+    assert _force(tmp_path, out) == 1
+    assert (root / extra).is_dir()
+    assert "not an unmodified lynceus export" in capsys.readouterr().err
+
+
+# --- failures are one line ----------------------------------------------------
+
+
+def _one_line(args, capsys):
+    assert cli.main(args) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("lynceus-export-all: ") and err.count("\n") == 1, err
+    return err
+
+
+def test_a_damaged_schema_page_is_one_line(db, tmp_path, capsys):
+    """SQLite quotes the damaged text in its error, which Python then cannot decode."""
+    db.close()
+    path = tmp_path / "x.db"
+    data = bytearray(path.read_bytes())
+    data[data.rindex(b"CREATE TABLE schema_migrations") + 7] = 0xFF
+    path.write_bytes(data)
+    out = tmp_path / "out"
+    err = _one_line(["--db", str(path), "--out", str(out)], capsys)
+    assert str(path) in err and "restore" in err
+    assert not out.exists()
+
+
+def _main_as_nobody(args):
+    """Run the command in a child that has given up root, which may open any folder.
+
+    A fork, because nobody may not be able to read the virtualenv.
+    """
+    read, write = os.pipe()
+    pid = os.fork()
+    if pid == 0:  # pragma: no cover
+        code = 70
+        try:
+            os.dup2(write, 2)
+            sys.stderr = os.fdopen(2, "w")
+            if os.geteuid() == 0:
+                os.setgroups([])
+                os.setgid(65534)
+                os.setuid(65534)
+            code = cli.main(args)
+        except BaseException:
+            traceback.print_exc()
+        finally:
+            sys.stderr.flush()
+            os._exit(code)
+    os.close(write)
+    with os.fdopen(read) as fh:
+        err = fh.read()
+    return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), err
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs POSIX folder modes")
+@pytest.mark.parametrize("which", ["database folder", "out folder", "above the out folder"])
+def test_a_folder_it_may_not_open_is_one_line(db, tmp_path, which):
+    db.close()
+    base = Path(tempfile.mkdtemp())  # pytest's own folders are closed to other users
+    closed = base / ("db" if which == "database folder" else "closed")
+    try:
+        base.chmod(0o755)
+        (base / "db").mkdir()
+        (base / "db").chmod(0o777)
+        shutil.copy(tmp_path / "x.db", base / "db" / "x.db")
+        (base / "db" / "x.db").chmod(0o666)
+        closed.mkdir(exist_ok=True)
+        closed.chmod(0)
+        out = {"database folder": base, "out folder": closed}.get(which, closed / "out")
+        code, err = _main_as_nobody(["--db", str(base / "db" / "x.db"), "--out", str(out)])
+        assert code == 1, err
+        assert err.startswith("lynceus-export-all: ") and err.count("\n") == 1, err
+        assert str(closed) in err and "may" in err
+        closed.chmod(0o755)
+        assert not list(base.rglob("*lynceus-export*"))
+    finally:
+        closed.chmod(0o755)
+        shutil.rmtree(base)
+
+
+_BAD_TIMES = [
+    ("devices", "first_seen", "devices"),
+    ("devices", "last_seen", "devices"),
+    ("sightings", "ts", "sightings"),
+    ("alerts", "ts", "alerts"),
+    ("alerts", "note_updated_at", "alerts"),
+    ("alerts", "notified_at", "alerts"),
+]
+
+
+def _spoil(path, table, column, value):
+    conn = sqlite3.connect(path)
+    conn.execute(
+        f"UPDATE {table} SET {column} = ? WHERE rowid = (SELECT MIN(rowid) FROM {table})",
+        (value,),
+    )
+    conn.commit()
+    conn.close()
+
+
+@pytest.mark.parametrize("value", ["yesterday", math.inf])
+@pytest.mark.parametrize(("table", "column", "named"), _BAD_TIMES)
+def test_a_time_that_is_not_a_number_is_one_line(
+    db, tmp_path, capsys, table, column, named, value
+):
+    _spoil(tmp_path / "x.db", table, column, value)
+    out = tmp_path / "out"
+    err = _one_line(["--db", str(tmp_path / "x.db"), "--out", str(out)], capsys)
+    assert f"table {named}" in err and f"column {column}" in err
+    assert list(out.iterdir()) == []
+
+
+@pytest.mark.parametrize("value", ["yesterday", math.inf])
+def test_the_web_export_says_what_is_wrong(web, value):
+    db_path = web.app.state.db._path
+    _spoil(db_path, "sightings", "ts", value)
+    r = web.get("/export.zip")
+    assert r.status_code == 500
+    assert r.headers["content-type"].startswith("text/html")
+    assert "column ts" in r.text and "content-disposition" not in r.headers

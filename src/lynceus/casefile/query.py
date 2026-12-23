@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from fastapi import HTTPException
+
 from ..kismet import normalize_mac
 from ..retention import STATE_KEY_LAST_SIGHTINGS_PRUNE
 
@@ -85,6 +87,66 @@ PUBLISHED_EVIDENCE_FIELDS = (
     "kismet.device.base.frequency",
     "kismet.device.base.crypt",
 )
+
+
+class BadValue(HTTPException):
+    """A number column holds something that is not a number.
+
+    An ``HTTPException`` so that the web page shows the message instead of a
+    bare server error.
+    """
+
+    def __init__(self, table: str, row, column: str) -> None:
+        super().__init__(
+            500,
+            "The database holds a value that is not a usable number: "
+            f"table {table}, row {' '.join(str(row).split())}, column {column}. "
+            "Nothing was exported. Fix or delete that row, then export again.",
+        )
+
+    def __str__(self) -> str:
+        return self.detail
+
+
+_IN_WINDOW = "(:since IS NULL OR ts >= :since) AND (:until IS NULL OR ts <= :until)"
+
+#: Every number column a case file reads: table, the column that names a row,
+#: the columns, and which rows.
+_NUMBER_COLUMNS = (
+    ("devices", "mac", ("first_seen", "last_seen", "sighting_count"), "mac = :mac"),
+    (
+        "sightings",
+        "id",
+        ("ts", "rssi", "gps_lat", "gps_lon", "gps_alt"),
+        f"mac = :mac AND {_IN_WINDOW}",
+    ),
+    ("alerts", "id", ("ts", "matched_watchlist_id"), f"mac = :mac AND {_IN_WINDOW}"),
+    (
+        "evidence_snapshots",
+        "id",
+        ("captured_at", "gps_lat", "gps_lon", "gps_alt", "gps_captured_at"),
+        f"alert_id IN (SELECT id FROM alerts WHERE mac = :mac AND {_IN_WINDOW})"
+        " AND NOT COALESCE(do_not_publish, 0)",
+    ),
+)
+
+
+def _check_numbers(conn, mac: str, since_ts, until_ts) -> None:
+    """Raise ``BadValue`` for text, a blob or infinity in a number column.
+
+    SQLite stores any of them in any column. They end in a traceback further on,
+    or worse, in a wrong document: text rounds to 0.0 as a position.
+    """
+    params = {"mac": mac, "since": since_ts, "until": until_ts}
+    for table, key, columns, where in _NUMBER_COLUMNS:
+        for column in columns:
+            bad = conn.execute(
+                f"SELECT {key} FROM {table} WHERE ({where}) AND "
+                f"(typeof({column}) IN ('text', 'blob') OR abs({column}) = 9e999) LIMIT 1",
+                params,
+            ).fetchone()
+            if bad is not None:
+                raise BadValue(table, bad[0], column)
 
 
 @dataclass
@@ -160,7 +222,8 @@ def build_case_file(
     # One moment for every query: the daemon writes while this runs, and a
     # position with no matching sighting, or counts that do not add up, would
     # go out under a manifest that vouches for them.
-    with db.unit(readonly=True):
+    with db.unit(readonly=True) as conn:
+        _check_numbers(conn, normalize_mac(mac), since_ts, until_ts)
         return _build_case_file(
             db,
             mac,
@@ -269,6 +332,10 @@ def _build_case_file(db, mac, *, now_ts, since_ts, until_ts, sighting_limit, con
 
     retention_days, retention_known = _retention_days(config)
     last_prune = db.get_state(STATE_KEY_LAST_SIGHTINGS_PRUNE)
+    try:
+        last_prune_ts = int(last_prune) if last_prune else None
+    except ValueError:
+        raise BadValue("poller_state", STATE_KEY_LAST_SIGHTINGS_PRUNE, "value") from None
 
     window = {
         "since_ts": since_ts,
@@ -289,7 +356,7 @@ def _build_case_file(db, mac, *, now_ts, since_ts, until_ts, sighting_limit, con
         "sightings_retention_days": retention_days,
         "sightings_retention_known": retention_known,
         "evidence_retention_days": _evidence_retention_days(config),
-        "last_sightings_prune_ts": int(last_prune) if last_prune else None,
+        "last_sightings_prune_ts": last_prune_ts,
         "schema_version": db.healthcheck()["schema_version"],
         "generated_at_ts": now_ts,
         # Only a wrong clock dates a record later than the file that holds it.

@@ -12,12 +12,14 @@ database is. The web download has to be built in memory, so it has two caps.
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import hashlib
 import io
 import json
 import os
 import shutil
+import sys
 import tempfile
 import zipfile
 from datetime import UTC, datetime
@@ -25,6 +27,7 @@ from pathlib import Path
 
 from . import __version__
 from .casefile.manifest import manifest_from_hashes
+from .casefile.query import BadValue
 from .csv_safety import csv_safe_cell
 from .db import Database, export_query
 
@@ -67,6 +70,15 @@ class ExportTooLarge(Exception):
     pass
 
 
+class OldExportKept(OSError):
+    """The swap failed and the earlier export could not go back to its name."""
+
+    def __init__(self, kept: Path, why: BaseException | None) -> None:
+        # A signal has no text of its own worth printing.
+        reason = str(why) if isinstance(why, Exception) else "interrupted"
+        super().__init__(f"{reason}. The earlier export is whole in {kept}")
+
+
 class _HashingWriter:
     """Encodes, hashes and counts what passes through to a binary file."""
 
@@ -96,7 +108,15 @@ def _utc(ts) -> str:
     return datetime.fromtimestamp(int(ts), tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _write_csv(out, cursor) -> int:
+def _bad_time(table: str, row, column: str) -> BadValue:
+    """Name the stored value behind a time that would not convert."""
+    who = row["id"] if table != "devices" else row["mac"]
+    if column in ("exported_first", "exported_last"):  # summed up from sightings
+        return BadValue("sightings", f"of device {who}", "ts")
+    return BadValue(table, who, column)
+
+
+def _write_csv(out, cursor, table: str) -> int:
     columns = [d[0] for d in cursor.description]
     writer = csv.writer(out, lineterminator="\n")
     header: list[str] = []
@@ -109,7 +129,10 @@ def _write_csv(out, cursor) -> int:
         for c, value in zip(columns, row, strict=True):
             cells.append(csv_safe_cell(value))
             if c in _UTC_COLUMNS:
-                cells.append(_utc(value))
+                try:
+                    cells.append(_utc(value))
+                except (ValueError, TypeError, OverflowError, OSError):
+                    raise _bad_time(table, row, c) from None
         writer.writerow(cells)
         n += 1
     return n
@@ -205,7 +228,7 @@ def _write_bundle(db, open_file, *, now_ts, since_ts, until_ts, max_bytes=None) 
             with open_file(name) as fh:
                 out = _HashingWriter(fh, budget)
                 cursor = conn.execute(*export_query(table, since_ts, until_ts))
-                counts[table] = _write_csv(out, cursor)
+                counts[table] = _write_csv(out, cursor, table)
             hashes[name] = out.entry()
         future = 0
         for table in ("sightings", "alerts"):
@@ -261,8 +284,11 @@ def _is_our_bundle(root: Path) -> bool:
     """True only when the directory holds one of these exports, unedited."""
     if root.is_symlink() or not root.is_dir():
         return False
-    found = {str(p.relative_to(root)) for p in root.rglob("*") if not p.is_dir() or p.is_symlink()}
-    if found != _FILES | {MANIFEST_NAME}:
+    entries = list(root.rglob("*"))
+    if any(p.is_symlink() for p in entries):
+        return False
+    # Folders count too: one somebody added would be deleted along with the rest.
+    if {p.relative_to(root).as_posix() for p in entries} != _FILES | {MANIFEST_NAME, "data"}:
         return False
     try:
         manifest = json.loads((root / MANIFEST_NAME).read_text(encoding="utf-8"))
@@ -279,6 +305,34 @@ def _is_our_bundle(root: Path) -> bool:
         return False
 
 
+def _move_to_free_name(src: Path, dst: Path) -> None:
+    """Rename ``src`` to ``dst``, but only if nothing is there.
+
+    A plain rename replaces an empty folder, so the name is taken with mkdir
+    first. Windows refuses to replace anything, so it needs no help.
+    """
+    if os.name == "nt":
+        src.rename(dst)
+        return
+    try:
+        # Inside the try, so a signal right after it still removes the folder.
+        dst.mkdir(mode=0o700)
+        src.rename(dst)
+    except FileExistsError:
+        raise  # somebody else's, so leave it
+    except BaseException:
+        with contextlib.suppress(OSError):
+            dst.rmdir()  # only goes if it is still empty
+        raise
+
+
+def _is_at(path: Path, what: os.stat_result) -> bool:
+    try:
+        return os.path.samestat(os.lstat(path), what)
+    except OSError:
+        return False
+
+
 def write_directory(
     db: Database,
     out_dir,
@@ -291,9 +345,12 @@ def write_directory(
     """Write the bundle under ``out_dir``; return its directory and digest.
 
     Built beside its final name and moved into place whole, so a full disk
-    leaves no half-written export and an earlier one survives until the new one
-    is complete. ``overwrite`` replaces an earlier export and nothing else: a
-    directory holding any other file is refused.
+    leaves no half-written export. ``overwrite`` replaces an earlier export and
+    nothing else: a directory holding any other file or folder is refused.
+
+    The earlier export is deleted only once the new one stands under its final
+    name. If the swap fails and the earlier one cannot be moved back, it stays
+    in a hidden folder beside it and ``OldExportKept`` says where.
     """
     out_dir = Path(out_dir)
     root = out_dir / bundle_name(now_ts)
@@ -304,8 +361,9 @@ def write_directory(
     out_dir.mkdir(parents=True, exist_ok=True)
     # mkdtemp makes it 0700: this is personal data.
     work = Path(tempfile.mkdtemp(prefix=f".{root.name}-", dir=out_dir))
+    new, old = work / "new", work / "old"
+    built = None
     try:
-        new = work / "new"
         (new / "data").mkdir(parents=True)
         digest = _write_bundle(
             db,
@@ -315,19 +373,33 @@ def write_directory(
             until_ts=until_ts,
         )
         new.chmod(0o700)
-        old = work / "old"
+        built = new.stat()
         try:
-            if os.path.lexists(root):
+            if overwrite and os.path.lexists(root):
                 root.rename(old)
-            new.rename(root)
-        except BaseException:  # Ctrl-C too: the cleanup below would delete the old one
-            if old.exists() and not os.path.lexists(root):
-                old.rename(root)
+                # Look again: it may have changed while the new one was built.
+                if not _is_our_bundle(old):
+                    raise BundleExists(root, ours=False)
+            _move_to_free_name(new, root)
+        except BaseException:  # Ctrl-C too
+            if os.path.lexists(old):
+                with contextlib.suppress(OSError):
+                    _move_to_free_name(old, root)
             raise
     finally:
+        # Only the new export under its final name lets the old one go.
+        installed = built is not None and _is_at(root, built)
+        doomed = work if installed else new
         try:
-            shutil.rmtree(work, ignore_errors=True)
-        except BaseException:  # a signal during the cleanup: finish it first
-            shutil.rmtree(work, ignore_errors=True)
-            raise
+            try:
+                shutil.rmtree(doomed, ignore_errors=True)
+            except BaseException:  # a signal during the cleanup: finish it first
+                shutil.rmtree(doomed, ignore_errors=True)
+                raise
+        finally:
+            if not installed:
+                with contextlib.suppress(OSError):
+                    work.rmdir()  # stays if the old export is still in it
+                if os.path.lexists(old):
+                    raise OldExportKept(old, sys.exception())
     return root, digest

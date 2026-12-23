@@ -9,6 +9,7 @@ is that a failure is loud and a success is checkable.
 from __future__ import annotations
 
 import json
+import math
 import os
 import signal
 import sqlite3
@@ -20,6 +21,7 @@ import pytest
 
 from lynceus.cli import export_case
 from lynceus.cli.export_case import main
+from lynceus.retention import STATE_KEY_LAST_SIGHTINGS_PRUNE
 from tests.test_casefile_query import TARGET, _add_evidence, _seed
 
 
@@ -233,3 +235,74 @@ def test_a_database_in_a_folder_the_user_cannot_enter_fails_cleanly(
     monkeypatch.setattr(Path, "exists", exists)
     err = _one_line_failure(_args(seeded, tmp_path), capsys)
     assert "could not read" in err and "Permission denied" in err
+
+
+_NUMBERS = [
+    ("devices", "first_seen"),
+    ("devices", "last_seen"),
+    ("devices", "sighting_count"),
+    ("sightings", "ts"),
+    ("sightings", "rssi"),
+    ("sightings", "gps_lat"),
+    ("sightings", "gps_lon"),
+    ("sightings", "gps_alt"),
+    ("alerts", "ts"),
+    ("alerts", "matched_watchlist_id"),
+    ("evidence_snapshots", "captured_at"),
+    ("evidence_snapshots", "gps_lat"),
+    ("evidence_snapshots", "gps_lon"),
+    ("evidence_snapshots", "gps_alt"),
+    ("evidence_snapshots", "gps_captured_at"),
+]
+
+
+def _spoil(path, table, column, value):
+    """Put ``value`` in one of TARGET's rows that the case file reads."""
+    where = {"evidence_snapshots": "do_not_publish = 0"}.get(table, f"mac = '{TARGET}'")
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA foreign_keys = OFF")
+    n = conn.execute(
+        f"UPDATE {table} SET {column} = ? WHERE rowid = "
+        f"(SELECT MIN(rowid) FROM {table} WHERE {where})",
+        (value,),
+    ).rowcount
+    conn.commit()
+    conn.close()
+    assert n == 1
+
+
+@pytest.mark.parametrize("value", ["yesterday", math.inf, -math.inf])
+@pytest.mark.parametrize(("table", "column"), _NUMBERS)
+def test_a_wrong_kind_of_value_names_the_table_and_row(
+    seeded, tmp_path, capsys, table, column, value
+):
+    _spoil(seeded, table, column, value)
+    err = _one_line_failure(_args(seeded, tmp_path), capsys)
+    assert f"table {table}" in err and f"column {column}" in err and "row " in err
+    assert not (tmp_path / "cases").exists()
+
+
+@pytest.mark.parametrize("dates", [["--since", "2000-01-01"], ["--until", "2100-01-01"]])
+def test_a_bad_time_is_still_one_line_with_a_date_window(seeded, tmp_path, capsys, dates):
+    _spoil(seeded, "sightings", "gps_lat", "north")
+    err = _one_line_failure([*_args(seeded, tmp_path), *dates], capsys)
+    assert "column gps_lat" in err
+
+
+def test_a_bad_prune_time_is_one_line(seeded, tmp_path, capsys):
+    conn = sqlite3.connect(seeded)
+    conn.execute(
+        "INSERT OR REPLACE INTO poller_state (key, value) VALUES (?, 'soon')",
+        (STATE_KEY_LAST_SIGHTINGS_PRUNE,),
+    )
+    conn.commit()
+    conn.close()
+    assert "table poller_state" in _one_line_failure(_args(seeded, tmp_path), capsys)
+
+
+def test_a_bad_value_in_a_withheld_snapshot_does_not_block_the_export(seeded, tmp_path, capsys):
+    conn = sqlite3.connect(seeded)
+    conn.execute("UPDATE evidence_snapshots SET gps_lat = 'x' WHERE do_not_publish = 1")
+    conn.commit()
+    conn.close()
+    assert main(_args(seeded, tmp_path)) == 0, capsys.readouterr().err

@@ -28,7 +28,7 @@ from pathlib import Path
 from .. import paths
 from ..casefile.bundle import BundleExists, build_artifacts, write_directory
 from ..casefile.manifest import build_manifest
-from ..casefile.query import MAX_SIGHTINGS, build_case_file
+from ..casefile.query import MAX_SIGHTINGS, BadValue, build_case_file
 from ..config import load_config
 from ..db import Database, is_lynceus_database
 
@@ -316,6 +316,8 @@ def _run(argv: list[str] | None) -> int:
 
         payload = {k: v for k, v in build_artifacts(case).items() if k != "manifest.json"}
         digest = build_manifest(payload)["manifest_sha256"]
+    except BadValue as exc:
+        return _fail(f"{db_path}: {exc}")
     except (sqlite3.Error, UnicodeDecodeError) as exc:
         # UnicodeDecodeError: SQLite's message quoted damaged text. Either way
         # the text may hold line breaks.
