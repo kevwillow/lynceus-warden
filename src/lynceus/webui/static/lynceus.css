@@ -183,8 +183,9 @@ form fieldset.grid > button {
 .metadata-grid   { display: grid; grid-template-columns: fit-content(50%) minmax(0, 1fr); gap: 0.25em 1em; }
 .metadata-grid dt { font-weight: 600; overflow-wrap: anywhere; }
 .metadata-grid dd { margin: 0; overflow-wrap: anywhere; }
-/* /settings also prints paths inside commands in running text, outside the grid. */
-.settings-card p code { overflow-wrap: anywhere; }
+/* /settings also prints paths and setting names in running text and lists,
+   outside the grid. */
+.settings-card code { overflow-wrap: anywhere; }
 .mac-cell    { font-family: monospace; }
 .truncate    { max-width: 40ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: middle; }
 /* Primary navigation.

@@ -1,8 +1,9 @@
 """Evidence snapshot capture and retention.
 
-When an alert fires, capture_evidence persists the full Kismet device
-record at that moment, the recent RSSI history pulled from Kismet's
-signal RRD, and (when present) the GPS fix. The captured row is the
+When an alert fires, capture_evidence builds the row that keeps the full
+Kismet device record at that moment, the recent RSSI history pulled from Kismet's
+signal RRD, and (when present) the GPS fix. ``Database.add_alert`` saves it with
+the alert. The captured row is the
 foundational artefact for transparency reporting, FOIA requests,
 journalism use cases, and v0.4.1 movement-aware alerting.
 
@@ -21,7 +22,7 @@ import time
 from typing import Any
 
 from .config import CaptureConfig
-from .db import Database, PruneResult, insert_evidence_row
+from .db import Database, PruneResult
 from .kismet import _PROBED_SSID_MAP_FIELD, _PROBED_SSID_RECORD_FIELD, _TYPE_MAP
 
 logger = logging.getLogger(__name__)
@@ -222,23 +223,23 @@ def _extract_gps(kismet_record: dict) -> dict[str, Any]:
 
 def capture_evidence(
     db: Database,
-    alert_id: int | None,
+    alert_id: None,
     mac: str,
     kismet_record: Any,
     *,
     now_ts: int | None = None,
     capture: CaptureConfig | None = None,
     store_gps: bool = False,
-) -> int | tuple | None:
-    """Persist an evidence snapshot for the given alert.
+) -> tuple | None:
+    """Build the evidence row for an alert that is about to be written.
 
-    Returns the new row id on success, or None on capture failure (in
-    which case a WARNING is logged). Never raises — the alert path is
+    Nothing is written here: ``Database.add_alert(evidence=...)`` saves the
+    row with the alert, in one transaction. Returns None on capture failure
+    (in which case a WARNING is logged). Never raises — the alert path is
     too important to derail on a malformed Kismet record.
 
-    With ``alert_id=None`` nothing is written: the built row is returned, for
-    ``Database.add_alert(evidence=...)`` to save with the alert in one
-    transaction.
+    ``db`` and ``alert_id`` are not used. The poller passes them (``None``
+    for the id), so they stay until that call is changed with them.
 
     ``capture`` gates which sensitive fields are persisted into
     ``kismet_record_json``. When the operator has disabled probe-SSID or
@@ -292,10 +293,7 @@ def capture_evidence(
             gps["alt"],
             gps["captured_at"],
         )
-        if alert_id is None:
-            return row
-        with db.transaction() as conn:
-            return insert_evidence_row(conn, alert_id, row)
+        return row
     except Exception as exc:
         # Only the exception type name is safe to log unconditionally:
         # the formatted exception body can contain field values from
@@ -305,8 +303,7 @@ def capture_evidence(
         # explicitly raise the log level to DEBUG accept the leakage
         # in exchange for full diagnostic context.
         logger.warning(
-            "Failed to capture evidence for alert %s (mac %s): %s",
-            "(new)" if alert_id is None else alert_id,
+            "Failed to capture evidence for alert (new) (mac %s): %s",
             mac,
             type(exc).__name__,
         )

@@ -64,10 +64,12 @@ import http.client
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from collections.abc import Callable, Iterable
@@ -91,6 +93,8 @@ KISMET_KEYRING_PATH = Path("/usr/share/keyrings/kismet-archive-keyring.gpg")
 KISMET_SOURCES_LIST_PATH = Path("/etc/apt/sources.list.d/kismet.list")
 KISMET_PACKAGE = "kismet"
 KISMET_GROUP = "kismet"
+#: Checking one small key takes well under a second, even on a slow Pi.
+GPG_TIMEOUT_SECONDS = 60
 # Candidate directories Kismet may have laid down its config under,
 # probed in order. /etc/kismet/ is the apt-package convention;
 # /usr/local/etc/kismet/ is what Kismet's own build-from-source
@@ -510,19 +514,72 @@ def _download_kismet_gpg_key(url: str = KISMET_GPG_KEY_URL) -> bytes:
 def _gpg(args: list[str], data: bytes) -> subprocess.CompletedProcess[bytes]:
     """Run gpg on ``data`` with a throwaway home, so root's keyring is not
     touched. /tmp keeps the path short enough for gpg's sockets.
+
+    The home is removed however this ends. SIGTERM and Ctrl+C are only noted
+    while it exists: gpg is killed, the home goes, and the signal is acted on
+    after that. An exception raised from a handler could cut the removal
+    short, or leave ``subprocess`` waiting for good on its own lock.
+    ``--no-autostart`` keeps gpg from starting an agent that would outlive it.
     """
-    with tempfile.TemporaryDirectory(prefix="lk-", dir="/tmp") as home:
-        try:
-            return subprocess.run(
-                ["gpg", "--homedir", home, "--batch", *args],
-                input=data,
-                capture_output=True,
-                check=False,
+    caught: list[int] = []
+    running: list[subprocess.Popen[bytes]] = []
+
+    def note(signum: int, _frame) -> None:
+        caught.append(signum)
+        for proc in running:
+            proc.kill()
+
+    # Only a signal that still does what it does by default, and only from the
+    # main thread, where Python allows a handler.
+    ours = {}
+    if threading.current_thread() is threading.main_thread():
+        ours = {
+            signum: default
+            for signum, default in (
+                (signal.SIGTERM, signal.SIG_DFL),
+                (signal.SIGINT, signal.default_int_handler),
             )
-        except OSError as exc:
-            raise BootstrapError(
-                f"could not run gpg: {exc}. Install it first: sudo apt install gnupg"
-            ) from exc
+            if signal.getsignal(signum) == default
+        }
+    for signum in ours:
+        signal.signal(signum, note)
+    try:
+        with tempfile.TemporaryDirectory(prefix="lk-", dir="/tmp") as home:
+            cmd = ["gpg", "--homedir", home, "--batch", "--no-autostart", *args]
+            try:
+                with subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                ) as proc:
+                    running.append(proc)
+                    try:
+                        if caught:  # it arrived before there was a gpg to kill
+                            proc.kill()
+                        out, err = proc.communicate(data, timeout=GPG_TIMEOUT_SECONDS)
+                    except BaseException:
+                        proc.kill()
+                        raise
+                return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+            except subprocess.TimeoutExpired as exc:
+                raise BootstrapError(
+                    f"gpg did not finish within {GPG_TIMEOUT_SECONDS} seconds, "
+                    f"so it was stopped.\n"
+                    f"  Action: check that `gpg --version` answers and that /tmp "
+                    f"has free space, then re-run."
+                ) from exc
+            except OSError as exc:
+                raise BootstrapError(
+                    f"could not run gpg: {exc}. Install it first: sudo apt install gnupg"
+                ) from exc
+    finally:
+        for signum, default in ours.items():
+            signal.signal(signum, default)
+        if caught:
+            if caught[0] == signal.SIGINT:
+                raise KeyboardInterrupt
+            raise SystemExit(128 + caught[0])
 
 
 def _key_problem(key: bytes) -> str | None:

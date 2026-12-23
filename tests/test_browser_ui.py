@@ -1109,7 +1109,8 @@ LONG_RULE_NAME = "shadow_rule_with_a_very_long_name_and_no_spaces"
 CUT_OFF_JS = """() => {
     const screen = document.documentElement.clientWidth;
     const out = [];
-    for (const el of document.querySelectorAll('.settings-card :is(dd, code)')) {
+    const texts = 'dd, dt, code, p, li, small, label, button, summary, span';
+    for (const el of document.querySelectorAll(`.settings-card :is(${texts})`)) {
         if (!el.checkVisibility()) continue;
         const range = document.createRange();
         range.selectNodeContents(el);
@@ -1127,23 +1128,35 @@ CUT_OFF_JS = """() => {
 }"""
 
 
+#: One long unbroken piece of made-up text, for every setting that holds text.
+LONG = "made_up_value_" * 8
+
+
+def _set_text_size(page, percent: int) -> None:
+    """Chromium's own "font size" setting, 16px being 100%."""
+    size = round(16 * percent / 100)
+    page.context.new_cdp_session(page).send(
+        "Page.setFontSizes", {"fontSizes": {"standard": size, "fixed": round(13 * percent / 100)}}
+    )
+
+
+@pytest.mark.parametrize("percent", [100, 150, 200])
 @pytest.mark.parametrize("reachable", [False, True], ids=["kismet-down", "kismet-up"])
-def test_settings_does_not_scroll_sideways_on_a_phone(_isolated_home, tmp_path, reachable):
+def test_settings_does_not_scroll_sideways_on_a_phone(
+    _isolated_home, tmp_path, monkeypatch, reachable, percent
+):
     """Layout, so only a browser can see it.
 
-    The page has three kinds of long unbroken text: file paths, the error
-    Kismet's card prints when Kismet is down, and shadow rule names. The first
-    two are values in `.metadata-grid` and the third is a label, so a fix for
-    one column must not squeeze the other.
+    Every setting that can hold text holds a long unbroken one, and the page is
+    measured at the phone width with the browser's text size turned up.
     """
     folder = tmp_path / ("long_folder_name_" * 6)
     folder.mkdir()
-    if reachable:
-        fixture = Path(__file__).parent / "fixtures" / "dev_kismet.json"
-        kismet_config = {"kismet_fixture_path": str(fixture)}
-    else:
-        kismet_config = {"kismet_url": f"http://127.0.0.1:{_free_port()}"}
-    rules = tmp_path / "rules.yaml"
+    # The default config and log paths the page names come from HOME.
+    monkeypatch.setenv("HOME", str(folder))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(folder / ".config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(folder / ".state"))
+    rules = folder / "rules.yaml"
     rules.write_text(
         "rules:\n"
         f"  - name: {LONG_RULE_NAME}\n"
@@ -1151,30 +1164,89 @@ def test_settings_does_not_scroll_sideways_on_a_phone(_isolated_home, tmp_path, 
         "    severity: low\n"
         "    shadow: true\n"
     )
-    config = Config(db_path=str(folder / "phone.db"), rules_path=str(rules), **kismet_config)
+    overrides = folder / "severity_overrides.yaml"
+    overrides.write_text(
+        f"suppress_vendors: [{LONG}a]\n"
+        f"suppress_categories: [{LONG}b]\n"
+        f"vendor_severity: {{{LONG}c: low}}\n"
+        f"device_category_severity: {{{LONG}d: low}}\n"
+        "pattern_overrides: {0123456789abcdef: low}\n"
+    )
+    if reachable:
+        fixture = Path(__file__).parent / "fixtures" / "dev_kismet.json"
+        kismet_config = {"kismet_fixture_path": str(fixture)}
+        monkeypatch.setattr(
+            "lynceus.kismet.FakeKismetClient.health_check",
+            lambda self: {"reachable": True, "version": LONG, "error": None},
+        )
+    else:
+        kismet_config = {}
+    config = Config(
+        db_path=str(folder / "phone.db"),
+        rules_path=str(rules),
+        severity_overrides_path=str(overrides),
+        kismet_url=f"http://127.0.0.1:{_free_port()}/{LONG}",
+        kismet_api_key=LONG,
+        kismet_sources=[f"{LONG}source_a", f"{LONG}source_b"],
+        ntfy_url=f"http://127.0.0.1:{_free_port()}/{LONG}",
+        ntfy_topic=LONG,
+        ble_bridge={"adapter": f"{LONG}adapter"},
+        **kismet_config,
+    )
     db = Database(config.db_path)
+    db.record_import_run(
+        imported_at=int(time.time()), exported_at=None, source=LONG, record_count=0
+    )
     sync_playwright = _sync_playwright()
     try:
-        with _serve(create_app(config, db)) as base, sync_playwright() as pw:
+        app = create_app(config, db, config_path=folder / "lynceus.yaml")
+        with _serve(app) as base, sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=_chromium_executable())
             page = browser.new_page(viewport={"width": PHONE_WIDTH, "height": 844})
+            _set_text_size(page, percent)
             page.goto(base + "/settings", wait_until="networkidle", timeout=15000)
+            font_size = page.evaluate("getComputedStyle(document.documentElement).fontSize")
             text = page.inner_text("body")
             width = page.evaluate("document.documentElement.scrollWidth")
             cut_off = page.evaluate(CUT_OFF_JS)
             label = page.locator("dt", has_text=LONG_RULE_NAME)
             value_width = label.locator("xpath=following-sibling::dd[1]").bounding_box()["width"]
+            label_width = label.bounding_box()["width"]
+            grid_width = label.locator("xpath=..").bounding_box()["width"]
             browser.close()
     finally:
         db.close()
 
-    # Without these the page could fit because the long text never rendered.
-    assert config.db_path in text
+    # Without these the page could fit because the long text never rendered,
+    # or because the text size never changed.
+    assert float(font_size.removesuffix("px")) == 16 * percent / 100
+    for expected in (
+        config.db_path,
+        config.kismet_url,
+        config.ntfy_url,
+        config.severity_overrides_path,
+        str(rules),
+        str(folder / "lynceus.yaml"),
+        f"{LONG}source_a",
+        f"{LONG}adapter",
+        f"{LONG}a",
+        f"{LONG}b",
+        f"{LONG}c",
+        f"{LONG}d",
+        "0123456789abcdef",
+    ):
+        assert expected in text, expected
     assert ("unreachable" not in text) == reachable
     assert "could not have fired" in text
     assert width <= PHONE_WIDTH, f"/settings is {width}px wide on a {PHONE_WIDTH}px screen"
     assert not cut_off, f"text runs off the screen or is clipped: {cut_off}"
-    assert value_width >= 100, f"the long label left its value {value_width}px"
+    # A share of the grid, because the gap between the columns grows with the text.
+    assert label_width >= 0.35 * grid_width, (
+        f"the long label has only {label_width}px of {grid_width}px"
+    )
+    assert value_width >= 0.35 * grid_width, (
+        f"the long label left its value {value_width}px of {grid_width}px"
+    )
 
 
 def test_every_allowlist_entry_can_be_removed_with_its_checkbox(_isolated_home, tmp_path):

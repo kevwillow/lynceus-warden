@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from lynceus.cli import bootstrap_kismet as bk
+from tests.fake_popen import popen_over
 
 ARMORED_KEY = b"FAKE-ARMORED-KEY\n-----END PGP PUBLIC KEY BLOCK-----\n"
 PUB_LINE = b"pub:-:4096:1:SYNTHKEYID:0:::-:::scESC:\n"
@@ -159,6 +160,7 @@ def host(monkeypatch, tmp_path) -> _Host:
     monkeypatch.setattr(bk, "warn_about_stale_lockfiles", lambda: False)
     monkeypatch.setattr(bk, "warn_about_lingering_kismon_vifs", lambda: False)
     monkeypatch.setattr(bk.subprocess, "run", h.run)
+    monkeypatch.setattr(bk.subprocess, "Popen", popen_over(h.run))
     monkeypatch.setattr(bk.shutil, "which", h.which)
     monkeypatch.setattr(bk.urllib.request, "urlopen", h.urlopen)
     monkeypatch.setattr(bk, "open", h.open, raising=False)

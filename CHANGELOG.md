@@ -41,6 +41,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Settings on a phone with larger text.** The page no longer scrolls sideways at 150% and 200% text.
+- **`lynceus-bootstrap-kismet` no longer waits on gpg for ever.** gpg is stopped after 60 seconds with a message, and its temporary folder is also removed on SIGTERM and Ctrl+C.
+- **Docs.** Corrected what is said about web UI passwords, Kismet failure notices and retries, and what the daemon's memory limit holds.
 - **A reply that never ends no longer stops polling**, and neither does an
   error page that never ends.
 - **A small reply can no longer use gigabytes of memory** or fill the log: a

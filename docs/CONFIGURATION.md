@@ -145,7 +145,7 @@ sudo systemctl restart lynceus
 
 - If `kismet_fixture_path` is set together with a non-default `kismet_url`, lynceus logs a warning and the fixture wins.
 - `ntfy_url` and `ntfy_topic` must be set as a pair. Setting only one fails validation.
-- Setting `ui_bind_host` to anything other than `127.0.0.1` / `localhost` requires `ui_allow_remote: true`. Lynceus has no built-in auth; this gate forces an explicit acknowledgement before exposing the UI off-host.
+- Setting `ui_bind_host` to anything other than `127.0.0.1` / `localhost` requires `ui_allow_remote: true`, and `lynceus-ui` does not start there until a password is set (see [Web UI authentication](#web-ui-authentication)). Lynceus serves plain HTTP, so off-host the password is not encrypted on the way.
 - Unknown top-level keys cause a load-time error (`extra='forbid'`).
 - `sightings_retention_days` must be `>=` `co_observation.window_days` whenever the co-observation panel is enabled. Pruning below the window would leave the panel rendering "the last N days" over a table that no longer covers them: every count would be truthful about the rows it found and wrong about the period it claims, with nothing on screen saying so. Rejected at load rather than warned about, because once rendered the wrong number is indistinguishable from the right one.
 
