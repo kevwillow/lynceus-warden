@@ -10,6 +10,7 @@ import os
 import shutil
 import signal
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -936,3 +937,18 @@ def test_a_rename_that_refuses_the_stand_in_does_not_leave_it_behind(
     out = tmp_path / "out"
     assert cli.main(["--db", str(tmp_path / "x.db"), "--out", str(out)]) == 1
     assert list(out.iterdir()) == []
+
+
+def test_the_web_export_answers_a_json_client_and_logs_one_line(web, caplog):
+    _spoil(web.app.state.db._path, "sightings", "ts", "yesterday")
+    r = web.get("/export.zip", headers={"accept": "application/json"})
+    assert r.status_code == 500 and "column ts" in r.json()["detail"]
+    lines = [m for m in caplog.messages if "column ts" in m]
+    assert len(lines) == 1 and "\n" not in lines[0]
+
+
+@pytest.mark.parametrize("command", ["export_all", "export_case"])
+def test_the_commands_do_not_load_the_web_framework(command):
+    """It took most of their start time again."""
+    code = f"import sys, lynceus.cli.{command}; sys.exit('fastapi' in sys.modules)"
+    assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0

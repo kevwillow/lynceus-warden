@@ -16,8 +16,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from fastapi import HTTPException
-
 from ..kismet import normalize_mac
 from ..retention import STATE_KEY_LAST_SIGHTINGS_PRUNE
 
@@ -89,23 +87,15 @@ PUBLISHED_EVIDENCE_FIELDS = (
 )
 
 
-class BadValue(HTTPException):
-    """A number column holds something that is not a number.
-
-    An ``HTTPException`` so that the web page shows the message instead of a
-    bare server error.
-    """
+class BadValue(Exception):
+    """A number column holds something that is not a number. The text is one line."""
 
     def __init__(self, table: str, row, column: str) -> None:
         super().__init__(
-            500,
             "The database holds a value that is not a usable number: "
             f"table {table}, row {' '.join(str(row).split())}, column {column}. "
-            "Nothing was exported. Fix or delete that row, then export again.",
+            "Nothing was exported. Fix or delete that row, then export again."
         )
-
-    def __str__(self) -> str:
-        return self.detail
 
 
 _IN_WINDOW = "(:since IS NULL OR ts >= :since) AND (:until IS NULL OR ts <= :until)"
