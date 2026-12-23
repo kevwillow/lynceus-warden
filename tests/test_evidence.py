@@ -14,7 +14,6 @@ from lynceus.db import Database
 from lynceus.evidence import (
     _PROBE_SSID_KEYS,
     STATE_KEY_LAST_EVIDENCE_PRUNE,
-    capture_evidence,
     prune_old_evidence,
 )
 from lynceus.kismet import (
@@ -25,6 +24,7 @@ from lynceus.kismet import (
 )
 from lynceus.poller import STATE_KEY_LAST_POLL, poll_once
 from lynceus.rules import Rule, Ruleset
+from tests.evidence_rows import save_evidence
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "kismet_devices.json"
 
@@ -138,7 +138,7 @@ def test_migration_009_adds_do_not_publish_column(db):
 
 
 def test_capture_defaults_do_not_publish_to_zero(db, alert_id):
-    rid = capture_evidence(db, alert_id, MAC, _kismet_record())
+    rid = save_evidence(db, alert_id, MAC, _kismet_record())
     assert rid is not None
     row = db._conn.execute(
         "SELECT do_not_publish FROM evidence_snapshots WHERE id = ?", (rid,)
@@ -147,7 +147,7 @@ def test_capture_defaults_do_not_publish_to_zero(db, alert_id):
 
 
 def test_get_evidence_for_alert_returns_do_not_publish(db, alert_id):
-    capture_evidence(db, alert_id, MAC, _kismet_record())
+    save_evidence(db, alert_id, MAC, _kismet_record())
     evidence = db.get_evidence_for_alert(alert_id)
     assert evidence is not None
     assert evidence["do_not_publish"] == 0
@@ -157,7 +157,7 @@ def test_get_evidence_for_alert_returns_do_not_publish(db, alert_id):
 
 
 def test_capture_inserts_row_with_full_record(db, alert_id):
-    rid = capture_evidence(db, alert_id, MAC, _kismet_record(), now_ts=1700000200)
+    rid = save_evidence(db, alert_id, MAC, _kismet_record(), now_ts=1700000200)
     assert isinstance(rid, int) and rid > 0
     row = db._conn.execute("SELECT * FROM evidence_snapshots WHERE id = ?", (rid,)).fetchone()
     assert row["alert_id"] == alert_id
@@ -170,7 +170,7 @@ def test_capture_inserts_row_with_full_record(db, alert_id):
 
 def test_capture_extracts_rssi_history_60_samples(db, alert_id):
     minute_vec = list(range(-50, -110, -1))  # 60 entries
-    rid = capture_evidence(
+    rid = save_evidence(
         db, alert_id, MAC, _kismet_record(minute_vec=minute_vec, rrd_last_time=2000)
     )
     row = db._conn.execute(
@@ -190,7 +190,7 @@ def test_capture_extracts_rssi_history_60_samples(db, alert_id):
 
 
 def test_capture_rssi_history_null_when_signal_rrd_absent(db, alert_id):
-    rid = capture_evidence(db, alert_id, MAC, _kismet_record(with_signal_rrd=False))
+    rid = save_evidence(db, alert_id, MAC, _kismet_record(with_signal_rrd=False))
     row = db._conn.execute(
         "SELECT rssi_history_json FROM evidence_snapshots WHERE id = ?", (rid,)
     ).fetchone()
@@ -204,7 +204,7 @@ def test_capture_rssi_history_null_when_minute_vec_malformed(db, alert_id):
         "kismet.common.rrd.last_time": 1700000100
         # minute_vec missing
     }
-    rid = capture_evidence(db, alert_id, MAC, record)
+    rid = save_evidence(db, alert_id, MAC, record)
     assert rid is not None
     row = db._conn.execute(
         "SELECT rssi_history_json FROM evidence_snapshots WHERE id = ?", (rid,)
@@ -213,7 +213,7 @@ def test_capture_rssi_history_null_when_minute_vec_malformed(db, alert_id):
 
 
 def test_capture_extracts_gps_when_present(db, alert_id):
-    rid = capture_evidence(db, alert_id, MAC, _kismet_record(), store_gps=True)
+    rid = save_evidence(db, alert_id, MAC, _kismet_record(), store_gps=True)
     row = db._conn.execute(
         "SELECT gps_lat, gps_lon, gps_alt, gps_captured_at FROM evidence_snapshots WHERE id = ?",
         (rid,),
@@ -225,7 +225,7 @@ def test_capture_extracts_gps_when_present(db, alert_id):
 
 
 def test_capture_gps_null_when_location_absent(db, alert_id):
-    rid = capture_evidence(db, alert_id, MAC, _kismet_record(with_location=False), store_gps=True)
+    rid = save_evidence(db, alert_id, MAC, _kismet_record(with_location=False), store_gps=True)
     row = db._conn.execute(
         "SELECT gps_lat, gps_lon, gps_alt, gps_captured_at FROM evidence_snapshots WHERE id = ?",
         (rid,),
@@ -239,7 +239,7 @@ def test_capture_gps_null_when_location_absent(db, alert_id):
 def test_capture_handles_string_record(db, alert_id, caplog):
     """Malformed kismet_record (string instead of dict): warn, return None."""
     with caplog.at_level(logging.WARNING):
-        result = capture_evidence(db, alert_id, MAC, "not a dict")
+        result = save_evidence(db, alert_id, MAC, "not a dict")
     assert result is None
     rows = db._conn.execute("SELECT COUNT(*) FROM evidence_snapshots").fetchone()[0]
     assert rows == 0
@@ -252,7 +252,7 @@ def test_capture_handles_missing_keys(db, alert_id):
     # Pass a dict without any of the expected fields. capture should still
     # write a row (json.dumps of an empty dict round-trips fine; signal/gps
     # gracefully degrade to NULL).
-    rid = capture_evidence(db, alert_id, MAC, {"some_other_key": "value"})
+    rid = save_evidence(db, alert_id, MAC, {"some_other_key": "value"})
     assert rid is not None
     row = db._conn.execute(
         "SELECT rssi_history_json, gps_lat FROM evidence_snapshots WHERE id = ?",
@@ -268,7 +268,7 @@ def test_capture_serializes_non_json_native_with_default_str(db, alert_id):
 
     record = _kismet_record()
     record["captured_at_external"] = _dt.datetime(2026, 5, 10, 12, 0, 0)
-    rid = capture_evidence(db, alert_id, MAC, record)
+    rid = save_evidence(db, alert_id, MAC, record)
     assert rid is not None
     row = db._conn.execute(
         "SELECT kismet_record_json FROM evidence_snapshots WHERE id = ?", (rid,)
@@ -296,7 +296,7 @@ def test_foreign_keys_pragma_is_on(db):
 
 
 def test_foreign_key_cascade_deletes_evidence(db, alert_id):
-    rid = capture_evidence(db, alert_id, MAC, _kismet_record())
+    rid = save_evidence(db, alert_id, MAC, _kismet_record())
     assert rid is not None
     with db._conn:
         db._conn.execute("DELETE FROM alerts WHERE id = ?", (alert_id,))
@@ -389,8 +389,8 @@ def test_capture_disabled_in_poll_path_writes_no_snapshots(db_path):
 
 
 def test_prune_deletes_only_old_rows(db, alert_id):
-    new_id = capture_evidence(db, alert_id, MAC, _kismet_record(), now_ts=1700000000)
-    old_id = capture_evidence(db, alert_id, MAC, _kismet_record(), now_ts=1700000000)
+    new_id = save_evidence(db, alert_id, MAC, _kismet_record(), now_ts=1700000000)
+    old_id = save_evidence(db, alert_id, MAC, _kismet_record(), now_ts=1700000000)
     # Backdate the second row to 100 days ago.
     with db._conn:
         db._conn.execute(
@@ -405,7 +405,7 @@ def test_prune_deletes_only_old_rows(db, alert_id):
 
 
 def test_prune_returns_zero_when_nothing_to_delete(db, alert_id):
-    capture_evidence(db, alert_id, MAC, _kismet_record(), now_ts=1700000000)
+    save_evidence(db, alert_id, MAC, _kismet_record(), now_ts=1700000000)
     deleted, oldest, _ = prune_old_evidence(db, retention_days=90, now_ts=1700000000)
     assert deleted == 0
     assert oldest == 1700000000
@@ -418,7 +418,7 @@ def test_prune_returns_none_oldest_when_table_empty(db):
 
 
 def test_prune_logs_at_info_when_runs(db, alert_id, caplog):
-    capture_evidence(db, alert_id, MAC, _kismet_record(), now_ts=1700000000)
+    save_evidence(db, alert_id, MAC, _kismet_record(), now_ts=1700000000)
     with caplog.at_level(logging.INFO, logger="lynceus.evidence"):
         prune_old_evidence(db, retention_days=90, now_ts=1700000000)
     msgs = [r.getMessage() for r in caplog.records]
@@ -497,7 +497,7 @@ def test_capture_circular_record_does_not_raise(db, alert_id, caplog):
     bad["self"] = bad  # circular
 
     with caplog.at_level(logging.WARNING):
-        result = capture_evidence(db, alert_id, MAC, bad)
+        result = save_evidence(db, alert_id, MAC, bad)
 
     assert result is None
     # The pre-existing alert is still in the DB (capture must not roll it back):
@@ -549,7 +549,7 @@ def _ble_record_with_friendly_names() -> dict:
 
 def test_capture_redacts_probe_ssids_when_toggle_disabled(db, alert_id):
     record = _wifi_record_with_probes()
-    rid = capture_evidence(db, alert_id, MAC, record, capture=CaptureConfig(probe_ssids=False))
+    rid = save_evidence(db, alert_id, MAC, record, capture=CaptureConfig(probe_ssids=False))
     assert rid is not None
     row = db._conn.execute(
         "SELECT kismet_record_json FROM evidence_snapshots WHERE id = ?", (rid,)
@@ -564,7 +564,7 @@ def test_capture_redacts_probe_ssids_when_toggle_disabled(db, alert_id):
 
 def test_capture_redacts_ble_friendly_names_when_toggle_disabled(db, alert_id):
     record = _ble_record_with_friendly_names()
-    rid = capture_evidence(
+    rid = save_evidence(
         db,
         alert_id,
         MAC,
@@ -623,7 +623,7 @@ def test_capture_redacts_friendly_name_for_every_bluetooth_type(db, alert_id, ki
     """
     record = _ble_record_with_friendly_names()
     record["kismet.device.base.type"] = kismet_type
-    rid = capture_evidence(
+    rid = save_evidence(
         db,
         alert_id,
         MAC,
@@ -645,7 +645,7 @@ def test_capture_keeps_wifi_ssid_in_base_name_when_ble_names_disabled(db, alert_
     fix that stripped base.name unconditionally would pass every case."""
     record = _kismet_record()
     record["kismet.device.base.name"] = "Hendricks_Home"
-    rid = capture_evidence(
+    rid = save_evidence(
         db,
         alert_id,
         MAC,
@@ -697,7 +697,7 @@ def test_the_real_probed_ssid_names_do_not_survive_the_opt_out(db, alert_id):
     names = [n for n in names if n]
     assert names, "the fixture's probed records carry no SSID string — vacuous"
 
-    rid = capture_evidence(
+    rid = save_evidence(
         db, alert_id, MAC, record, capture=CaptureConfig(probe_ssids=False)
     )
     assert rid is not None
@@ -721,7 +721,7 @@ def test_the_real_probed_ssids_ARE_kept_when_the_operator_opted_in(db, alert_id)
     ]
     names = [n for n in names if n]
 
-    rid = capture_evidence(
+    rid = save_evidence(
         db, alert_id, MAC, record, capture=CaptureConfig(probe_ssids=True)
     )
     blob = db._conn.execute(
@@ -734,14 +734,14 @@ def test_the_real_probed_ssids_ARE_kept_when_the_operator_opted_in(db, alert_id)
 def test_capture_does_not_mutate_upstream_record(db, alert_id):
     record = _wifi_record_with_probes()
     record_before = json.dumps(record, sort_keys=True)
-    capture_evidence(db, alert_id, MAC, record, capture=CaptureConfig(probe_ssids=False))
+    save_evidence(db, alert_id, MAC, record, capture=CaptureConfig(probe_ssids=False))
     record_after = json.dumps(record, sort_keys=True)
     assert record_before == record_after
 
 
 def test_capture_with_both_toggles_on_keeps_all_fields(db, alert_id):
     record = _wifi_record_with_probes()
-    rid = capture_evidence(
+    rid = save_evidence(
         db,
         alert_id,
         MAC,
@@ -768,7 +768,7 @@ def test_capture_keeps_wifi_ssid_even_when_ble_names_disabled(db, alert_id):
     redaction must not strip it for non-BLE device types."""
     record = _kismet_record()
     record["kismet.device.base.name"] = "HomeNet"
-    rid = capture_evidence(
+    rid = save_evidence(
         db,
         alert_id,
         MAC,
@@ -790,7 +790,7 @@ def test_capture_omits_gps_when_evidence_store_gps_false(db, alert_id):
     """Default behaviour: GPS columns stay NULL even when the record has
     a location block. The geopoint Kismet emits is the OPERATOR's GPS
     fix; storing it by default would be a privacy regression."""
-    rid = capture_evidence(db, alert_id, MAC, _kismet_record(), store_gps=False)
+    rid = save_evidence(db, alert_id, MAC, _kismet_record(), store_gps=False)
     assert rid is not None
     row = db._conn.execute(
         "SELECT gps_lat, gps_lon, gps_alt, gps_captured_at FROM evidence_snapshots WHERE id = ?",
@@ -803,7 +803,7 @@ def test_capture_omits_gps_when_evidence_store_gps_false(db, alert_id):
 
 
 def test_capture_includes_gps_when_evidence_store_gps_true(db, alert_id):
-    rid = capture_evidence(db, alert_id, MAC, _kismet_record(), store_gps=True)
+    rid = save_evidence(db, alert_id, MAC, _kismet_record(), store_gps=True)
     assert rid is not None
     row = db._conn.execute(
         "SELECT gps_lat, gps_lon, gps_alt, gps_captured_at FROM evidence_snapshots WHERE id = ?",
@@ -828,7 +828,7 @@ def test_capture_strips_location_from_record_json_when_store_gps_false(db, alert
             },
         }
     ]
-    rid = capture_evidence(db, alert_id, MAC, record, store_gps=False)
+    rid = save_evidence(db, alert_id, MAC, record, store_gps=False)
     stored = db._conn.execute(
         "SELECT kismet_record_json FROM evidence_snapshots WHERE id = ?", (rid,)
     ).fetchone()["kismet_record_json"]
@@ -839,7 +839,7 @@ def test_capture_strips_location_from_record_json_when_store_gps_false(db, alert
 
 
 def test_capture_keeps_location_in_record_json_when_store_gps_true(db, alert_id):
-    rid = capture_evidence(db, alert_id, MAC, _kismet_record(), store_gps=True)
+    rid = save_evidence(db, alert_id, MAC, _kismet_record(), store_gps=True)
     stored = db._conn.execute(
         "SELECT kismet_record_json FROM evidence_snapshots WHERE id = ?", (rid,)
     ).fetchone()["kismet_record_json"]
@@ -886,7 +886,7 @@ def test_capture_handles_bytes_in_record(db, alert_id):
     bytes so the snapshot survives."""
     record = _kismet_record()
     record["dot11.device.bssid_bytes"] = b"\xff\xfe\x12\x34"
-    rid = capture_evidence(db, alert_id, MAC, record)
+    rid = save_evidence(db, alert_id, MAC, record)
     assert rid is not None
     row = db._conn.execute(
         "SELECT kismet_record_json FROM evidence_snapshots WHERE id = ?", (rid,)
@@ -898,7 +898,7 @@ def test_capture_handles_bytes_in_record(db, alert_id):
 def test_capture_handles_bytearray_in_record(db, alert_id):
     record = _kismet_record()
     record["dot11.ssid.raw"] = bytearray(b"\x00\x01\x02\xff")
-    rid = capture_evidence(db, alert_id, MAC, record)
+    rid = save_evidence(db, alert_id, MAC, record)
     assert rid is not None
     row = db._conn.execute(
         "SELECT kismet_record_json FROM evidence_snapshots WHERE id = ?", (rid,)
@@ -930,7 +930,7 @@ def test_capture_handles_inf_in_rrd(db, alert_id):
     not the non-standard "Infinity" token. The captured row must
     round-trip through a strict JSON parser."""
     record = _kismet_record(minute_vec=[float("inf"), -50, -55] + [-60] * 57)
-    rid = capture_evidence(db, alert_id, MAC, record)
+    rid = save_evidence(db, alert_id, MAC, record)
     assert rid is not None
     row = db._conn.execute(
         "SELECT kismet_record_json, rssi_history_json FROM evidence_snapshots WHERE id = ?",
@@ -950,7 +950,7 @@ def test_capture_handles_inf_in_rrd(db, alert_id):
 def test_capture_handles_nan_in_signal(db, alert_id):
     record = _kismet_record()
     record["kismet.device.base.signal"]["kismet.common.signal.last_signal"] = float("nan")
-    rid = capture_evidence(db, alert_id, MAC, record)
+    rid = save_evidence(db, alert_id, MAC, record)
     assert rid is not None
     row = db._conn.execute(
         "SELECT kismet_record_json FROM evidence_snapshots WHERE id = ?", (rid,)
@@ -990,7 +990,7 @@ def test_capture_failure_log_does_not_leak_exception_repr(db, alert_id, caplog):
     bad["plugin.extension.value"] = _LeakyValue()
 
     with caplog.at_level(logging.WARNING, logger="lynceus.evidence"):
-        result = capture_evidence(db, alert_id, MAC, bad)
+        result = save_evidence(db, alert_id, MAC, bad)
 
     assert result is None
     warning_messages = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
@@ -1011,7 +1011,7 @@ def test_capture_failure_debug_mode_logs_full_traceback(db, alert_id, caplog):
     bad["plugin.extension.value"] = _LeakyValue()
 
     with caplog.at_level(logging.DEBUG, logger="lynceus.evidence"):
-        capture_evidence(db, alert_id, MAC, bad)
+        save_evidence(db, alert_id, MAC, bad)
 
     debug_records = [r for r in caplog.records if r.levelname == "DEBUG"]
     assert any(r.exc_info is not None for r in debug_records)
@@ -1061,8 +1061,8 @@ def _evidence_ids(db):
 
 def test_poll_once_prunes_evidence_past_the_configured_retention(db, alert_id, tmp_path):
     """The tick must actually reach the prune, not merely be able to."""
-    fresh = capture_evidence(db, alert_id, MAC, _kismet_record(), now_ts=1700000000)
-    stale = capture_evidence(db, alert_id, MAC, _kismet_record(), now_ts=1700000000)
+    fresh = save_evidence(db, alert_id, MAC, _kismet_record(), now_ts=1700000000)
+    stale = save_evidence(db, alert_id, MAC, _kismet_record(), now_ts=1700000000)
     _backdate(db, stale, 100)
 
     _poll_once_with(db, tmp_path, evidence_retention_days=10)
@@ -1075,8 +1075,8 @@ def test_poll_once_keeps_evidence_inside_the_configured_retention(db, alert_id, 
     the operator's retention window is wide enough to cover it. A prune that
     ignored the setting and always deleted would pass the test above and fail
     this one."""
-    fresh = capture_evidence(db, alert_id, MAC, _kismet_record(), now_ts=1700000000)
-    stale = capture_evidence(db, alert_id, MAC, _kismet_record(), now_ts=1700000000)
+    fresh = save_evidence(db, alert_id, MAC, _kismet_record(), now_ts=1700000000)
+    stale = save_evidence(db, alert_id, MAC, _kismet_record(), now_ts=1700000000)
     _backdate(db, stale, 100)
 
     _poll_once_with(db, tmp_path, evidence_retention_days=3650)
@@ -1092,7 +1092,7 @@ def test_poll_once_evidence_prune_respects_the_daily_throttle(db, alert_id, tmp_
     exactly the same either way."""
     from lynceus.evidence import STATE_KEY_LAST_EVIDENCE_PRUNE
 
-    stale = capture_evidence(db, alert_id, MAC, _kismet_record(), now_ts=1700000000)
+    stale = save_evidence(db, alert_id, MAC, _kismet_record(), now_ts=1700000000)
     _backdate(db, stale, 100)
     # Record a prune from one hour ago, so the throttle is still closed.
     db.set_state(STATE_KEY_LAST_EVIDENCE_PRUNE, str(1700000000 - 3600))
