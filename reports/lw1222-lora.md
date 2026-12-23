@@ -1,8 +1,8 @@
 # lw1222 T12: LoRa link, small reliability fixes
 
-Status: WORKING
+Status: DONE
 
-Model: claude-sonnet-5-6. Base: `9ecd446`. Last code commit: `b91d204`. Branch: `claude/lw1222-lora`.
+Model: claude-sonnet-5-6. Base: `9ecd446`. Last code commit: `b91d204`. Last commit before this report: `940e507` (docs only). Branch: `claude/lw1222-lora`.
 
 ## What changed
 
@@ -80,8 +80,12 @@ The first pass left four uncaught (monotonic clock only, listening start ignored
 - **Time limit with several alerts waiting.** Each now starts when the process first sees it waiting, not when it is first taken up. With 100 alerts, the collector off and default settings, the base and `b91d204` both end after 25.42 h with 1525 sends.
 - **`hb_interval_s` and `ack_timeout_s`.** `CONFIGURATION.md` says to keep the interval at 6 times the timeout or more, and the comment in `_stop_listening` has the same condition. No code change.
 - **Doctor.** A stored time counts as ahead only beyond 60 s. Tested at 60 and 61 s; the earlier 1 s case moved to 61 s.
-- **Docs.** The `ttl_s` and `hb_interval_s` rows in `CONFIGURATION.md`. The times in `MESH.md` are right with this code, so it is unchanged.
+- **Docs.** The `ttl_s` and `hb_interval_s` rows in `CONFIGURATION.md`. The times in `MESH.md` are right with this code.
 - **Tests added.** For the backlog, for a clock jump on an alert raised at once or after three days, for the 60 s limit, and the seven the review listed. Each of the seven failed with its defect planted, as did the backlog test with the new loop removed and the doctor tests with a limit of 0 or 120 s.
+
+## After the second look
+
+`MESH.md` now says the 24 hours are counted again from each restart of the bridge, and that `mesh.max_attempts` tries end it in any case. The `ttl_s` row in `CONFIGURATION.md` already agrees. On `940e507`: the tests that read the docs and all the mesh test files gave 1395 passed, 3 skipped. `ruff check .` and `check_identifier_hygiene.py` pass. The full suite was not run again.
 
 ## Not checked
 
