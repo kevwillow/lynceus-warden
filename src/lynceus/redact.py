@@ -41,6 +41,13 @@ def url_without_password(url: str) -> str:
     return re.sub(r"^\s*((?:[A-Za-z][A-Za-z0-9+.-]*:)?//)?.*@", r"\1", url)
 
 
+def submitted_url(typed: str, stored: str) -> str:
+    """The address a form means, when its box was filled with ``stored`` shown
+    without the login: submitted unchanged, the stored address stays.
+    """
+    return stored if typed == url_without_password(stored) else typed
+
+
 class HidesPassword(str):
     """A configured address holding a password, which printing leaves out.
 

@@ -37,7 +37,7 @@ from lynceus.cli.setup import (
     probe_kismet_sources,
 )
 from lynceus.config import DEFAULT_KISMET_URL
-from lynceus.redact import url_without_password
+from lynceus.redact import submitted_url, url_without_password
 from lynceus.setup.prompts import _is_valid_url
 
 if TYPE_CHECKING:
@@ -98,11 +98,7 @@ async def kismet_url_post(request: Request) -> HTMLResponse:
     form = await request.form()
     kismet_url = (form.get("kismet_url") or "").strip()
     session = _session(request)
-    # The form is pre-filled without the password: submitted unchanged, the
-    # stored address stays.
-    stored = session.answers.get("kismet_url", "")
-    if kismet_url == url_without_password(stored):
-        kismet_url = stored
+    kismet_url = submitted_url(kismet_url, session.answers.get("kismet_url", ""))
     if not kismet_url:
         return _render(
             request,
