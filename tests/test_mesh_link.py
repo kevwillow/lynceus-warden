@@ -435,7 +435,7 @@ def test_a_collector_that_was_off_does_not_blame_the_nodes(store, clock):
     c = _collector(store, clock, radio, hb_interval_s=60)
     c.step()
     assert store.nodes()[0]["state"] == "ok"
-    _run_until(c, clock, 200)
+    _run_until(c, clock, 220)
     assert store.nodes()[0]["state"] == "quiet"
 
 
@@ -1065,3 +1065,40 @@ def test_a_restart_starts_the_time_limit_again_and_the_try_limit_still_ends_it(d
     assert _state(db)[0][1] == "sent"
     _step_until(b, clock, T + 8000)
     assert _state(db)[0][1:] == ("expired", 10)
+
+
+# --- an outpost that goes silent ----------------------------------------------
+
+
+def _listening(store, clock, **cfg):
+    radio, notifier = FakeRadio(), _Now()
+    radio.inbox = ExpiringInbox(clock)
+    cfg.setdefault("hb_interval_s", 60)
+    c = _collector(store, clock, radio, notifier, **cfg)
+    return c, radio, notifier
+
+
+def _states(store):
+    return {n["node"]: n["state"] for n in store.nodes()}
+
+
+@pytest.mark.parametrize("interval", [60, 1800])
+def test_two_missed_heartbeats_are_not_reported_and_three_are(store, clock, interval):
+    """Each heartbeat arrives a few seconds after it was due, as a real one does."""
+    c, radio, _ = _listening(store, clock, hb_interval_s=interval)
+    period = interval + 5
+    radio.inbox.put(_hb(1))
+    _run_until(c, clock, period)
+    radio.inbox.put(_hb(2))
+    c.step()
+    heard = clock.now - 1
+    # The next two are lost and the one after them arrives.
+    while clock.now < heard + 3 * period:
+        c.step()
+        assert _states(store)["o1"] == "ok"
+    radio.inbox.put(_hb(5))
+    c.step()
+    heard = clock.now - 1
+    # Three lost.
+    _run_until(c, clock, heard + 4 * period - clock.now)
+    assert _states(store)["o1"] == "quiet"

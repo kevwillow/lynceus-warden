@@ -166,7 +166,7 @@ def test_collector_side(box, tmp_path):
             node="o1", install_id=b"install1", q=1, t=T, oq=0, ox=0, ir=None, key=KEY
         )
         c = Collector(
-            store, box.mesh, {"o1": KEY}, RadioLink(lambda: None), clock=lambda: T - 5400
+            store, box.mesh, {"o1": KEY}, RadioLink(lambda: None), clock=lambda: T - 6300
         )
         c.handle(Packet(data, OUTPOST, True))
         assert _run(box, outpost=False)["outposts"].status == OK

@@ -39,7 +39,9 @@ from .radio import MeshtasticRadio, Packet, RadioLink, RadioStuck, exit_stuck
 logger = logging.getLogger(__name__)
 
 PROG = "lynceus-mesh-collector"
-QUIET_AFTER_INTERVALS = 3
+#: Half an interval more than three, so that the third missed heartbeat is really
+#: missed: each one arrives a few seconds after it is due.
+QUIET_AFTER_INTERVALS = 3.5
 #: A repeat inside this many seconds is not confirmed again, so replayed
 #: packets cannot keep this radio transmitting. Outposts wait longer than this.
 REACK_SECONDS = 20

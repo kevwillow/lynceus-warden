@@ -194,7 +194,8 @@ class MeshConfig(BaseModel):
     #: ttl_s is meant to be what ends the retries: 24 hours is about 100 tries.
     max_attempts: int = Field(default=120, ge=1, le=1000)
     ttl_s: int = Field(default=86400, ge=300, le=30 * 86400)
-    #: Must match on both ends: the collector calls a node quiet after three.
+    #: Must match on both ends: the collector calls a node quiet after 3.5 of these
+    #: without one, so after three missed.
     hb_interval_s: int = Field(default=1800, ge=60, le=86400)
     key_path: str = "/etc/lynceus/mesh-node.key"
     collector: MeshCollectorConfig = MeshCollectorConfig()
