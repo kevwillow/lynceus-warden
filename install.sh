@@ -516,6 +516,18 @@ report_no_user_install() {
 
 # --- venv + symlink helpers -----------------------------------------------
 
+# True if $1, or a folder above it up to but not including $2, is a link.
+link_on_the_way() {
+    local path="$1"
+    while [[ -n "$path" && "$path" != "$2" ]]; do
+        if [[ -L "$path" ]]; then
+            return 0
+        fi
+        path="${path%/*}"
+    done
+    return 1
+}
+
 # True for a folder this user cannot list, so nothing can be said about what is
 # in it. Never true for root, so only a dry run can meet it in a --system plan.
 cannot_see_into() { [[ -d "$1" && ! ( -r "$1" && -x "$1" ) ]]; }
@@ -543,13 +555,26 @@ create_or_update_venv() {
     # as User=lynceus crashes at import every start. A non-editable
     # install makes /opt/lynceus self-contained and independent of $HOME.
     local editable="${2:-0}"
+    # Links above this folder are the machine's or the account's home itself.
+    local top=""
+    if [[ "$SCOPE" == user ]]; then
+        top="$HOME"
+    fi
     if cannot_reach "${venv%/*/*}" || cannot_see_into "${venv%/*}" \
        || cannot_see_into "$venv" || cannot_see_into "$venv/bin"; then
         log "Cannot see inside $venv or a folder above it. A real run reuses a venv that is there if it has bin/pip, and removes an old 'lynceus' distribution from it. Otherwise it rebuilds the venv:"
         run python3 -m venv "$venv"
     elif [[ -d "$venv" && -x "$venv/bin/pip" ]]; then
         log "Reusing existing venv at $venv"
-    elif [[ -d "$venv" && ! -L "$venv" && ! -L "${venv%/*}" ]]; then
+    elif [[ -d "$venv" ]] && link_on_the_way "$venv" "$top" \
+         && [[ -e "$venv/bin" || -e "$venv/lib" || -e "$venv/pyvenv.cfg" ]]; then
+        local why="$venv has no bin/pip and is reached through a link, so nothing in it is removed. Remove the folder $venv by hand, then run this again."
+        if [[ "$DRY_RUN" -eq 0 ]]; then
+            err "$why"
+            exit 1
+        fi
+        log "$why A real run stops here."
+    elif [[ -d "$venv" ]] && ! link_on_the_way "$venv" "$top"; then
         # An install that was stopped halfway. pip is only put back into a venv
         # that is not there, so its parts go first. The rest of the folder stays.
         log "Rebuilding the venv at $venv, it has no bin/pip. Modules you added to it by hand have to be installed again."

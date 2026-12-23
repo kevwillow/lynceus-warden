@@ -1090,22 +1090,65 @@ def test_a_real_venv_is_whole_again_over_what_was_kept(tmp_path):
     assert (venv / "bin/pip").exists() and kept.read_text() == "keep"
 
 
-@pytest.mark.parametrize("linked", ["venv", "prefix"])
-def test_nothing_of_a_venv_is_removed_through_a_link(box, linked):
-    _installable(box)
+def _linked_venv(box, linked: str, real: Path) -> Path:
+    """The venv path leads through a link into ``real``; returns where it ends."""
     prefix = box.root / "opt/lynceus"
-    real = box.tmp / "real"
     if linked == "prefix":
-        kept = _half_made(real / ".venv")
         prefix.symlink_to(real)
-    else:
-        kept = _half_made(real)
-        prefix.mkdir()
-        (prefix / ".venv").symlink_to(real)
+        return real / ".venv"
+    if linked == "opt":
+        (box.root / "opt").rmdir()
+        (box.root / "opt").symlink_to(real)
+        return real / "lynceus/.venv"
+    prefix.mkdir()
+    (prefix / ".venv").symlink_to(real / "venv")
+    return real / "venv"
+
+
+@pytest.mark.parametrize("dry", [[], ["--dry-run"]], ids=["", "dry"])
+@pytest.mark.parametrize("linked", ["venv", "prefix", "opt"])
+def test_a_half_made_venv_behind_a_link_stops_with_the_folder_to_remove(box, linked, dry):
+    _installable(box)
+    real = box.tmp / "real"
+    real.mkdir()
+    venv = _linked_venv(box, linked, real)
+    kept = _half_made(venv)
     before = box.snapshot()
-    _install(box)
-    assert all(path.exists() for path in kept)
+    r = _install(box, *dry)
+    said = r.stdout if dry else r.stderr
+    path = box.root / "opt/lynceus/.venv"
+    assert r.returncode == (0 if dry else 1), r.stdout + r.stderr
+    assert f"{path} has no bin/pip and is reached through a link" in said
+    assert f"Remove the folder {path} by hand" in said
+    assert all(p.exists() for p in kept)
     assert [p for p in before if p not in box.snapshot()] == []
+    assert not box.exists("usr/local/bin/lynceus")
+
+
+@pytest.mark.parametrize("linked", ["venv", "prefix"])
+def test_an_empty_folder_behind_a_link_gets_its_venv(box, linked):
+    _installable(box)
+    real = box.tmp / "real"
+    (real / "venv").mkdir(parents=True)
+    venv = _linked_venv(box, linked, real)
+    venv.mkdir(exist_ok=True)
+    (venv / "lost+found").mkdir()
+    r = _install(box)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (venv / "bin/pip").exists()
+
+
+def test_a_user_venv_behind_a_linked_folder_is_not_taken_apart(box):
+    _installable(box).user(uid=1000)
+    home = box.tmp / "home"
+    (box.tmp / "disk").mkdir()
+    home.mkdir()
+    (home / ".local").symlink_to(box.tmp / "disk")
+    kept = _half_made(home / ".local/share/lynceus/.venv")
+    r = box.run("--user", script=box.install_sh)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert f"Remove the folder {home / '.local/share/lynceus/.venv'} by hand" in r.stderr
+    assert all(p.exists() for p in kept)
 
 
 # ---- more dry runs without root ---------------------------------------------
