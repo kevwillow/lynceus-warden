@@ -511,37 +511,57 @@ def _download_kismet_gpg_key(url: str = KISMET_GPG_KEY_URL) -> bytes:
         ) from exc
 
 
-def _exit_on_sigterm(signum: int, _frame) -> None:
-    # A second one must not cut short the cleanup the first began.
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    raise SystemExit(128 + signum)
-
-
 def _gpg(args: list[str], data: bytes) -> subprocess.CompletedProcess[bytes]:
     """Run gpg on ``data`` with a throwaway home, so root's keyring is not
     touched. /tmp keeps the path short enough for gpg's sockets.
 
-    The home is removed however this ends. A plain SIGTERM would skip that,
-    so for as long as gpg runs it is turned into an exit; ``subprocess.run``
-    kills gpg on the way out, as it does on Ctrl+C and on the time limit.
+    The home is removed however this ends. SIGTERM and Ctrl+C are only noted
+    while it exists: gpg is killed, the home goes, and the signal is acted on
+    after that. An exception raised from a handler could cut the removal
+    short, or leave ``subprocess`` waiting for good on its own lock.
     ``--no-autostart`` keeps gpg from starting an agent that would outlive it.
     """
-    catch_sigterm = (
-        threading.current_thread() is threading.main_thread()
-        and signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
-    )
-    if catch_sigterm:
-        signal.signal(signal.SIGTERM, _exit_on_sigterm)
+    caught: list[int] = []
+    running: list[subprocess.Popen[bytes]] = []
+
+    def note(signum: int, _frame) -> None:
+        caught.append(signum)
+        for proc in running:
+            proc.kill()
+
+    # Only a signal that still does what it does by default, and only from the
+    # main thread, where Python allows a handler.
+    ours = {}
+    if threading.current_thread() is threading.main_thread():
+        ours = {
+            signum: default
+            for signum, default in (
+                (signal.SIGTERM, signal.SIG_DFL),
+                (signal.SIGINT, signal.default_int_handler),
+            )
+            if signal.getsignal(signum) == default
+        }
+    for signum in ours:
+        signal.signal(signum, note)
     try:
         with tempfile.TemporaryDirectory(prefix="lk-", dir="/tmp") as home:
+            cmd = ["gpg", "--homedir", home, "--batch", "--no-autostart", *args]
             try:
-                return subprocess.run(
-                    ["gpg", "--homedir", home, "--batch", "--no-autostart", *args],
-                    input=data,
-                    capture_output=True,
-                    check=False,
-                    timeout=GPG_TIMEOUT_SECONDS,
-                )
+                with subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                ) as proc:
+                    running.append(proc)
+                    try:
+                        if caught:  # it arrived before there was a gpg to kill
+                            proc.kill()
+                        out, err = proc.communicate(data, timeout=GPG_TIMEOUT_SECONDS)
+                    except BaseException:
+                        proc.kill()
+                        raise
+                return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
             except subprocess.TimeoutExpired as exc:
                 raise BootstrapError(
                     f"gpg did not finish within {GPG_TIMEOUT_SECONDS} seconds, "
@@ -554,8 +574,12 @@ def _gpg(args: list[str], data: bytes) -> subprocess.CompletedProcess[bytes]:
                     f"could not run gpg: {exc}. Install it first: sudo apt install gnupg"
                 ) from exc
     finally:
-        if catch_sigterm:
-            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        for signum, default in ours.items():
+            signal.signal(signum, default)
+        if caught:
+            if caught[0] == signal.SIGINT:
+                raise KeyboardInterrupt
+            raise SystemExit(128 + caught[0])
 
 
 def _key_problem(key: bytes) -> str | None:

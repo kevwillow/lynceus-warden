@@ -65,6 +65,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from lynceus.cli import bootstrap_kismet as bk
+from tests.fake_popen import popen_over
 
 # --- Test doubles ----------------------------------------------------------
 
@@ -392,6 +393,7 @@ def test_install_kismet_apt_repo_fresh_install_order_is_key_then_sources_then_up
         return _FakeCompleted(0, dearmored, b"")
 
     monkeypatch.setattr(bk.subprocess, "run", _fake_subprocess_run)
+    monkeypatch.setattr(bk.subprocess, "Popen", popen_over(_fake_subprocess_run))
 
     original_write_bytes = bk._atomic_write_bytes
     original_write_text = bk._atomic_write_text
