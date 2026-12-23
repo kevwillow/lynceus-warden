@@ -1737,6 +1737,12 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
   every later start. Each one says so once and then waits. It could repeat the line every minute.
 - **The watchlist has no UNIQUE constraint on (pattern, pattern_type)**, and databases already damaged
   or duplicated by the old race are not repaired.
+- **Two seeder runs adding first metadata to the same existing row at once** can fail one run on the
+  unique `watchlist_id`; run it again. (`Database.upsert_metadata`)
+- **A seed entry whose `argus_record_id` another row has stops the seed run on every run**, so later
+  entries of that file are not saved. (`seed_from_yaml`)
+- **The Argus import warns "operator-seeded" for a pattern that another import just stored** under a
+  different `argus_record_id`. (`import_csv`)
 
 ## Uninstall (2026-12-22)
 

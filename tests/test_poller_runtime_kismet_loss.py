@@ -37,6 +37,8 @@ from lynceus.poller import (
     Poller,
 )
 
+pytestmark = pytest.mark.usefixtures("restore_signal_handlers")
+
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "kismet_devices.json"
 
 DOWN_TITLE = "Lynceus: Kismet unreachable"

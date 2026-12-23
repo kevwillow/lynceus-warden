@@ -2483,7 +2483,7 @@ same shape as sweeping most of a class. The four above plus:
   with operator clicks now shares the window. Not patched: a UNIQUE constraint is a migration and
   changes what an importer collision does.
   **Since closed, without a constraint:** `add_watchlist` now checks and inserts in one `unit()`.
-  The Argus importer still writes its own rows.
+  The Argus importer makes the same check in its own `unit()`.
 
 ### ⭐ What this round is evidence for
 

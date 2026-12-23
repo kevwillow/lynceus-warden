@@ -107,8 +107,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Services starting together after an update no longer damage the database.** Two
   of them could run the same upgrade at once and lose a table, column or index,
   or fail to start. Now one upgrades and the others wait.
-- The web page and `lynceus-seed-watchlist` adding the same watchlist pattern at
-  once now store one row.
+- The web page, `lynceus-seed-watchlist` and the Argus import adding the same
+  watchlist pattern at once now store one row. Two imports of the same file at
+  once no longer report row errors.
+- A seeded watchlist row and its metadata are now saved together or not at all. A
+  row left without metadata was later taken by the Argus import for one of your
+  own.
 - **`--system --purge` removes the logs and `/opt/lynceus`.** It now deletes
   `/var/log/lynceus`, and `/opt/lynceus` when nothing is left in it. The system
   uninstall no longer follows a link, and removes only the command links that

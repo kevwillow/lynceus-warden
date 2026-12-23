@@ -27,7 +27,7 @@ import requests
 import yaml
 
 from .. import paths
-from ..db import Database
+from ..db import Database, insert_watchlist_if_absent
 from ..patterns import (
     canonicalize_mac_range_pattern,
     normalize_pattern,
@@ -1417,11 +1417,6 @@ def import_csv(
     for c in survivors:
         try:
             existing_md = db.get_metadata_by_argus_record_id(c.argus_id)
-            existing_wl = (
-                _watchlist_row_for(db, existing_md["watchlist_id"])
-                if existing_md is not None
-                else None
-            )
 
             # Operator-seeded collision (G4): Argus has no metadata for
             # this argus_record_id, yet a watchlist row already exists at
@@ -1445,6 +1440,16 @@ def import_csv(
             operator_wl = (
                 _watchlist_row_by_natural_key(db, c.pattern, c.pattern_type)
                 if existing_md is None
+                else None
+            )
+            if operator_wl is not None and db.get_metadata_by_argus_record_id(c.argus_id):
+                # Another program saved the row and its metadata between the
+                # two reads above. Leave both as they are.
+                report.unchanged += 1
+                continue
+            existing_wl = (
+                _watchlist_row_for(db, existing_md["watchlist_id"])
+                if existing_md is not None
                 else None
             )
 
@@ -1484,11 +1489,8 @@ def import_csv(
                 # one unit: a watchlist row saved without its metadata
                 # would read as operator-seeded on every later import.
                 with db.unit() as conn:
-                    cur = conn.execute(
-                        "INSERT INTO watchlist("
-                        "pattern, pattern_type, severity, description, "
-                        "mac_range_prefix, mac_range_prefix_length) "
-                        "VALUES (?, ?, ?, ?, ?, ?)",
+                    watchlist_id, inserted = insert_watchlist_if_absent(
+                        conn,
                         (
                             c.pattern,
                             c.pattern_type,
@@ -1498,8 +1500,24 @@ def import_csv(
                             c.mac_range_prefix_length,
                         ),
                     )
-                    _save_metadata(conn, int(cur.lastrowid), c.new_metadata)
-                report.imported_new += 1
+                    if inserted:
+                        _save_metadata(conn, watchlist_id, c.new_metadata)
+                    else:
+                        # Added since the lookups above.
+                        added_wl = _watchlist_row_for(db, watchlist_id)
+                        added_md = conn.execute(
+                            "SELECT argus_record_id FROM watchlist_metadata "
+                            "WHERE watchlist_id = ?",
+                            (watchlist_id,),
+                        ).fetchone()
+                if inserted:
+                    report.imported_new += 1
+                elif added_md is not None and added_md["argus_record_id"] == c.argus_id:
+                    # Another import just stored it.
+                    report.unchanged += 1
+                else:
+                    report.operator_preserved += 1
+                    _warn_operator_preserved(c, added_wl)
             else:
                 watchlist_id = int(existing_md["watchlist_id"])
                 if wl_changed or md_changed:

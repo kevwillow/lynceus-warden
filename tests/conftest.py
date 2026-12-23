@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import signal
 from pathlib import Path
 
 import pytest
@@ -246,3 +247,16 @@ def _record_host_only_gate_ran(request):
     yield
     if HOST_ONLY_MARKERS & {m.name for m in request.node.iter_markers()}:
         record_gate_ran(request.node.nodeid)
+
+
+@pytest.fixture
+def restore_signal_handlers():
+    """Put SIGTERM and SIGINT back after a test that calls ``run_forever``.
+
+    The poller installs its own handlers and leaves them. A later test that
+    kills a child or itself then meets the wrong handler.
+    """
+    saved = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
+    yield
+    for signum, handler in saved.items():
+        signal.signal(signum, handler)
