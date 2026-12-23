@@ -669,7 +669,8 @@ def test_roots_home_is_the_account_lists(tmp_path):
     for home, code in ((pwd.getpwuid(0).pw_dir, 0), (str(tmp_path), 2)):
         r = subprocess.run(
             ["bash", str(REPO_ROOT / "install.sh"), "--uninstall", "--user", "--dry-run"],
-            env=dict(os.environ, HOME=home), capture_output=True, text=True, timeout=30,
+            env=dict(os.environ, HOME=home, ROOT_HOME=str(tmp_path)),
+            capture_output=True, text=True, timeout=30,
         )
         assert r.returncode == code, (home, r.stdout + r.stderr)
 
