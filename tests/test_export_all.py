@@ -1009,3 +1009,35 @@ def test_a_signal_while_the_line_is_being_made_does_not_lose_it(
     err = capsys.readouterr().err
     assert err.count("\n") == 1 and str(_kept(out) / "old") in err
     assert _tree(_kept(out) / "old") == before
+
+
+def test_a_reused_inode_number_is_not_taken_for_the_new_export(db, tmp_path, monkeypatch):
+    """ext4 gives a freed number to the next folder made. On a full disk that folder
+    is the stand-in for the way back, and two interrupts there leave it standing."""
+    out, root, before = _earlier(db, tmp_path)
+    real_mkdir, real_rmdir, real_same, mkdirs = Path.mkdir, Path.rmdir, os.path.samestat, []
+
+    def mkdir(self, *a, **k):
+        if self != root:
+            return real_mkdir(self, *a, **k)
+        mkdirs.append(self)
+        if len(mkdirs) == 1:  # the swap fails for lack of room
+            raise OSError(28, "No space left on device")
+        real_mkdir(self, *a, **k)
+        raise KeyboardInterrupt  # just after the way back's mkdir
+
+    def rmdir(self):
+        if self == root:
+            raise KeyboardInterrupt  # and again before the stand-in is removed
+        return real_rmdir(self)
+
+    def samestat(a, b):  # once the new copy is gone, its number is the stand-in's
+        return not list(out.glob(".lynceus-export-*/new")) or real_same(a, b)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    monkeypatch.setattr(Path, "rmdir", rmdir)
+    monkeypatch.setattr(export_all.os.path, "samestat", samestat)
+    with pytest.raises(BaseException) as exc:  # noqa: B017, PT011
+        export_all.write_directory(db, out, now_ts=NOW, overwrite=True)
+    assert isinstance(exc.value, export_all.OldExportKept)
+    assert _tree(_kept(out) / "old") == before

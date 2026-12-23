@@ -417,8 +417,13 @@ def write_directory(
             except BaseException:  # Ctrl-C too
                 if os.path.lexists(old):
                     try:
-                        # First, so a full disk has room for the way back.
-                        shutil.rmtree(new, ignore_errors=True)
+                        if not _is_at(root, built):
+                            # The new copy is about to go. ext4 hands its inode
+                            # number to the next folder made, which may be the
+                            # way back's own, so nothing may match it now.
+                            built = None
+                            # First, so a full disk has room for the way back.
+                            shutil.rmtree(new, ignore_errors=True)
                     finally:
                         with contextlib.suppress(OSError):
                             _move_to_free_name(old, root)
