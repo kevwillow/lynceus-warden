@@ -534,7 +534,7 @@ def _schema_of(conn: sqlite3.Connection) -> set[tuple[str, str, str]]:
     out = set()
     for kind, name, sql in conn.execute(
         "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL "
-        "AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'"
+        r"AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name != 'schema_migrations'"
     ):
         sql = " ".join(_sql_without_comments(sql).split())
         out.add((kind, name, re.sub(r" ?([(),]) ?", r"\1", sql)))
@@ -1563,9 +1563,9 @@ class Database:
         for (table,) in self._conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'"
         ):
-            out[table] = {
-                row[1] for row in self._conn.execute(f"PRAGMA table_info({table})")
-            }
+            # As a parameter: a user's table name may need quotes.
+            columns = self._conn.execute("SELECT name FROM pragma_table_info(?)", (table,))
+            out[table] = {row[0] for row in columns}
         return out
 
     def _assert_no_columns_lost(
@@ -1649,6 +1649,9 @@ class Database:
         operator can either delete the offending rows or restore
         from backup before re-invoking rollback.
 
+        Raises ``RuntimeError``, before any step, for a database with a version
+        newer than this release's newest migration.
+
         Returns the ordered list of versions actually rolled back
         (skipping versions for which no down file exists, with a
         WARNING logged — that case is a packaging bug, not an
@@ -1657,9 +1660,17 @@ class Database:
         if target_version < 0:
             raise ValueError(f"target_version must be >= 0, got {target_version}")
         with _upgrade_lock(self._path):
+            applied = self.applied_versions()
+            known = max(int(p.name.split("_", 1)[0]) for p in self._iter_up_migration_files())
+            if applied and applied[-1] > known:
+                raise RuntimeError(
+                    f"the database is at version {applied[-1]} and this release knows "
+                    f"only up to {known}: roll back with the release that made it. "
+                    f"Nothing was changed."
+                )
             return [
                 self._roll_back_one(version)
-                for version in reversed(self.applied_versions())
+                for version in reversed(applied)
                 if version > target_version
             ]
 

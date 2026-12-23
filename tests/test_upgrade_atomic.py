@@ -557,3 +557,75 @@ def test_a_refused_down_file_gives_one_line_and_exit_1(tmp_path, monkeypatch, ca
     assert err.count("\n") == 1, err
     assert "030_made_up_down.sql" in err
     assert stamps(path)[-1] == 30
+
+
+@pytest.mark.parametrize(
+    "name", ["my notes", "my-notes", "order", "2024_copy", "notes.old", "backup(1)"]
+)
+def test_a_users_table_that_needs_quotes_does_not_stop_an_upgrade(tmp_path, name):
+    path = filled(tmp_path / "l.db", HEAD - 1)
+    conn = sqlite3.connect(path)
+    conn.execute(f'CREATE TABLE "{name}"(a)')
+    conn.execute(f'INSERT INTO "{name}" VALUES (1)')
+    conn.commit()
+    conn.close()
+    upgrade(path)
+    assert stamps(path)[-1] == HEAD
+    conn = sqlite3.connect(path)
+    assert conn.execute(f'SELECT a FROM "{name}"').fetchall() == [(1,)]
+    conn.close()
+
+
+def newer_database(path: Path) -> Path:
+    """As a later release would leave it: one more table, one more column."""
+    upgrade(filled(path, HEAD))
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE tags(a)")
+    conn.execute("ALTER TABLE devices ADD COLUMN tag")
+    conn.executemany("INSERT INTO schema_migrations VALUES (?, 1)", [(HEAD + 1,), (HEAD + 2,)])
+    conn.commit()
+    conn.close()
+    return path
+
+
+@pytest.mark.parametrize("target", [0, HEAD - 1, HEAD, HEAD + 2, 99])
+def test_rollback_refuses_a_database_from_a_newer_release(tmp_path, target):
+    path = newer_database(tmp_path / "l.db")
+    before = snapshot(path)
+    with Database(str(path)) as db:
+        with pytest.raises(RuntimeError, match="the release that made it"):
+            db.rollback_to(target)
+    assert snapshot(path) == before
+
+
+def test_the_command_gives_one_line_for_a_newer_database(tmp_path, capsys):
+    path = newer_database(tmp_path / "l.db")
+    before = snapshot(path)
+    code = validate.main(["rollback", "--db", str(path), "--target-version", "28", "--yes"])
+    err = capsys.readouterr().err
+    assert code == 1
+    assert err.count("\n") == 1, err
+    assert "the release that made it" in err and "SQL error" not in err
+    assert snapshot(path) == before
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "CREATE TRIGGER sqlite3_cleanup AFTER INSERT ON devices BEGIN SELECT 1; END",
+        "CREATE INDEX sqlitebrowser_idx ON devices(notes)",
+        "CREATE TABLE sqliteman_tmp(a)",
+        "CREATE VIEW sqlitev AS SELECT mac FROM devices",
+    ],
+    ids=["sqlite3_cleanup", "sqlitebrowser_idx", "sqliteman_tmp", "sqlitev"],
+)
+def test_a_users_object_named_sqlite_something_is_an_extra_object(tmp_path, extra):
+    path = tmp_path / "l.db"
+    old_release_stopped(path, 29, None)
+    conn = sqlite3.connect(path)
+    conn.execute(extra)
+    conn.close()
+    before = snapshot(path)
+    with pytest.raises(sqlite3.OperationalError, match="Restore a backup"):
+        upgrade(path)
+    assert snapshot(path) == before
