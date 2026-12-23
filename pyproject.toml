@@ -42,6 +42,8 @@ classifiers = [
 ]
 dependencies = [
     "requests>=2.34.2",
+    # Older releases decompress a reply with no limit.
+    "urllib3>=2.6.0",
     "pydantic>=2.14.4",
     "PyYAML>=6.0.4",
     "fastapi>=0.167.0,<1.0",
