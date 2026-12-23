@@ -32,6 +32,30 @@ What landed in the v0.2 cycle:
 
 ## Deferred features (revisit when conditions met)
 
+### Stopping during a slow device request
+A device request may take 180 seconds or more, and the units set no
+`TimeoutStopSec`, so systemd kills the daemon after 90. Wait in one-second
+steps and give up when the daemon is asked to stop.
+
+### Failed polls with no notice while Kismet's status request works
+After three failed polls the status request is asked, and if it answers nothing
+is sent: a device request that keeps failing (500, 401, not JSON) is silent.
+Send one notice, naming the error's class.
+
+### No notice when Kismet is down as the daemon starts
+The start-up health check exits without notifying, and systemd starts the
+daemon again every 5 seconds. Send the "unreachable" notice before exiting, at
+most once an hour, with the time kept in the state table.
+
+### `lynceus-setup --reconfigure` offers the defaults, not what is stored
+Pressing Enter replaces a stored `kismet_url` with the default and drops
+`ntfy_url` and the topic. Take each default from the existing file, shown
+without its login, in both wizards.
+
+### At DEBUG the log has the ntfy topic
+urllib3 logs each delivered notification as `"POST /<topic> HTTP/1.1" 200`, and
+a failed send's traceback has the path too. Mask the path for the ntfy host.
+
 ### Argus surveillance-equipment database
 A versioned, community-maintainable watchlist of RF signatures for known
 surveillance hardware: marked police vehicle WiFi/BT, body-worn cameras,
@@ -1709,15 +1733,11 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
 - **An install whose Kismet reply is over 64 MiB stays blind until someone acts.** Options: after a
   few such replies ask only for the last poll interval and log the gap, or ask Kismet for only the
   fields Lynceus uses.
-- **`MemoryMax=256M` in `deploy/lynceus.service` is passed by a reply of about 35 MB** (an estimate),
-  well under the 64 MiB limit. The unit `install.sh` installs has no memory limit. Measure a real
-  reply, then change the unit, the limit, or ask Kismet for fewer fields.
-- **An endless 502, 503 or 504 body from Kismet** is read by urllib3 before each retry, so that poll
-  hangs.
-- **`pyproject.toml` allows an old urllib3, which weakens the reply limit.** `urllib3>=2.6.0` would fix
-  it, and needs the lock files made again.
-- **`health_check` and `list_sources` have no reply size limit**, and no request to Kismet has a total
-  time limit.
+- **`MemoryMax=256M` in `deploy/lynceus.service` is passed by a reply of about 40 MB**, well under the
+  64 MiB limit: with whole records from Kismet 2025.09 the daemon peaked at 224 MiB at 35 MB, reached
+  256 MiB at 40 MB and was killed at 45 MB (measured without swap; `main` alike). A full 64 MiB reply
+  needs about 370 MiB. The unit `install.sh` installs has no memory limit. Change the unit or the
+  limit, or ask Kismet for fewer fields.
 
 ## Operator notices (2026-12-22)
 
