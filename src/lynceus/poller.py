@@ -3968,7 +3968,7 @@ class Poller:
         self._gap_notice = _Notice(
             "Lynceus: some Kismet devices were not recorded",
             "Kismet's device list was too large or too slow to read, so Lynceus "
-            f"skipped part of it. {gap}. Polls work again.",
+            f"skipped part of it. {gap}. Polls worked again after that.",
             "sent the skipped-devices notification",
         )
 
