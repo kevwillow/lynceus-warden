@@ -700,7 +700,7 @@ def parse_kismet_device(
         # broke the parser, and this is a log the product writes constantly.
         try:
             keys = sorted(raw)[:12] if isinstance(raw, dict) else []
-            shape_hint = f"{len(raw)} keys, first: {keys}" if keys else "<unreadable>"
+            shape_hint = f"{len(raw)} keys, first: {_cut(repr(keys))}" if keys else "<unreadable>"
         except Exception:
             shape_hint = "<unreadable>"
         log(
@@ -761,12 +761,16 @@ def _parse_kismet_device(
         # by any of these drop lines.
         log(
             logging.WARNING,
-            "dropping kismet device, non-string type: type=%r", kismet_type
+            "dropping kismet device, non-string type: type=%s", _cut(repr(kismet_type))
         )
         return None
     device_type = _TYPE_MAP.get(kismet_type)
     if device_type is None:
-        log(logging.DEBUG, "dropping kismet device, unrecognized type: type=%r", kismet_type)
+        log(
+            logging.DEBUG,
+            "dropping kismet device, unrecognized type: type=%s",
+            _cut(repr(kismet_type)),
+        )
         return None
 
     # The radio family this record ARRIVED on, captured before the
@@ -804,7 +808,7 @@ def _parse_kismet_device(
     try:
         mac = normalize_mac(raw_mac)
     except (ValueError, TypeError, AttributeError):
-        log(logging.WARNING, "dropping kismet device, malformed mac: %r", raw_mac)
+        log(logging.WARNING, "dropping kismet device, malformed mac: %s", _cut(repr(raw_mac)))
         return None
 
     signal = raw.get("kismet.device.base.signal")
@@ -824,12 +828,12 @@ def _parse_kismet_device(
             normalized: list[str] = []
             for u in raw_uuids:
                 if not isinstance(u, str):
-                    logger.debug("dropping non-string ble service uuid: %r", u)
+                    logger.debug("dropping non-string ble service uuid: %s", _cut(repr(u)))
                     continue
                 try:
                     normalized.append(normalize_uuid(u))
                 except ValueError:
-                    logger.debug("dropping malformed ble service uuid: %r", u)
+                    logger.debug("dropping malformed ble service uuid: %s", _cut(repr(u)))
             ble_service_uuids = tuple(normalized)
 
     seen_by_sources: tuple[str, ...] = ()
@@ -870,8 +874,8 @@ def _parse_kismet_device(
                 label = uuid_v
                 logger.debug(
                     "seenby source name missing, falling back to uuid: "
-                    "mac=%r uuid=%r",
-                    raw_mac, uuid_v,
+                    "mac=%s uuid=%s",
+                    _cut(repr(raw_mac)), _cut(repr(uuid_v)),
                 )
             if label is None or label in seen:
                 continue
@@ -947,7 +951,7 @@ def _parse_kismet_device(
     except ValidationError as e:
         log(
             logging.WARNING,
-            "dropping kismet device, failed validation: mac=%r: %s", raw_mac, e
+            "dropping kismet device, failed validation: mac=%s: %s", _cut(repr(raw_mac)), e
         )
         return None
 

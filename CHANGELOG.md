@@ -166,11 +166,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   no push starts more than 3 seconds after the bridge is told to stop. With the
   bridge on and a hanging ntfy, stopping can take up to 20 seconds.
 - A Kismet device reply over 64 MiB (after decompression) is now refused: the
-  poll fails and is retried from the same point, instead of using up memory. One
-  notice tells you to restart Kismet or clear its device list.
+  poll fails instead of using up memory. One notice says so.
+- **A device list that stays too large or too slow is no longer asked for for
+  good.** After 3 such polls in a row, Lynceus asks only for the time since
+  shortly before the last such poll. Devices that only Kismet saw, and only in
+  the skipped time, are not recorded; the log and one notice give its start and
+  end.
+- Log lines at INFO and above about dropped Kismet records and about source names
+  cut long values to 200 characters.
 - The "Kismet reachable again" and "allowlist failed to load" notices are tried
   again when ntfy doesn't take them: once per poll, 4 times in all. After that
-  the log says you were not told.
+  the log says you may not have been told.
 - Shadow rule counts no longer lose hits when the poller and the Bluetooth bridge
   count at the same time.
 - The GPS switch is now checked in the same step as the write. Once you turn it

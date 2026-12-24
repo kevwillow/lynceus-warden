@@ -61,6 +61,7 @@ def test_a_passed_deadline_is_told_once_per_outage(tmp_path, monkeypatch, slow, 
     assert len(ntfy.titles()) == notices
     for _, _title, message in ntfy.calls:
         assert "within 0.6 seconds" in message
+        assert "only for the time since shortly before the last such poll" in message
         assert "kismet_timeout_seconds higher than 0.1 " in message
 
 
@@ -77,7 +78,8 @@ def test_at_the_highest_timeout_no_higher_number_is_advised(tmp_path):
     poller._note_kismet_poll_result(poll_failed=True, reply_deadline=720.0)
     ((_, _title, message),) = ntfy.calls
     assert "higher than" not in message
-    assert "Restart Kismet or clear its device list." in message
+    assert "until a poll works: restart Kismet. The Bluetooth bridge" in message
+    assert "clear its device list" not in message
 
 
 def _slow(poller, n=1):

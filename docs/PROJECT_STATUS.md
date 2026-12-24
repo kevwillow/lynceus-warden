@@ -142,7 +142,9 @@ Things lynceus explicitly does not do today:
 - **Kismet retries are short, with no circuit breaker.** A request that
   cannot connect, gets no reply in time, or gets a 502, 503 or 504 is tried
   up to three more times. A poll that still fails is logged, and the next
-  poll asks for the same period again.
+  poll asks for the same period again. The exception is a device reply that
+  is too large or too slow three polls in a row: the next poll then skips
+  ahead, and devices seen only in the skipped time are not recorded.
 - **Sightings retention is opt-in and defaults to OFF.** Set
   `sightings_retention_days` to bound the table; while it is unset,
   `sightings` grows without limit and manual rotation is the workaround.

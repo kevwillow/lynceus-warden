@@ -35,7 +35,7 @@ SIGHTING_GPS_KEY = "sighting_gps"
 
 def insert_evidence_row(conn: sqlite3.Connection, alert_id: int, row: tuple) -> int:
     """The bare evidence INSERT, inside the caller's transaction. ``row`` is
-    what ``evidence.capture_evidence(db, None, ...)`` returns."""
+    what ``evidence.capture_evidence(...)`` returns."""
     cur = conn.execute(
         "INSERT INTO evidence_snapshots("
         "alert_id, mac, captured_at, kismet_record_json, "

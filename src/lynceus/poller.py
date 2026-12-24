@@ -12,6 +12,7 @@ import signal
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from weakref import WeakKeyDictionary
 
@@ -32,6 +33,7 @@ from .kismet import (
     KismetClient,
     KismetDeadlinePassed,
     KismetReplyTooLarge,
+    _cut,
 )
 from .notify import (
     Notifier,
@@ -72,6 +74,11 @@ STATE_KEY_LAST_POLL = "last_poll_ts"
 #: a locked DB or a full disk being cleared. A failure that outlives it is not
 #: transient, so the watermark advances and the loss is logged at ERROR.
 POLL_WATERMARK_MAX_HOLDS = 3
+
+#: Device replies in a row that were too large or too slow before a poll asks
+#: only for the last interval. Such a reply does not move the watermark, so the
+#: next one is asked for the same list and more, and never gets smaller.
+OVERSIZE_POLLS_BEFORE_SKIP = 3
 
 #: How far the wall clock may drift from elapsed monotonic time within one
 #: process before this tick's clock is treated as untrustworthy.
@@ -1355,8 +1362,6 @@ def process_observation(
             evidence = None
             if config.evidence_capture_enabled and obs.raw_record is not None:
                 evidence = capture_evidence(
-                    db,
-                    None,
                     hit.mac,
                     obs.raw_record,
                     now_ts=now_ts,
@@ -2364,6 +2369,8 @@ def poll_once(
     severity_overrides: RuntimeSeverityOverride | None = None,
     rule_type_suppression_counter: dict[str, int] | None = None,
     clock_trusted: bool = True,
+    not_before: int | None = None,
+    on_answered: Callable[[int], None] | None = None,
 ) -> int:
     """Run one poll tick: fetch from Kismet, persist sightings, evaluate rules.
 
@@ -2394,6 +2401,11 @@ def poll_once(
     empty dict to inspect accumulation directly. ``None`` (the
     default, used by ad-hoc callers) means no accumulation — the
     gate still suppresses correctly; only the breakdown is dropped.
+
+    ``not_before`` skips what Kismet saw up to then, unless the watermark is
+    already later or the clock is untrusted. ``on_answered`` is called with the
+    watermark the tick started from, once the reply is handled and the new
+    watermark is written.
     """
     if ruleset is None:
         ruleset = Ruleset()
@@ -2417,8 +2429,12 @@ def poll_once(
     # so the poller never sees the dropped raw record. Pass a mutable
     # single-element list so the count survives the call boundary.
     unparseable_counter: list[int] = [0]
+    since_ts = last_poll_ts
+    if not_before is not None and clock_trusted:
+        # Never earlier than the watermark: a device fetched twice counts twice.
+        since_ts = max(last_poll_ts, not_before)
     observations = client.get_devices_since(
-        last_poll_ts,
+        since_ts,
         capture_probe_ssids=config.capture.probe_ssids,
         capture_ble_name=config.capture.ble_friendly_names,
         evidence_capture_enabled=config.evidence_capture_enabled,
@@ -2525,7 +2541,7 @@ def poll_once(
             "source_allowlist mismatch on tick: %d records seen by sources=%s "
             "not in allowlist=%s",
             dropped_source_allowlist,
-            sorted(dropped_sources_seen),
+            _cut(repr(sorted(dropped_sources_seen))),
             allowlist_repr,
         )
     # Heartbeat: emitted every tick regardless of values so a silent
@@ -2648,6 +2664,9 @@ def poll_once(
             db.set_state(STATE_KEY_WATERMARK_HOLDS, "0")
     if watermark is not None:
         db.set_state(STATE_KEY_LAST_POLL, str(watermark))
+    # Here, not on return: the housekeeping below can still raise.
+    if on_answered is not None:
+        on_answered(last_poll_ts)
     # Per-poll housekeeping for the rule_type_snoozes table: physically
     # delete rows whose expires_at has passed. Cheap (table is tiny;
     # indexed on expires_at) and defensive — the gate's
@@ -3170,6 +3189,10 @@ class ClockAnchor:
         return False
 
 
+def _utc(ts: int) -> str:
+    return _dt.datetime.fromtimestamp(ts, tz=_dt.UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
 def _send_operator_notice(notifier: Notifier, title: str, message: str) -> bool:
     """Send a notice about Lynceus itself. A send that raises counts as failed."""
     try:
@@ -3199,7 +3222,7 @@ class _Notice:
         elif self.attempts >= NOTIFY_MAX_ATTEMPTS:
             self.done = True
             logger.error(
-                "%r FAILED all %d delivery attempts — the operator has NOT been told",
+                "%r FAILED all %d delivery attempts — the operator may not have been told",
                 self.title,
                 self.attempts,
             )
@@ -3399,6 +3422,12 @@ class Poller:
         #: Set from the first too-large reply until a poll works again.
         self._too_large_notice: _Notice | None = None
         self._too_slow_notice: _Notice | None = None
+        #: Too-large and too-slow replies since a reply was last handled, and
+        #: when the latest of them was asked for (None if the clock moved since).
+        self._oversize_polls = 0
+        self._oversize_asked_at: int | None = None
+        #: A later gap needs more polls than this has tries, so one slot is enough.
+        self._gap_notice: _Notice | None = None
         # Rule_type snooze suppression accumulator. Cumulative across
         # poll cycles; flushed to an INFO summary every
         # SUPPRESSION_LOG_INTERVAL_SECONDS. Initialized to "log on the
@@ -3791,6 +3820,8 @@ class Poller:
         overrides) entirely, and carries ``priority_override=4`` so it stays
         out of the priority-5 reserved for opted-in watchlist hits.
         """
+        if self._gap_notice is not None:
+            self._gap_notice.try_send(self.notifier)
         if not poll_failed:
             # ⛔ Pair the recovery with a down the operator ACTUALLY received.
             # Keyed on `_kismet_down_delivered`, not `_kismet_down_alerted`:
@@ -3822,8 +3853,12 @@ class Poller:
                     "Lynceus: Kismet reply too large",
                     "Kismet's device list is too large to read (over "
                     f"{KISMET_REPLY_MAX_BYTES // (1024 * 1024)} MiB, or too many values), "
-                    "so the poll fails. Lynceus sees no new Wi-Fi devices until this ends. "
-                    "Restart Kismet or clear its device list.",
+                    f"so the poll fails. After {OVERSIZE_POLLS_BEFORE_SKIP} polls like this "
+                    "in a row, Lynceus asks only for the time since shortly before the last "
+                    "such poll, and devices seen only in the time it skips are not "
+                    "recorded. If that fails too, "
+                    "Lynceus records no devices from Kismet until a poll works: restart "
+                    "Kismet. The Bluetooth bridge is not affected.",
                     "sent the reply-too-large notification",
                 )
             self._too_large_notice.try_send(self.notifier)
@@ -3833,17 +3868,22 @@ class Poller:
             if self._too_slow_notice is None:
                 # The deadline is six times the timeout, and config stops that at 120.
                 timeout = reply_deadline / 6
-                advice = (
-                    f"To allow more time, set kismet_timeout_seconds higher than {timeout:g} "
-                    "(up to 120)."
-                    if timeout < 120
-                    else "Restart Kismet or clear its device list."
-                )
+                advice = "restart Kismet"
+                if timeout < 120:
+                    advice += (
+                        f", or to allow more time set kismet_timeout_seconds higher than "
+                        f"{timeout:g} (up to 120)"
+                    )
                 self._too_slow_notice = _Notice(
                     "Lynceus: Kismet reply too slow",
                     "Kismet's device list did not arrive within "
-                    f"{reply_deadline:g} seconds, so the poll fails. Lynceus sees no "
-                    f"new Wi-Fi devices until this ends. {advice}",
+                    f"{reply_deadline:g} seconds, so the poll fails. After "
+                    f"{OVERSIZE_POLLS_BEFORE_SKIP} polls like this in a row, Lynceus asks "
+                    "only for the time since shortly before the last such poll, and devices "
+                    "seen only in the time it skips are not recorded. If that fails too, "
+                    "Lynceus records no devices "
+                    f"from Kismet until a poll works: {advice}. "
+                    "The Bluetooth bridge is not affected.",
                     "sent the reply-too-slow notification",
                 )
             self._too_slow_notice.try_send(self.notifier)
@@ -3911,6 +3951,28 @@ class Poller:
             self._consecutive_poll_failures,
             self._kismet_down_attempts,
             NOTIFY_MAX_ATTEMPTS,
+        )
+
+    def _poll_answered(self, floor: int | None, watermark: int) -> None:
+        """A reply was handled. If it was asked from ``floor``, tell what that left out."""
+        self._oversize_polls = 0
+        self._oversize_asked_at = None
+        if floor is None or floor <= watermark:
+            return
+        span = f"between {_utc(watermark)} and {_utc(floor)}" if watermark else (
+            f"before {_utc(floor)}"
+        )
+        gap = f"Devices that only Kismet saw, and only {span}, were not recorded"
+        logger.error(
+            "skipped part of Kismet's device list, which was too large or too slow to read. "
+            "%s",
+            gap,
+        )
+        self._gap_notice = _Notice(
+            "Lynceus: some Kismet devices were not recorded",
+            "Kismet's device list was too large or too slow to read, so Lynceus "
+            f"skipped part of it. {gap}. Polls worked again after that.",
+            "sent the skipped-devices notification",
         )
 
     def clock_is_trusted(self, now_ts: int) -> bool:
@@ -4019,6 +4081,18 @@ class Poller:
                     self._observe_ble_bridge(bridge_thread)
                     # Exactly once per tick: it advances the hold counter.
                     clock_trusted = self.clock_is_trusted(now_ts)
+                    if not clock_trusted:
+                        # A time read from the old clock can be in the new one's future.
+                        self._oversize_asked_at = None
+                    floor = None
+                    if (
+                        self._oversize_polls >= OVERSIZE_POLLS_BEFORE_SKIP
+                        and self._oversize_asked_at is not None
+                    ):
+                        # min(): the clock may step back a little and stay trusted.
+                        floor = min(self._oversize_asked_at, now_ts) - (
+                            self.config.poll_interval_seconds
+                        )
                     poll_once(
                         self.client,
                         self.db,
@@ -4032,6 +4106,8 @@ class Poller:
                         source_locations=self.config.kismet_source_locations,
                         severity_overrides=self.severity_overrides,
                         rule_type_suppression_counter=self._rule_type_suppression_counter,
+                        not_before=floor,
+                        on_answered=functools.partial(self._poll_answered, floor),
                     )
                     self._maybe_clear_source_alias_map_on_drops()
                     self._maybe_flush_suppression_summary(now_ts=now_ts)
@@ -4041,6 +4117,12 @@ class Poller:
                     reply_too_large = isinstance(exc, KismetReplyTooLarge)
                     if isinstance(exc, KismetDeadlinePassed):
                         reply_deadline = exc.seconds
+                    # Other failures neither count nor reset the count: a Kismet that
+                    # also drops out between such replies would otherwise never skip.
+                    if reply_too_large or reply_deadline is not None:
+                        self._oversize_polls += 1
+                        if clock_trusted:
+                            self._oversize_asked_at = now_ts
                 # Runtime Kismet-loss paired alert (0.9.1). Guarded separately
                 # so a misbehaving notifier can't kill the poll loop — the same
                 # loop-survival invariant the poll_once boundary above protects.
