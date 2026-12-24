@@ -15,10 +15,12 @@ webui helper so operators see one recognizable shape across all surfaces.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 import yaml
+from pydantic import BaseModel
 
 
 def redact_ntfy_topic(topic: str | None) -> str:
@@ -244,91 +246,32 @@ class RedactionFailure(RuntimeError):
     merely logs would be a failure that ships.
     """
 
-# YAML value forms that mean "no secret present" — these pass through
-# unchanged so the redactor doesn't disguise an unset field as a redacted
-# one. The wizard never writes these forms when a credential is supplied,
-# so seeing one means the operator intentionally cleared the field.
-_EMPTY_VALUE_TOKENS = frozenset({"", "null", "Null", "NULL", "~", "''", '""'})
-
-_SECRET_LINE_RE = re.compile(
-    r"^(?P<key>" + "|".join(_SECRET_FIELDS) + r")(?P<sep>\s*:\s*)(?P<val>.*)$"
-)
-
-# ⚠️ kismet_url was NOT inspected at all, only ntfy_url. Both accept
-# `scheme://user:pass@host/...`, and the Kismet one guards the capture API.
+# Both accept ``scheme://user:pass@host/...``, and the Kismet one guards the
+# capture API.
 _URL_FIELDS: tuple[str, ...] = ("ntfy_url", "kismet_url")
 
-_URL_LINE_RE = re.compile(
-    r"^(?P<key>" + "|".join(_URL_FIELDS) + r")(?P<sep>\s*:\s*)(?P<val>.*)$"
+#: What an address may look like to be shared: nothing in it can be a login.
+_PLAIN_ADDRESS_RE = re.compile(
+    r"(?:[A-Za-z][A-Za-z0-9+.-]*://)?"  # a missing http:// is a mistake worth seeing
+    r"(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_.-]+)(?::[0-9]+)?"
+    r"(?:/[^\s@?#:]*)?"
 )
 
 
-def _strip_url_userinfo(raw: str) -> str | None:
-    """Strip ``user:pass@`` from a URL value. Return None if no userinfo.
-
-    Preserves YAML quoting (single or double) so the rewritten line stays
-    a valid YAML scalar. Returns None for empty / null-token inputs and
-    for URLs that don't actually carry userinfo, so callers know to leave
-    the original line untouched.
-    """
-    if raw in _EMPTY_VALUE_TOKENS:
-        return None
-    # ⛔ Split the YAML inline comment off FIRST. `urlsplit` reads `#` as the
-    # start of a fragment, so `kismet_url: http://h:2501  # broker` parsed as a
-    # URL with fragment " broker" -- and dropping "the fragment" silently ate
-    # the operator's comment. YAML requires whitespace before an inline `#`,
-    # which is exactly what distinguishes it from a genuine URL fragment.
-    comment = ""
-    for marker in ("  #", " #"):
-        idx = raw.find(marker)
-        if idx != -1:
-            comment = raw[idx:]
-            raw = raw[:idx]
-            break
-    raw = raw.rstrip()
-    if raw in _EMPTY_VALUE_TOKENS:
-        return None
-    quote = ""
-    inner = raw
-    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ('"', "'"):
-        quote = raw[0]
-        inner = raw[1:-1]
-    try:
-        parts = urlsplit(inner)
-    except ValueError:
-        return None
-    has_userinfo = "@" in parts.netloc
-    # ⚠️ A token rides in `?token=` as often as in userinfo, and returning None
-    # for "no @" meant a query-string credential was never touched at all.
-    if not has_userinfo and not parts.query and not parts.fragment:
-        return None
-    # ⛔ rsplit, not split. The userinfo delimiter is the LAST '@' -- a
-    # password containing '@' ("alice:p@ss@host") left "ss@host" as the new
-    # netloc, i.e. part of the credential surviving as apparent userinfo.
-    new_netloc = parts.netloc.rsplit("@", 1)[1] if has_userinfo else parts.netloc
-    # ⛔ query and fragment are dropped, not preserved. `ntfy_topic` is treated
-    # as a shared secret by this module's own header, and a topic or bearer
-    # token rides in `?token=` just as often as in userinfo. Keeping them was
-    # stripping the lock and leaving the key under the mat.
-    new_url = urlunsplit((parts.scheme, new_netloc, parts.path, "", ""))
-    if f"{quote}{new_url}{quote}" == f"{quote}{inner}{quote}":
-        return None  # nothing actually changed; leave the line alone
-    return f"{quote}{new_url}{quote}{comment}"
+def _shareable_address(value: object) -> str:
+    """``value`` without login, query and fragment, or the placeholder."""
+    if not isinstance(value, str):
+        return REDACTED_PLACEHOLDER
+    # An "@" that is still there means the login could not be told apart, and
+    # cutting at a "?" or "#" could keep the first half of a password.
+    address = url_without_password(value.strip())
+    if "@" not in address:
+        address = re.split(r"[?#]", address, maxsplit=1)[0]
+    return address if _PLAIN_ADDRESS_RE.fullmatch(address) else REDACTED_PLACEHOLDER
 
 
-def _url_has_credential(value: object) -> bool:
-    """True when a URL-field value still carries userinfo, a query or a fragment."""
-    if not isinstance(value, str) or value.strip() in _EMPTY_VALUE_TOKENS:
-        return False
-    try:
-        parts = urlsplit(value.strip())
-    except ValueError:
-        return True  # unparseable: can't prove it clean
-    return "@" in parts.netloc or bool(parts.query) or bool(parts.fragment)
-
-
-def _require_settings(filename: str, content: str) -> None:
-    """Raise ``RedactionFailure`` unless ``content`` is YAML settings or empty.
+def _require_settings(filename: str, content: str) -> dict | None:
+    """The settings in ``content``, or ``RedactionFailure`` if it holds none.
 
     Only a parsed file can be checked for what is left in it. The message
     names the place and the kind of problem and quotes nothing from the file.
@@ -348,7 +291,7 @@ def _require_settings(filename: str, content: str) -> None:
         why = type(exc).__name__
     else:
         if data is None or isinstance(data, dict):
-            return
+            return data
         why = None
     problem = (
         "is not a list of settings (name: value)" if why is None else f"does not parse: {why}"
@@ -363,243 +306,128 @@ def redact_yaml_config(filename: str, content: str) -> tuple[str, list[str]]:
     """Return ``(redacted_content, redacted_field_names)`` for a config file.
 
     Only ``lynceus.yaml`` carries credentials in the current schema (see
-    ``config.Config``). Other Lynceus config files — ``rules.yaml``,
-    ``severity_overrides.yaml``, ``allowlist.yaml``, ``allowlist_ui.yaml`` —
+    ``config.Config``). Other Lynceus config files (``rules.yaml``,
+    ``severity_overrides.yaml``, ``allowlist.yaml``, ``allowlist_ui.yaml``)
     have no secret-bearing fields and pass through unchanged with an empty
     field list. Callers record the empty list in the export manifest so the
     receiver can see that those files were considered and found clean,
     rather than skipped.
 
-    The implementation is intentionally line-based — not YAML round-trip —
-    so operator comments, key ordering, and whitespace survive. Trade-off:
-    secrets written as block scalars (``key: |``) or folded scalars
-    (``key: >``) are not recognized and would round-trip raw. The wizard
-    never produces those forms for credential fields, but an operator who
-    hand-edits to a block scalar is responsible for that choice.
+    ``lynceus.yaml`` is read, cleaned and written again:
 
-    Redacted shapes:
-    - ``kismet_api_key: TOKEN``       -> ``kismet_api_key: <REDACTED>``
-    - ``ntfy_auth_token: TOKEN``      -> ``ntfy_auth_token: <REDACTED>``
-    - ``ntfy_topic: TOKEN``           -> ``ntfy_topic: <REDACTED>``
-    - ``ntfy_url: https://u:p@h/...`` -> ``ntfy_url: https://h/...``
-      (only when userinfo is present; otherwise unchanged)
+    - The value of a secret setting becomes ``<REDACTED>``.
+    - An address loses its login, query and fragment. One that does not look
+      like a plain address after that becomes ``<REDACTED>``.
+    - A setting Lynceus does not know keeps its name, not its value: it can be
+      a secret setting, spelled wrong.
+    - Any other value with an "@" or a secret of this file in it becomes
+      ``<REDACTED>``.
+    - Comments are left out. They can hold anything.
 
-    Returns the field names that were actually changed. For ``ntfy_url``
-    the entry is ``"ntfy_url:userinfo"`` to distinguish "URL credential
-    stripped" from "secret value masked".
+    Returns the names of the settings that were changed. For an address the
+    entry is ``"ntfy_url:userinfo"``, to tell "login left out" from "value
+    masked".
 
     A ``lynceus.yaml`` that does not parse, or is not a list of settings,
     raises ``RedactionFailure``.
     """
     if Path(filename).name != "lynceus.yaml":
         return content, []
-    _require_settings(filename, content)
+    # Imported here because config.py imports this module.
+    from .config import Config
 
-    redacted_fields: list[str] = []
-    out_chunks: list[str] = []
-    # ⛔ Learned by PARSING THE ORIGINAL, not by scraping the lines we rewrote.
-    # An anchor parks the credential under an innocent key and leaves only a
-    # reference where the secret name is (`cred: &c TOKEN` / `kismet_api_key:
-    # *c`). Scraping the matched line records the string `*c` and never learns
-    # the token, so the masked LINE looked like success while the value sat
-    # three lines up. Resolving through the loader is what makes an alias give
-    # up what it points at.
-    seen_secret_values: list[str] = _secret_values_in(content)
-
-    for line in content.splitlines(keepends=True):
-        # Split body from trailing newline so the regex matches without
-        # the EOL eating into the value group.
-        stripped = line.rstrip("\r\n")
-        eol = line[len(stripped):]
-
-        m = _SECRET_LINE_RE.match(stripped)
-        if m:
-            value_token = m.group("val").strip()
-            if value_token in _EMPTY_VALUE_TOKENS:
-                out_chunks.append(line)
-                continue
-            out_chunks.append(
-                f"{m.group('key')}{m.group('sep')}{REDACTED_PLACEHOLDER}{eol}"
-            )
-            redacted_fields.append(m.group("key"))
-            continue
-
-        m = _URL_LINE_RE.match(stripped)
-        if m:
-            stripped_url = _strip_url_userinfo(m.group("val").strip())
-            if stripped_url is not None:
-                out_chunks.append(
-                    f"{m.group('key')}{m.group('sep')}{stripped_url}{eol}"
-                )
-                redacted_fields.append(f"{m.group('key')}:userinfo")
-                continue
-
-        out_chunks.append(line)
-
-    rewritten = "".join(out_chunks)
-
-    # ⛔ VERIFY, then claim. Everything above is a syntax-recognising rewriter,
-    # and the caller turns its return value into `redaction_applied: true` in a
-    # manifest an operator hands to a stranger. Ten of eleven spellings of the
-    # same credential survived that rewriter, four of them while being REPORTED
-    # as redacted. So the rewriter no longer gets the last word: the result is
-    # parsed and checked, and if a secret is still in there the formatting-
-    # preserving output is thrown away for one that is actually clean.
-    survivors = _secret_values_surviving(rewritten)
-    escaped = [v for v in seen_secret_values if v in rewritten]
-    if not survivors and not escaped:
-        return rewritten, redacted_fields
-    # Field names only: the rest of a path, and any value, is the operator's text.
-    survivors = sorted({path.rsplit(".", 1)[-1] for path in survivors})
-    if escaped:
-        survivors.append("<value escaped elsewhere>")
-
-    fallback = _redact_semantically(content, seen_secret_values)
-    if fallback is not None:
-        dumped, changed = fallback
-        if not _secret_values_surviving(dumped) and not any(
-            v in dumped for v in seen_secret_values
-        ):
-            # Comments and key order are gone; the credential is too.
-            return dumped, sorted(set(redacted_fields) | set(changed))
-
-    # Neither path could prove the file clean. Refuse to emit it rather than
-    # ship a live credential under a manifest that says otherwise -- the caller
-    # records the failure and the receiver sees the file is missing, which is a
-    # far better outcome than a token they can use.
-    raise RedactionFailure(
-        f"could not redact {filename}: secret-bearing keys still present after "
-        f"redaction ({', '.join(survivors)}). The file was NOT included."
-    )
-
-
-def _secret_values_surviving(text: str) -> list[str]:
-    """Secret-bearing keys whose value is still a real value after redaction.
-
-    ⛔ This exists because the line rewriter REPORTED SUCCESS on forms it
-    cannot handle. Measured on the shipped implementation, ten of eleven YAML
-    spellings of the same credential survived, and four of them --- block
-    scalar, folded scalar, an anchor holding the value, a commented-out copy
-    --- were reported in ``redacted_fields`` as though they had been removed.
-    The docstring above discloses the block-scalar limitation honestly; what it
-    did not disclose is that the limitation is announced as a SUCCESS. A
-    manifest saying ``redaction_applied: true`` over a live Kismet token is
-    worse than one saying nothing, because the operator hands the archive to a
-    stranger on the strength of it.
-
-    Parsing is what makes this syntax-independent: after ``safe_load`` there is
-    no difference between an indented key, a quoted key, a flow mapping, a
-    block scalar or an alias --- there is just a value. Returns the dotted key
-    paths that still hold something other than the placeholder or an empty
-    token.
-    """
-    try:
-        docs = list(yaml.safe_load_all(text))
-    except yaml.YAMLError:
-        # Unparseable after rewriting: we cannot prove anything about it.
-        return ["<unparseable>"]
-
-    survivors: list[str] = []
-
-    def walk(node: object, path: str) -> None:
-        if isinstance(node, dict):
-            for key, value in node.items():
-                child = f"{path}.{key}" if path else str(key)
-                if str(key) in _URL_FIELDS and _url_has_credential(value):
-                    survivors.append(child)
-                if str(key) in _SECRET_FIELDS and not isinstance(value, (dict, list)):
-                    rendered = "" if value is None else str(value)
-                    if (
-                        rendered != REDACTED_PLACEHOLDER
-                        and rendered.strip() not in _EMPTY_VALUE_TOKENS
-                    ):
-                        survivors.append(child)
-                walk(value, child)
-        elif isinstance(node, list):
-            for i, item in enumerate(node):
-                walk(item, f"{path}[{i}]")
-
-    for doc in docs:
-        walk(doc, "")
-    return survivors
-
-
-def _redact_semantically(
-    content: str, known_values: list[str] | None = None
-) -> tuple[str, list[str]] | None:
-    """Parse, replace every secret value, re-dump. Loses comments; keeps truth.
-
-    The fallback for a file the line rewriter could not clean. Comments and key
-    order are sacrificed deliberately: an export that preserves the operator's
-    formatting and their live credential is not a trade-off worth having.
-    """
-    try:
-        data = yaml.safe_load(content)
-    except yaml.YAMLError:
-        return None
-    if not isinstance(data, dict):
-        return None
+    data = _require_settings(filename, content)
+    if not data:
+        return "", []
     changed: list[str] = []
-    known = set(known_values or ())
-
-    def scrub(node: object) -> None:
-        if isinstance(node, dict):
-            for key in list(node):
-                value = node[key]
-                # Scrubbed by VALUE as well as by key name, so a credential
-                # parked under an innocent key via a YAML anchor goes too.
-                # URL fields are cleaned, not blanked: the host stays useful.
-                if str(key) in _URL_FIELDS and _url_has_credential(value):
-                    cleaned = _strip_url_userinfo(value.strip())
-                    node[key] = cleaned if cleaned is not None else REDACTED_PLACEHOLDER
-                    changed.append(f"{key}:userinfo")
-                elif not isinstance(value, (dict, list)) and str(value) in known:
-                    node[key] = REDACTED_PLACEHOLDER
-                    changed.append(str(key))
-                elif str(key) in _SECRET_FIELDS and not isinstance(value, (dict, list)):
-                    rendered = "" if value is None else str(value)
-                    if rendered.strip() not in _EMPTY_VALUE_TOKENS:
-                        node[key] = REDACTED_PLACEHOLDER
-                        changed.append(str(key))
-                else:
-                    scrub(value)
-        elif isinstance(node, list):
-            for item in node:
-                scrub(item)
-
-    scrub(data)
-    return yaml.safe_dump(data, sort_keys=False), changed
-
-
-def _secret_values_in(text: str) -> list[str]:
-    """Every RESOLVED value held under a secret-bearing key, at any depth.
-
-    Resolved, so a YAML alias yields the credential it points at rather than
-    the reference. Short values are dropped: a two-character value cannot be
-    searched for in a config file without matching everything.
-    """
     try:
-        docs = list(yaml.safe_load_all(text))
-    except yaml.YAMLError:
+        secrets = _secret_values_in(data)
+        _mask(data, Config, secrets, changed)
+        cleaned = yaml.safe_dump(
+            data,
+            sort_keys=False,
+            allow_unicode=True,
+            width=float("inf"),
+            line_break="\r\n" if "\r\n" in content else "\n",
+        )
+        # Check, then claim: the caller records this file as redacted.
+        shared = [text for text in _texts(load_yaml(cleaned)) if text not in Config.model_fields]
+    except RecursionError:
+        raise RedactionFailure(
+            f"could not redact {filename}: it is nested too deeply. The file was NOT included."
+        ) from None
+    if any(secret in text for text in shared for secret in secrets):
+        raise RedactionFailure(
+            f"could not redact {filename}: a secret is still in it after redaction. "
+            "The file was NOT included."
+        )
+    return cleaned, changed
+
+
+def _is_empty(value: object) -> bool:
+    """True for a setting left empty, so an unset secret does not look like a hidden one."""
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _mask(
+    settings: dict, model: type[BaseModel], secrets: list[str], changed: list[str]
+) -> None:
+    """Replace what must not be shared in ``settings``, which ``model`` describes."""
+    for key, value in list(settings.items()):
+        name = str(key)
+        field = model.model_fields.get(name)
+        if field is None and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
+            # An address or a sentence, not the name of a setting.
+            del settings[key]
+            key = name = REDACTED_PLACEHOLDER
+        elif _is_empty(value):
+            continue
+        section = field.annotation if field else None
+        is_section = isinstance(section, type) and issubclass(section, BaseModel)
+        if is_section and isinstance(value, dict):
+            _mask(value, section, secrets, changed)
+        elif field and name in _URL_FIELDS:
+            settings[key] = _shareable_address(value)
+            if settings[key] == REDACTED_PLACEHOLDER:
+                changed.append(name)
+            elif settings[key] != value:
+                changed.append(f"{name}:userinfo")
+        elif (
+            field is None
+            or is_section
+            or name in _SECRET_FIELDS
+            or any("@" in text or any(s in text for s in secrets) for text in _texts(value))
+        ):
+            settings[key] = REDACTED_PLACEHOLDER
+            changed.append(name)
+
+
+def _texts(node: object) -> Iterator[str]:
+    """Every name and value in ``node``, at any depth, as text."""
+    if isinstance(node, dict):
+        node = [part for pair in node.items() for part in pair]
+    if isinstance(node, (list, tuple, set)):
+        for item in node:
+            yield from _texts(item)
+    elif node is not None:
+        yield str(node)
+
+
+def _secret_values_in(node: object) -> list[str]:
+    """Every value held under a secret setting, at any depth.
+
+    Short values are dropped: a two-character value cannot be searched for in a
+    config file without matching everything.
+    """
+    if isinstance(node, list):
+        return [found for item in node for found in _secret_values_in(item)]
+    if not isinstance(node, dict):
         return []
-    found: list[str] = []
-
-    def walk(node: object) -> None:
-        if isinstance(node, dict):
-            for key, value in node.items():
-                if str(key) in _SECRET_FIELDS and not isinstance(value, (dict, list)):
-                    rendered = "" if value is None else str(value)
-                    if (
-                        rendered.strip() not in _EMPTY_VALUE_TOKENS
-                        and rendered != REDACTED_PLACEHOLDER
-                        and len(rendered) >= 6
-                    ):
-                        found.append(rendered)
-                walk(value)
-        elif isinstance(node, list):
-            for item in node:
-                walk(item)
-
-    for doc in docs:
-        walk(doc)
+    found = []
+    for key, value in node.items():
+        if str(key) in _SECRET_FIELDS:
+            texts = (text.strip() for text in _texts(value))
+            found += [t for t in texts if len(t) >= 6 and t != REDACTED_PLACEHOLDER]
+        else:
+            found += _secret_values_in(value)
     return found

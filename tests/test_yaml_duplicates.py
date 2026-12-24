@@ -274,21 +274,6 @@ def test_load_runtime_severity_overrides_warns_only_on_a_duplicate(
 # this scan hardcoded three helper names, missed that the allowlist's is called
 # `_warn_on_duplicate_keys`, and reported a WIRED loader as unwired.
 _EXEMPT: dict[str, str] = {
-    # ⭐ These three were caught by this very guard, on CI, in the PR that added
-    # them -- the mechanism working on its author.
-    #
-    # ✅ DRIVEN 2026-08-18, not merely re-read, because an exemption I have not
-    # driven is not one I can vouch for. On a config with a duplicate secret key:
-    # both lines are redacted (the line rewriter keys on the key NAME, not on the
-    # collapsed value); and when the LOSING duplicate's value escapes into another
-    # field, `redact_yaml_config` FAILS CLOSED with RedactionFailure and the file
-    # is excluded rather than shipped. `_redact_semantically`'s second-hand claim
-    # that "the caller warns" is true: export_config.py calls warn_duplicate_keys
-    # at :187 and :224. They parse content that has
-    # ALREADY been read, to verify a redaction rather than to load config, and a
-    # duplicate key is not merely irrelevant there but WANTED: the verifier must
-    # see the same collapsed value the daemon would, or it would vouch for a
-    # secret the loader will actually use.
     # ✅ DRIVEN 2026-09-02, not merely reasoned about. On a config carrying
     # `heartbeat_enabled` twice (true on line 2, false on line 3):
     #   seed says                : False
@@ -315,20 +300,12 @@ _EXEMPT: dict[str, str] = {
         "calls it is graded here in its own right"
     ),
     "lynceus/redact.py::_require_settings": (
-        "only asks whether content already read parses into settings; no "
-        "value is taken from it"
+        "reads what the export shares from content already read; the last of "
+        "two values counts, as in the daemon, and the caller warns about "
+        "duplicates in that file at its own load site"
     ),
-    "lynceus/redact.py::_secret_values_surviving": (
-        "verifies an already-redacted string; must see the same collapsed "
-        "value the daemon's loader would, not the pre-collapse text"
-    ),
-    "lynceus/redact.py::_secret_values_in": (
-        "learns the effective secret values from content already read; "
-        "resolving duplicates the way safe_load does is the point"
-    ),
-    "lynceus/redact.py::_redact_semantically": (
-        "re-parses content already read in order to scrub it; the caller "
-        "warns about duplicates in that file at its own load site"
+    "lynceus/redact.py::redact_yaml_config": (
+        "checks its own output, which holds no name twice"
     ),
     "lynceus/cli/validate.py::_try_load_yaml": (
         "validate reports duplicates itself via _duplicate_key_issues, "

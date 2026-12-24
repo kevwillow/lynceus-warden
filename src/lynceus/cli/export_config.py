@@ -10,9 +10,11 @@ use cases the rest of the CLI suite did not cover:
 
 Safe by default. The bare invocation produces a config-only archive with
 credentials redacted (kismet_api_key, ntfy_auth_token, ntfy_topic, and
-``user:pass@`` userinfo in ntfy_url) so an operator who copy-pastes the
-file into a chat does not leak secrets. A ``lynceus.yaml`` that doesn't
-parse is left out, with a warning. The two opt-outs are explicit:
+``user:pass@`` userinfo in ntfy_url and kismet_url) so an operator who
+copy-pastes the file into a chat does not leak secrets. Comments in
+``lynceus.yaml`` are left out, and a setting Lynceus does not know keeps
+only its name. A ``lynceus.yaml`` that doesn't parse is left out, with a
+warning. The two opt-outs are explicit:
 
   --include-secrets  do not redact (personal backup, full restore)
   --include-state    include a copy of the SQLite database
@@ -558,7 +560,8 @@ def _build_readme(plan: ExportPlan, manifest: dict) -> str:
         lines.append(
             "     daemon restart. Redacted fields are listed in manifest.json"
         )
-        lines.append("     under ``redacted_fields``.")
+        lines.append("     under ``redacted_fields``. Comments in lynceus.yaml were left")
+        lines.append("     out, and so were logins in addresses.")
     if plan.include_state:
         lines.append("")
         idx = 3 if not plan.include_secrets else 2

@@ -252,12 +252,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - **Restart Lynceus after this update:**
-  `sudo systemctl restart lynceus lynceus-ui`. `install.sh` does not do that, and
+  `sudo systemctl restart lynceus lynceus-ui`, without `lynceus-ui` if you don't
+  use the web UI. `install.sh` does not do that, and
   until then the old version keeps running. A `--user` install has no service:
   stop Lynceus and start it again yourself.
 - **`lynceus-export-config` leaves out a `lynceus.yaml` that doesn't parse**, lists
   it as errored with the line and column, and exits 2. `--include-secrets` keeps
   it.
+- **`lynceus-export-config` shares less of `lynceus.yaml`.** Comments are left
+  out. A setting Lynceus doesn't know keeps its name, and its value becomes
+  `<REDACTED>`. So does an address that isn't just a server address, and any
+  other value with an `@`, or with your key, topic or token in it. The file is
+  written anew, so quotes and empty lines can differ. `--include-secrets` keeps
+  the file as it is.
 - `install.sh --system` gives `/var/lib/lynceus` mode 0750, on an update too; a
   stricter mode stays. Accounts outside the `lynceus` group can no longer read
   what is in it.
