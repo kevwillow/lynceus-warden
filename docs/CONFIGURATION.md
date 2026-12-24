@@ -416,6 +416,15 @@ The three drop reasons map to the three silent-drop sites in the poll loop, each
 - **below signal threshold** (`dropped_min_rssi`). The observation's RSSI is weaker than your configured `min_rssi`. If you've cranked the threshold to filter distant noise, expect a steady non-zero count here.
 - **unrecognized device type** (`dropped_unparseable`). Kismet returned a record whose `kismet.device.base.type` isn't in the Lynceus type map (e.g. RTL433 traffic from a 433 MHz datasource you're running in parallel). Harmless when intentional.
 
+## When Kismet's device list is too large or too slow
+
+Each poll asks Kismet for the devices seen since the last poll that worked. A reply over 64 MiB (or with too many values), or one that does not arrive within its total time (six times `kismet_timeout_seconds`, and at least 30 seconds), fails the poll. The list asked for next time would only be longer, so after 3 such polls in a row Lynceus asks only for what Kismet saw since one `poll_interval_seconds` before the last failed poll was started. It keeps doing that until a poll works, and then goes on as usual.
+
+- **What is lost.** A device seen only in the skipped time is not recorded. A device seen in that time and still around is stored by the next poll that works. When polls work again, one ERROR line in the log and one ntfy notice give the start and end of the skipped time.
+- **What counts.** Too large and too slow count together. Other failures (Kismet down, a refused login, a database error) skip nothing and do not count. They do not restart the count either, so a Kismet that also drops out between such replies still gets there.
+- **Not skipped.** Nothing is skipped on a tick where the clock is untrusted. The count is kept in memory, so a restart of Lynceus starts it again.
+- **If the short request fails too**, Lynceus records no devices from Kismet until a poll works. Restart Kismet. The Bluetooth bridge is not affected.
+
 ## Reload semantics
 
 The config is read **once at startup**, with one exception that is easy to get backwards:

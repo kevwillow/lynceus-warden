@@ -13,7 +13,7 @@ from lynceus.evidence import capture_evidence
 
 def save_evidence(db: Database, alert_id: int, mac: str, record, **kwargs) -> int | None:
     """The new row id, or None when the capture failed."""
-    row = capture_evidence(db, None, mac, record, **kwargs)
+    row = capture_evidence(mac, record, **kwargs)
     if row is None:
         return None
     with db.transaction() as conn:

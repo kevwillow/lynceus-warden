@@ -1361,8 +1361,6 @@ def process_observation(
             evidence = None
             if config.evidence_capture_enabled and obs.raw_record is not None:
                 evidence = capture_evidence(
-                    db,
-                    None,
                     hit.mac,
                     obs.raw_record,
                     now_ts=now_ts,

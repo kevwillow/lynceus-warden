@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import logging
 import time
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import pytest
 import requests
 
 from lynceus import kismet
-from lynceus.kismet import KismetClient, KismetReplyTooLarge
+from lynceus.kismet import KismetClient, KismetReplyTooLarge, parse_kismet_device
 from tests.test_kismet_request_limits import CALLS, _error_text, _finish, _head, _server, _whole
 
 CAPTURE = Path(__file__).parent / "fixtures" / "kismet_devices_real_2025_09.json"
@@ -244,3 +245,45 @@ def test_maps_and_lists_have_their_own_limit(name, extra, monkeypatch):
         assert "error" not in outcome
         if name == "status":
             assert outcome["value"]["reachable"] is True
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"kismet.device.base.type": "x" * 100_000},
+        {"kismet.device.base.type": ["x" * 100_000]},
+        {"kismet.device.base.macaddr": "x" * 100_000},
+        {"kismet.device.base.macaddr": ["x" * 100_000]},
+    ],
+    ids=["unknown-type", "non-string-type", "malformed-mac", "non-string-mac"],
+)
+def test_a_huge_value_is_cut_in_the_drop_line(bad, caplog):
+    record = {
+        "kismet.device.base.macaddr": "02:00:00:00:00:01",
+        "kismet.device.base.type": "Wi-Fi Device",
+        "kismet.device.base.first_time": 1,
+        "kismet.device.base.last_time": 2,
+        **bad,
+    }
+    caplog.set_level(logging.DEBUG, logger="lynceus.kismet")
+    assert parse_kismet_device(record) is None
+    (line,) = [r.getMessage() for r in caplog.records]
+    assert "dropping kismet device" in line and "xxx" in line
+    assert len(line) < 300
+
+
+@pytest.mark.parametrize("field", ["first-time-zero", "no-source-name"])
+def test_a_huge_address_is_cut_when_validation_or_the_source_fails(field, caplog):
+    """Two lines name the address as it arrived, padding and all."""
+    record = {
+        "kismet.device.base.macaddr": "02:00:00:00:00:01" + " " * 100_000,
+        "kismet.device.base.type": "Wi-Fi Device",
+        "kismet.device.base.first_time": 0 if field == "first-time-zero" else 1,
+        "kismet.device.base.last_time": 2,
+        "kismet.device.base.seenby": [{"kismet.common.seenby.uuid": "u" * 100_000}],
+    }
+    caplog.set_level(logging.DEBUG, logger="lynceus.kismet")
+    parse_kismet_device(record)
+    assert caplog.records
+    for r in caplog.records:
+        assert len(r.getMessage()) < 600, r.getMessage()[:200]

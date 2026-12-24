@@ -222,8 +222,6 @@ def _extract_gps(kismet_record: dict) -> dict[str, Any]:
 
 
 def capture_evidence(
-    db: Database,
-    alert_id: None,
     mac: str,
     kismet_record: Any,
     *,
@@ -237,9 +235,6 @@ def capture_evidence(
     row with the alert, in one transaction. Returns None on capture failure
     (in which case a WARNING is logged). Never raises — the alert path is
     too important to derail on a malformed Kismet record.
-
-    ``db`` and ``alert_id`` are not used. The poller passes them (``None``
-    for the id), so they stay until that call is changed with them.
 
     ``capture`` gates which sensitive fields are persisted into
     ``kismet_record_json``. When the operator has disabled probe-SSID or
