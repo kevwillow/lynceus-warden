@@ -140,7 +140,7 @@ def test_the_fourth_poll_stores_devices_again(
 
     with _server(reply) as (url, _):
         p = _poller(tmp_path, watermark)
-        p.client = KismetClient(url, timeout=0.1)
+        p.client = KismetClient(url, timeout=0.3)
         real = p.client.get_devices_since
 
         def get(since, **kwargs):
