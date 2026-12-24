@@ -165,6 +165,32 @@ def test_the_fourth_poll_stores_devices_again(
     assert f"Devices seen only {span} were not recorded" in lines[0].getMessage()
 
 
+def test_a_short_window_that_is_too_large_as_well(tmp_path, clock, monkeypatch, caplog):
+    """Nothing crashes, one notice says what is happening, and the first good reply is stored."""
+    monkeypatch.setattr(kismet, "KISMET_REPLY_MAX_BYTES", 2000)
+    requests_read = []
+
+    def reply(conn, stop):
+        requests_read.append(1)
+        if len(requests_read) <= 6:
+            conn.sendall(_head("200 OK", "Content-Length: 9000") + b" " * 9000)
+        else:
+            body = json.dumps([_record(NEW_MAC, int(clock.time()))]).encode()
+            conn.sendall(_head("200 OK", f"Content-Length: {len(body)}") + body)
+
+    with _server(reply) as (url, _):
+        p = _poller(tmp_path, T0 - 3600)
+        p.client = KismetClient(url, timeout=1.0)
+        stored = {}
+        _run(p, clock, monkeypatch, 7, after=lambda n: stored.update({n: _macs(p)}))
+
+    assert stored[6] == set() and stored[7] == {NEW_MAC}
+    assert p.notifier.titles() == ["Lynceus: Kismet reply too large", GAP]
+    assert "If that fails too" in p.notifier.calls[0][2]
+    assert caplog.text.count(GAP_LOG) == 1
+    assert _watermark(p) == T0 + 6 * INTERVAL
+
+
 # --- the count and the window -------------------------------------------------
 
 LARGE = KismetReplyTooLarge(0)
