@@ -262,15 +262,15 @@ def test_each_outage_with_a_gap_is_told_once(tmp_path, clock, monkeypatch, caplo
 def test_an_error_after_the_watermark_moved_still_tells_the_gap(
     tmp_path, clock, monkeypatch, caplog
 ):
-    """Housekeeping after the watermark write can raise; the gap is final by then."""
-    real = poller_mod.maybe_emit_heartbeat
+    """A step after the watermark write can raise; the gap is final by then."""
+    real = poller_mod.retry_undelivered_alerts
 
-    def heartbeat(*args, **kwargs):
+    def retry(*args, **kwargs):
         if len(p.client.asked) == 4:
-            raise RuntimeError("housekeeping")
+            raise RuntimeError("after the watermark")
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(poller_mod, "maybe_emit_heartbeat", heartbeat)
+    monkeypatch.setattr(poller_mod, "retry_undelivered_alerts", retry)
     p = _poller(tmp_path, OLD)
     p.client = Scripted([LARGE] * 3 + ["ok", LARGE, "ok"])
     _run(p, clock, monkeypatch, 6)
