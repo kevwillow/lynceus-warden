@@ -1762,11 +1762,6 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
 - **`install.sh --system` and an uninstall can run at once** (X8 11), and both report success. There is
   no lock.
 
-## Final check 2026-12-22: not fixed
-
-- **Does the real Kismet's `last-time` reply hold a device seen in the same second as the last poll?**
-  Not settled. If it does not, that device could be missed. Check on a rig.
-
 ## Allowlist duplicates (2026-12-23)
 
 - **Two saved allowlist entries with the same pattern and type are both removed when one is ticked.**
@@ -1789,6 +1784,20 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
 - **`capture_evidence` takes `db` and `alert_id` and uses neither.** Drop them with the call in `poller.py`.
 - **A web setup apply cancelled before its task first runs stays "running"** (`setup/web/review.py`, `_run_apply_task`). From how asyncio cancels a task; not reproduced.
 - **`_gpg` does not clean up on SIGHUP.**
+
+## Around a poll and an ntfy outage (2026-12-24)
+
+- **A device seen in the second of a poll can be missed.** Kismet's `last-time` is strictly greater, and
+  the next poll asks from the poll's own second. Asking from one second earlier is not enough on its
+  own: a device fetched twice gets a second sighting and count, counts again in shadow and
+  presence-test totals, and can alert again (dedup window 0, or a passed presence cooldown). That
+  already happens to a device seen between the request and the reply. Two ways: make a repeat
+  harmless, then overlap; or start each poll at the beginning of a new second and ask from one second
+  earlier. In a test with 1,500 devices and fast replies the second way lost none and fetched 4 twice
+  (today 70 are lost); with a 1.4 s reply it fetched 175 twice (today 116). It assumes one clock: a
+  Kismet clock behind Lynceus's loses about that many seconds per poll.
+- **A short ntfy outage can use up an alert's four attempts.** The retry sweep spends them on the oldest
+  alert one tick apart, so at 60 s it is given up after about 3 minutes and only shows up in the summary.
 
 ## Full export and GPS with every sighting (2026-12-21)
 
