@@ -192,8 +192,10 @@ def test_too_large_every_tick_for_a_day_sends_one_notice(tmp_path):
     _big(p, 1440)
     assert n.titles() == [TOO_LARGE]
     _, _, message = n.calls[0]
-    assert "no new Wi-Fi devices until this ends" in message
-    assert "Restart Kismet or clear its device list" in message
+    assert "After 3 polls like this in a row" in message
+    assert "devices seen only in the time it skips are not recorded" in message
+    assert "until a poll works: restart Kismet." in message
+    assert "clear its device list" not in message
     assert n.priority_overrides == [4]
 
 

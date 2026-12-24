@@ -77,7 +77,8 @@ def test_at_the_highest_timeout_no_higher_number_is_advised(tmp_path):
     poller._note_kismet_poll_result(poll_failed=True, reply_deadline=720.0)
     ((_, _title, message),) = ntfy.calls
     assert "higher than" not in message
-    assert "Restart Kismet or clear its device list." in message
+    assert "until a poll works: restart Kismet. The Bluetooth bridge" in message
+    assert "clear its device list" not in message
 
 
 def _slow(poller, n=1):
