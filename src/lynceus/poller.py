@@ -3889,7 +3889,7 @@ class Poller:
             return
         self._recovery_notice = _Notice(
             "Lynceus: Kismet reachable again",
-            "Kismet is reachable again and Lynceus has started.",
+            "Kismet is reachable again, so Lynceus can start.",
             "Kismet reachable again; sent recovery notification",
         )
         self._recovery_notice.try_send(self.notifier)
