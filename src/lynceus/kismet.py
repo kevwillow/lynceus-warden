@@ -966,12 +966,15 @@ KISMET_SMALL_REPLY_MAX_BYTES = 4 * 1024 * 1024
 
 #: Limits on what parsing a reply makes, counted in the body before it is parsed,
 #: as a few hundred bytes of compressed reply could otherwise become gigabytes.
+#: Text inside strings, such as a network's name, makes nothing and is not counted.
 #: 64 MiB of whole device records, with their vectors and channel lists, holds
 #: about 8 million ``{``, ``[`` and ``,``, most before small numbers, and under
 #: 300,000 ``{`` and ``[``. A map or list costs far more than a number, so those
 #: have the lower limit.
 KISMET_REPLY_MAX_ITEMS = 16_000_000
 KISMET_REPLY_MAX_CONTAINERS = 1_500_000
+# The exact count copies this much of the body at a time.
+_COUNT_CHUNK_BYTES = 64 * 1024
 
 # Total time for one request: every retry, the backoff and the whole body.
 # ``timeout`` only limits each wait, so without this a reply that trickles never
@@ -1049,6 +1052,39 @@ def _refuse_redirect(response: requests.Response, **_: Any) -> None:
         raise requests.TooManyRedirects("Exceeded 0 redirects.", response=response)
 
 
+def _count_outside_strings(body: bytearray) -> tuple[int, int]:
+    """``{`` and ``[`` together, and commas, outside the strings of UTF-8 JSON.
+
+    Strings start and end where ``json.loads`` sees them. It stops at the first
+    thing that is not JSON, so what is counted after that does not matter.
+    """
+    containers = commas = inside = 0
+    held = b""
+    for start in range(0, len(body), _COUNT_CHUNK_BYTES):
+        chunk = held + body[start : start + _COUNT_CHUNK_BYTES]
+        held = b""
+        if b"\\" in chunk:
+            # An odd backslash at the end escapes a character of the next piece.
+            if (len(chunk) - len(chunk.rstrip(b"\\"))) % 2:
+                chunk, held = chunk[:-1], b"\\"
+            # Pairs first, so that a quote left after a backslash is an escaped one.
+            chunk = chunk.replace(b"\\\\", b"").replace(b'\\"', b"")
+        parts = chunk.split(b'"')
+        outside = b"".join(parts[inside::2])
+        inside = (inside + len(parts) - 1) % 2
+        containers += outside.count(b"{") + outside.count(b"[")
+        commas += outside.count(b",")
+    return containers, commas
+
+
+def _over_limits(containers: int, commas: int) -> str:
+    if containers > KISMET_REPLY_MAX_CONTAINERS:
+        return f"{KISMET_REPLY_MAX_CONTAINERS} maps and lists"
+    if containers + commas > KISMET_REPLY_MAX_ITEMS:
+        return f"{KISMET_REPLY_MAX_ITEMS} values"
+    return ""
+
+
 def _read_limited(response: requests.Response, limit: int) -> bytearray:
     # length_remaining is urllib3's reading of Content-Length. It counts the bytes
     # on the wire, so it can only refuse early. The count below decides.
@@ -1060,12 +1096,12 @@ def _read_limited(response: requests.Response, limit: int) -> bytearray:
             body += chunk
             if len(body) > limit:
                 raise KismetReplyTooLarge(len(body), limit)
-        containers = body.count(b"{") + body.count(b"[")
-        too_many = ""
-        if containers > KISMET_REPLY_MAX_CONTAINERS:
-            too_many = f"{KISMET_REPLY_MAX_CONTAINERS} maps and lists"
-        elif containers + body.count(b",") > KISMET_REPLY_MAX_ITEMS:
-            too_many = f"{KISMET_REPLY_MAX_ITEMS} values"
+        # The plain count is quick and never too low. Only a body it puts over a
+        # limit is counted again without its strings. That needs UTF-8: in
+        # UTF-16 and UTF-32 a quote byte can be part of another character.
+        too_many = _over_limits(body.count(b"{") + body.count(b"["), body.count(b","))
+        if too_many and (guess_json_utf(bytes(body[:4])) or "utf-8").startswith("utf-8"):
+            too_many = _over_limits(*_count_outside_strings(body))
         if too_many:
             raise KismetReplyTooLarge(
                 len(body), message=f"Kismet reply holds more than {too_many}"

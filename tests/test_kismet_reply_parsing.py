@@ -325,3 +325,52 @@ def test_huge_keys_uuids_and_source_names_are_cut_too(tmp_path, caplog, monkeypa
     ):
         (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith(start)]
         assert len(line) < 600, start
+
+
+#: Network names and other text that holds the characters the limits count.
+NAMES = ["{" * 32, "[,]" * 10, 'a "quoted" {name}', "ends in a backslash \\", '\\"{,[', ""]
+
+
+@pytest.mark.parametrize("name", CALLS)
+def test_text_in_names_does_not_count_towards_the_limits(name, monkeypatch):
+    monkeypatch.setattr(kismet, "KISMET_REPLY_MAX_CONTAINERS", 20)
+    monkeypatch.setattr(kismet, "KISMET_REPLY_MAX_ITEMS", 40)
+    body = json.dumps([{"kismet.device.base.name": n} for n in NAMES]).encode()
+    outcome = _ask(name, body)
+    assert "error" not in outcome
+    if name == "status":
+        assert outcome["value"]["reachable"] is True
+
+
+@pytest.mark.parametrize(
+    "text", ['"\\\\"', '"\\""', '"\\\\\\""', '""'], ids=["backslash", "quote", "both", "empty"]
+)
+def test_structure_after_an_escaped_string_still_counts(text, monkeypatch):
+    monkeypatch.setattr(kismet, "KISMET_REPLY_MAX_CONTAINERS", 100)
+    body = ("[" + text + "," + ",".join(["{}"] * 100) + "]").encode()
+    outcome = _ask("devices", body)
+    assert "more than 100 maps and lists" in str(outcome["error"])
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-32-le"])
+def test_other_encodings_keep_the_plain_count(encoding, monkeypatch):
+    # A quote byte can be half of another character there, so strings are not
+    # told apart.
+    monkeypatch.setattr(kismet, "KISMET_REPLY_MAX_CONTAINERS", 100)
+    body = json.dumps(["\u2022"] + [{}] * 100, ensure_ascii=False).encode(encoding)
+    outcome = _ask("devices", body)
+    assert "more than 100 maps and lists" in str(outcome["error"])
+
+
+@pytest.mark.parametrize("chunk", range(1, 9))
+def test_strings_are_followed_across_the_pieces_counted(chunk, monkeypatch):
+    monkeypatch.setattr(kismet, "_COUNT_CHUNK_BYTES", chunk)
+    data = [{n: [n, "\\" * i, '"' * i]} for i, n in enumerate(NAMES)]
+    body = bytearray(json.dumps(data).encode())
+    # One map and one list for each item, the outer list, and the commas between.
+    assert kismet._count_outside_strings(body) == (13, 17)
+
+
+@pytest.mark.parametrize("tail", [b'"{[,', b'"{[,\\', b'"{[,\\"'])
+def test_a_string_that_never_ends_hides_only_itself(tail):
+    assert kismet._count_outside_strings(bytearray(b"[{}," + tail)) == (2, 1)
