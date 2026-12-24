@@ -416,14 +416,17 @@ The three drop reasons map to the three silent-drop sites in the poll loop, each
 - **below signal threshold** (`dropped_min_rssi`). The observation's RSSI is weaker than your configured `min_rssi`. If you've cranked the threshold to filter distant noise, expect a steady non-zero count here.
 - **unrecognized device type** (`dropped_unparseable`). Kismet returned a record whose `kismet.device.base.type` isn't in the Lynceus type map (e.g. RTL433 traffic from a 433 MHz datasource you're running in parallel). Harmless when intentional.
 
+## When polls keep failing
+
+If 3 polls in a row fail and Kismet does not answer its status request either, you get "Kismet unreachable". If Kismet does answer it, you get "Kismet polls keep failing" when the device request is what fails, or "polls keep failing" for anything else, such as a locked or full database. The notice names the kind of error, and the HTTP status if there was one. Each comes once until a poll works again, and then you get "reachable again" or "polls work again".
+
 ## When Kismet's device list is too large or too slow
 
 Each poll asks Kismet for the devices seen since the last poll that worked. A reply over 64 MiB (or with too many values), or one that does not arrive within its total time (six times `kismet_timeout_seconds`, and at least 180 seconds), fails the poll. The list asked for next time would only be longer, so after 3 such polls in a row Lynceus asks only for what Kismet saw since one `poll_interval_seconds` before the last failed poll was started. It keeps doing that until a poll works, and then goes on as usual.
 
 - **What is lost.** A device seen only in the skipped time is not recorded. A device seen in that time and still around is stored by the next poll that works. When polls work again, one ERROR line in the log and one ntfy notice give the start and end of the skipped time.
-- **What counts.** Too large and too slow count together. Other failures (Kismet down, a refused login, a database error) skip nothing and do not count. They do not restart the count either, so a Kismet that also drops out between such replies still gets there.
+- **What counts.** Too large and too slow count together. A device request that gets no answer within `kismet_timeout_seconds`, at every retry, counts too if Kismet answers its status request. Other failures (Kismet down, a refused login, a database error) skip nothing and do not count. They do not restart the count either, so a Kismet that also drops out between such replies still gets there.
 - **Not skipped.** Nothing is skipped on a tick where the clock is untrusted. The count is kept in memory, so a restart of Lynceus starts it again.
-- **A silent Kismet is not covered.** A Kismet that sends nothing at all for `kismet_timeout_seconds` is not counted and sends no such notice.
 - **If the short request fails too**, Lynceus records no devices from Kismet until a poll works. Restart Kismet. The Bluetooth bridge is not affected.
 
 ## Reload semantics

@@ -33,6 +33,7 @@ from .kismet import (
     FakeKismetClient,
     KismetClient,
     KismetDeadlinePassed,
+    KismetReadTimeout,
     KismetReplyTooLarge,
     _cut,
 )
@@ -2485,15 +2486,22 @@ def poll_once(
     if not_before is not None and clock_trusted:
         # Never earlier than the watermark: a device fetched twice counts twice.
         since_ts = max(last_poll_ts, not_before)
-    observations = client.get_devices_since(
-        since_ts,
-        capture_probe_ssids=config.capture.probe_ssids,
-        capture_ble_name=config.capture.ble_friendly_names,
-        evidence_capture_enabled=config.evidence_capture_enabled,
-        capture_gps=gps_setting.is_enabled(db),
-        capture_associated_bssid=presence.wants_associated_bssid(db),
-        unparseable_counter=unparseable_counter,
-    )
+    capture_gps = gps_setting.is_enabled(db)
+    capture_associated_bssid = presence.wants_associated_bssid(db)
+    try:
+        observations = client.get_devices_since(
+            since_ts,
+            capture_probe_ssids=config.capture.probe_ssids,
+            capture_ble_name=config.capture.ble_friendly_names,
+            evidence_capture_enabled=config.evidence_capture_enabled,
+            capture_gps=capture_gps,
+            capture_associated_bssid=capture_associated_bssid,
+            unparseable_counter=unparseable_counter,
+        )
+    except Exception as exc:
+        # Lets the notice about failing polls name Kismet only for its own errors.
+        exc.from_kismet = True
+        raise
     processed = [0]
     admitted = [0]
     # last_seen of every observation that failed to persist this tick. Drives
@@ -3263,13 +3271,14 @@ class _Notice:
         self.sent_log = sent_log
         self.attempts = 0
         self.done = False  # delivered, or given up
+        self.delivered = False
 
     def try_send(self, notifier: Notifier) -> None:
         if self.done:
             return
         self.attempts += 1
         if _send_operator_notice(notifier, self.title, self.message):
-            self.done = True
+            self.done = self.delivered = True
             logger.info(self.sent_log)
         elif self.attempts >= NOTIFY_MAX_ATTEMPTS:
             self.done = True
@@ -3469,13 +3478,22 @@ class Poller:
         #: cannot announce the end of an outage the operator never heard about.
         self._kismet_down_delivered = False
         self._kismet_down_attempts = 0
-        #: "Reachable again", while it waits to be delivered.
+        #: Polls that fail although Kismet answers its status request.
+        self._failing_notice: _Notice | None = None
+        self._failing_told = False
+        #: The count of failed polls from which each of the two notices may go.
+        #: After one, the other waits, so a Kismet that comes and goes cannot
+        #: get both out any faster than one.
+        self._down_notice_from = 0
+        self._failing_notice_from = 0
+        #: "Reachable again" or "polls work again", while it waits to be delivered.
         self._recovery_notice: _Notice | None = None
         #: Set from the first too-large reply until a poll works again.
         self._too_large_notice: _Notice | None = None
         self._too_slow_notice: _Notice | None = None
-        #: Too-large and too-slow replies since a reply was last handled, and
-        #: when the latest of them was asked for (None if the clock moved since).
+        #: Too-large, too-slow and unanswered device requests since a reply was
+        #: last handled, and when the latest of them was asked for (None if the
+        #: clock moved since).
         self._oversize_polls = 0
         self._oversize_asked_at: int | None = None
         #: A later gap needs more polls than this has tries, so one slot is enough.
@@ -3846,6 +3864,8 @@ class Poller:
         *,
         reply_too_large: bool = False,
         reply_deadline: float | None = None,
+        error: Exception | None = None,
+        asked_at: int | None = None,
     ) -> None:
         """Drive the runtime Kismet-loss paired alert state machine for one tick.
 
@@ -3855,8 +3875,10 @@ class Poller:
         alert on the next good tick — but only if a "down" was sent. Never
         repeats while down. A reply over the size limit, and a device reply that
         passes its total time, each get their own notice, once until a poll
-        works again. Each notice gets one attempt per tick
-        and NOTIFY_MAX_ATTEMPTS in all. None of this state survives a restart.
+        works again. So do polls that keep failing for any other reason while
+        Kismet answers its status request, followed by "polls work again". Each
+        notice gets one attempt per tick and NOTIFY_MAX_ATTEMPTS in all. None of
+        this state survives a restart.
 
         Called ONLY from ``run_forever``, never from ``_startup_health_check``
         or ``run_once``, so it cannot fire on the startup / crash-loop path
@@ -3864,8 +3886,10 @@ class Poller:
 
         The ``health_check()`` confirmation on the down edge keeps this an
         INFRASTRUCTURE signal: a poll tick can fail for reasons that are not
-        Kismet being unreachable (a DB write error, a malformed-device
-        ValidationError), and those must not masquerade as a Kismet-down page.
+        Kismet being unreachable (a DB write error, a refused device request),
+        and those must not masquerade as a Kismet-down page. A device request
+        that gets no answer while the status request does counts towards the
+        skip to a shorter window, asked at ``asked_at``.
         A successful poll is itself proof of reachability, so the recovery edge
         needs no probe. It is fired straight through the notifier, bypassing
         the device-alert pipeline (allowlist / rules / snooze / severity
@@ -3887,6 +3911,16 @@ class Poller:
                     "Kismet is reachable again — RF capture resumed.",
                     "Kismet reachable again; sent recovery notification",
                 )
+            elif self._failing_told:
+                self._recovery_notice = _Notice(
+                    "Lynceus: polls work again",
+                    "A poll worked again, so what Kismet sees is being recorded.",
+                    "polls work again; sent recovery notification",
+                )
+            self._failing_notice = None
+            self._failing_told = False
+            self._down_notice_from = 0
+            self._failing_notice_from = 0
             self._kismet_down_alerted = False
             self._kismet_down_delivered = False
             self._kismet_down_attempts = 0
@@ -3941,19 +3975,32 @@ class Poller:
             self._too_slow_notice.try_send(self.notifier)
             return
         self._consecutive_poll_failures += 1
-        if self._kismet_down_alerted:
-            return
-        if self._consecutive_poll_failures < RUNTIME_KISMET_LOSS_THRESHOLD:
+        failures = self._consecutive_poll_failures
+        lost = failures >= RUNTIME_KISMET_LOSS_THRESHOLD
+        told_both = (
+            self._kismet_down_alerted
+            and self._failing_notice is not None
+            and self._failing_notice.done
+        )
+        no_answer = isinstance(error, KismetReadTimeout)
+        if not no_answer and (told_both or not lost):
             return
         health = self.client.health_check()
         if health.get("reachable"):
+            # Kismet is up, so a list it did not answer with may be too long to
+            # build in time. A shorter one is asked for, as for a slow reply.
+            if no_answer:
+                self._oversize_polls += 1
+                if asked_at is not None:
+                    self._oversize_asked_at = asked_at
+            if lost and failures >= self._failing_notice_from:
+                self._tell_polls_failing(error)
             return
-        error = health.get("error") or "no response"
-        if self._recovery_notice is not None and not self._recovery_notice.done:
-            # A new outage while "reachable again" still waits. The operator
-            # still believes the old "unreachable", so this outage's end must be
-            # told even if its own notice fails. That notice replaces this one.
-            self._kismet_down_delivered = True
+        if not lost or self._kismet_down_alerted or failures < self._down_notice_from:
+            return
+        down_error = health.get("error") or "no response"
+        self._keep_waiting_recovery()
+        self._failing_notice_from = failures + RUNTIME_KISMET_LOSS_THRESHOLD
         # ⛔ The send's result IS the state transition. It used to be discarded,
         # so a False return still logged "sent down notification" and latched
         # `_kismet_down_alerted = True`, which the guard above then used to
@@ -3970,7 +4017,7 @@ class Poller:
             self.notifier,
             "Lynceus: Kismet unreachable",
             f"Kismet at {self.config.kismet_url} is unreachable — "
-            f"RF capture stopped. Last error: {error}",
+            f"RF capture stopped. Last error: {down_error}",
         )
         self._kismet_down_attempts += 1
         if delivered:
@@ -4004,6 +4051,59 @@ class Poller:
             self._kismet_down_attempts,
             NOTIFY_MAX_ATTEMPTS,
         )
+
+    def _keep_waiting_recovery(self) -> None:
+        """A new notice goes out while a "works again" one still waits.
+
+        The operator still believes the old notice, so the end of this spell must
+        be told even if the new notice fails. Its "works again" replaces the old.
+        """
+        waiting = self._recovery_notice
+        if waiting is None or waiting.done:
+            return
+        if waiting.title == "Lynceus: polls work again":
+            self._failing_told = True
+        else:
+            self._kismet_down_delivered = True
+
+    def _tell_polls_failing(self, error: Exception | None) -> None:
+        """Polls fail although Kismet answers. Only the error's class is named:
+        its text can hold an address."""
+        if self._failing_notice is None:
+            name = type(error).__name__
+            status = getattr(getattr(error, "response", None), "status_code", None)
+            if status is not None:
+                name += f", HTTP {status}"
+            if getattr(error, "from_kismet", False):
+                title = "Lynceus: Kismet polls keep failing"
+                message = (
+                    "Polls keep failing although Kismet answers its status request. The "
+                    f"request for Kismet's device list fails ({name}), so nothing from "
+                    "Kismet is recorded until a poll works. Lynceus's log has the details. "
+                    "The Bluetooth bridge is not affected."
+                )
+                if isinstance(error, KismetReadTimeout):
+                    message += (
+                        f" After {OVERSIZE_POLLS_BEFORE_SKIP} polls with no answer, Lynceus "
+                        "asks only for the time since shortly before the last one, and "
+                        "devices seen only in the time it skips are not recorded."
+                    )
+            else:
+                title = "Lynceus: polls keep failing"
+                message = (
+                    "Polls keep failing although Kismet answers its status request. The "
+                    f"error ({name}) is inside Lynceus, not in the request to Kismet. "
+                    "Nothing from Kismet is recorded until a poll works. Lynceus's log has "
+                    "the details."
+                )
+            self._failing_notice = _Notice(title, message, "sent the polls-failing notification")
+        if self._failing_notice.done:
+            return
+        self._keep_waiting_recovery()
+        self._down_notice_from = self._consecutive_poll_failures + RUNTIME_KISMET_LOSS_THRESHOLD
+        self._failing_notice.try_send(self.notifier)
+        if self._failing_notice.delivered:
+            self._failing_told = True
 
     def _poll_answered(self, floor: int | None, watermark: int) -> None:
         """A reply was handled. If it was asked from ``floor``, tell what that left out."""
@@ -4121,6 +4221,8 @@ class Poller:
                 poll_failed = False
                 reply_too_large = False
                 reply_deadline = None
+                failure = None
+                asked_at = None
                 try:
                     self._maybe_reload_allowlist()
                     now_ts = int(time.time())
@@ -4166,6 +4268,9 @@ class Poller:
                 except Exception as exc:
                     logger.error("poll_once raised; continuing", exc_info=True)
                     poll_failed = True
+                    failure = exc
+                    if isinstance(exc, KismetReadTimeout) and clock_trusted:
+                        asked_at = now_ts
                     reply_too_large = isinstance(exc, KismetReplyTooLarge)
                     if isinstance(exc, KismetDeadlinePassed):
                         reply_deadline = exc.seconds
@@ -4183,12 +4288,16 @@ class Poller:
                         poll_failed,
                         reply_too_large=reply_too_large,
                         reply_deadline=reply_deadline,
+                        error=failure,
+                        asked_at=asked_at,
                     )
                 except Exception:
                     logger.error(
                         "Kismet-loss alert handling raised; continuing",
                         exc_info=True,
                     )
+                # Its traceback can hold a whole reply.
+                failure = None
                 # Not while stopping: a send can take 10 seconds.
                 if self._allowlist_notice is not None and not self._stop_flag:
                     self._allowlist_notice.try_send(self.notifier)

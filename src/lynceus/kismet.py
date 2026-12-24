@@ -16,6 +16,7 @@ import requests
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 from requests.adapters import HTTPAdapter
 from requests.utils import get_auth_from_url, guess_json_utf
+from urllib3.exceptions import ReadTimeoutError
 from urllib3.util.retry import Retry
 
 from .redact import url_without_password
@@ -1034,6 +1035,10 @@ class KismetDeadlinePassed(requests.ReadTimeout):
         self.seconds = seconds
 
 
+class KismetReadTimeout(requests.ConnectionError):
+    """Nothing came from Kismet for the whole timeout, at the last retry too."""
+
+
 class _Retry(Retry):
     """urllib3 reads an error reply to its end before retrying. Close it first."""
 
@@ -1286,6 +1291,11 @@ class KismetClient:
         if error is None:
             return outcome.pop("response")
         try:
+            # requests files a read timeout under its plain ConnectionError. A
+            # list that Kismet is too slow to build looks like this.
+            cause = error.args[0] if isinstance(error, requests.ConnectionError) else None
+            if isinstance(getattr(cause, "reason", cause), ReadTimeoutError):
+                error = KismetReadTimeout(*error.args, request=error.request)
             # A login still in the address means it did not split cleanly, and
             # the error text may quote part of a password.
             left = url_without_password(self.base_url) != self.base_url
