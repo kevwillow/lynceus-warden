@@ -61,6 +61,7 @@ def test_a_passed_deadline_is_told_once_per_outage(tmp_path, monkeypatch, slow, 
     assert len(ntfy.titles()) == notices
     for _, _title, message in ntfy.calls:
         assert "within 0.6 seconds" in message
+        assert "only for the time since shortly before the last such poll" in message
         assert "kismet_timeout_seconds higher than 0.1 " in message
 
 

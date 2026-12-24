@@ -33,6 +33,7 @@ from .kismet import (
     KismetClient,
     KismetDeadlinePassed,
     KismetReplyTooLarge,
+    _cut,
 )
 from .notify import (
     Notifier,
@@ -2540,7 +2541,7 @@ def poll_once(
             "source_allowlist mismatch on tick: %d records seen by sources=%s "
             "not in allowlist=%s",
             dropped_source_allowlist,
-            sorted(dropped_sources_seen),
+            _cut(repr(sorted(dropped_sources_seen))),
             allowlist_repr,
         )
     # Heartbeat: emitted every tick regardless of values so a silent
@@ -3221,7 +3222,7 @@ class _Notice:
         elif self.attempts >= NOTIFY_MAX_ATTEMPTS:
             self.done = True
             logger.error(
-                "%r FAILED all %d delivery attempts — the operator has NOT been told",
+                "%r FAILED all %d delivery attempts — the operator may not have been told",
                 self.title,
                 self.attempts,
             )
@@ -3853,8 +3854,9 @@ class Poller:
                     "Kismet's device list is too large to read (over "
                     f"{KISMET_REPLY_MAX_BYTES // (1024 * 1024)} MiB, or too many values), "
                     f"so the poll fails. After {OVERSIZE_POLLS_BEFORE_SKIP} polls like this "
-                    "in a row, Lynceus asks only for the last poll interval, and devices "
-                    "seen only in the time it skips are not recorded. If that fails too, "
+                    "in a row, Lynceus asks only for the time since shortly before the last "
+                    "such poll, and devices seen only in the time it skips are not "
+                    "recorded. If that fails too, "
                     "Lynceus records no devices from Kismet until a poll works: restart "
                     "Kismet. The Bluetooth bridge is not affected.",
                     "sent the reply-too-large notification",
@@ -3877,8 +3879,9 @@ class Poller:
                     "Kismet's device list did not arrive within "
                     f"{reply_deadline:g} seconds, so the poll fails. After "
                     f"{OVERSIZE_POLLS_BEFORE_SKIP} polls like this in a row, Lynceus asks "
-                    "only for the last poll interval, and devices seen only in the time it "
-                    "skips are not recorded. If that fails too, Lynceus records no devices "
+                    "only for the time since shortly before the last such poll, and devices "
+                    "seen only in the time it skips are not recorded. If that fails too, "
+                    "Lynceus records no devices "
                     f"from Kismet until a poll works: {advice}. "
                     "The Bluetooth bridge is not affected.",
                     "sent the reply-too-slow notification",
@@ -3959,7 +3962,7 @@ class Poller:
         span = f"between {_utc(watermark)} and {_utc(floor)}" if watermark else (
             f"before {_utc(floor)}"
         )
-        gap = f"Devices seen only {span} were not recorded"
+        gap = f"Devices that only Kismet saw, and only {span}, were not recorded"
         logger.error(
             "skipped part of Kismet's device list, which was too large or too slow to read. "
             "%s",

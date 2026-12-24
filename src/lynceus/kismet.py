@@ -700,7 +700,7 @@ def parse_kismet_device(
         # broke the parser, and this is a log the product writes constantly.
         try:
             keys = sorted(raw)[:12] if isinstance(raw, dict) else []
-            shape_hint = f"{len(raw)} keys, first: {keys}" if keys else "<unreadable>"
+            shape_hint = f"{len(raw)} keys, first: {_cut(repr(keys))}" if keys else "<unreadable>"
         except Exception:
             shape_hint = "<unreadable>"
         log(
@@ -828,12 +828,12 @@ def _parse_kismet_device(
             normalized: list[str] = []
             for u in raw_uuids:
                 if not isinstance(u, str):
-                    logger.debug("dropping non-string ble service uuid: %r", u)
+                    logger.debug("dropping non-string ble service uuid: %s", _cut(repr(u)))
                     continue
                 try:
                     normalized.append(normalize_uuid(u))
                 except ValueError:
-                    logger.debug("dropping malformed ble service uuid: %r", u)
+                    logger.debug("dropping malformed ble service uuid: %s", _cut(repr(u)))
             ble_service_uuids = tuple(normalized)
 
     seen_by_sources: tuple[str, ...] = ()

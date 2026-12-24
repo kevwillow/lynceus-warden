@@ -159,10 +159,11 @@ def test_the_fourth_poll_stores_devices_again(
     assert p.notifier.titles() == [too, GAP]
     message = p.notifier.calls[-1][2]
     span = f"between {_when(watermark)} and {_when(end)}" if watermark else f"before {_when(end)}"
-    assert f"Devices seen only {span} were not recorded." in message
+    assert f"Devices that only Kismet saw, and only {span}, were not recorded." in message
     lines = [r for r in caplog.records if GAP_LOG in r.getMessage()]
     assert [r.levelno for r in lines] == [logging.ERROR]
-    assert f"Devices seen only {span} were not recorded" in lines[0].getMessage()
+    said = f"Devices that only Kismet saw, and only {span}, were not recorded"
+    assert said in lines[0].getMessage()
 
 
 def test_a_short_window_that_is_too_large_as_well(tmp_path, clock, monkeypatch, caplog):
@@ -247,7 +248,7 @@ def test_the_short_window_follows_the_last_failure_until_a_poll_works(
     assert asked[8] == _at(8)
     assert p.notifier.titles() == ["Lynceus: Kismet reply too large", GAP]
     end = _when(_at(7) - INTERVAL)
-    assert f"between {_when(OLD)} and {end}" in p.notifier.calls[-1][2]
+    assert f"between {_when(OLD)} and {end}," in p.notifier.calls[-1][2]
     assert caplog.text.count(GAP_LOG) == 1
 
 
@@ -313,7 +314,7 @@ def test_an_error_before_the_watermark_moved_keeps_the_short_window(
     p.client = Scripted([LARGE] * 3 + ["ok", "ok"])
 
     def set_state(db, key, value):
-        if key == poller_mod.STATE_KEY_LAST_TICK_ADMITTED and len(p.client.asked) == 4:
+        if key == STATE_KEY_LAST_POLL and len(p.client.asked) == 4:
             raise sqlite3.OperationalError("locked")
         real(db, key, value)
 
@@ -345,6 +346,51 @@ def test_the_gap_notice_is_bounded(tmp_path, clock, monkeypatch):
     assert p.notifier.count(GAP) == NOTIFY_MAX_ATTEMPTS
 
 
+def test_the_window_with_slow_polls_another_interval_and_a_record_that_is_not_stored(
+    tmp_path, clock, monkeypatch, caplog
+):
+    """The window is counted from the start of the failed poll, in this install's
+    interval, and the gap is told in a poll that holds the watermark too."""
+    p = _poller(tmp_path, OLD)
+    p.config = p.config.model_copy(update={"poll_interval_seconds": 30})
+    starts = []
+
+    class Slow(Scripted):
+        def get_devices_since(self, since, **kwargs):
+            starts.append(int(clock.time()))
+            clock.elapsed += 100  # the poll takes this long
+            super().get_devices_since(since, **kwargs)
+            return [kismet.parse_kismet_device(_record(NEW_MAC, starts[-1]))]
+
+    def not_stored(*args, **kwargs):
+        raise sqlite3.OperationalError("locked")
+
+    p.client = Slow([LARGE] * 3 + ["ok"])
+    monkeypatch.setattr(poller_mod, "process_observation", not_stored)
+    _run(p, clock, monkeypatch, 4)
+    assert p.client.asked[3] == starts[2] - 30
+    assert _watermark(p) == starts[3] - 1  # held
+    assert caplog.text.count(GAP_LOG) == 1
+
+
+def test_a_retried_gap_notice_goes_on_the_next_polls_even_too_large_ones(
+    tmp_path, clock, monkeypatch
+):
+    p = _poller(tmp_path, OLD)
+    p.client = Scripted([LARGE] * 3 + ["ok", LARGE, LARGE, "ok"])
+    tries = {}
+
+    def before(n):
+        p.notifier.mode = "down" if n in (4, 5) else "ok"
+
+    _run(
+        p, clock, monkeypatch, 7,
+        before=before,
+        after=lambda n: tries.update({n: p.notifier.count(GAP)}),
+    )
+    assert [tries[n] for n in (4, 5, 6, 7)] == [1, 2, 3, 3]
+
+
 # --- the clock ----------------------------------------------------------------
 
 
@@ -371,6 +417,19 @@ def test_a_small_step_back_does_not_put_the_window_in_the_future(tmp_path, clock
 
     _, asked = _scripted(tmp_path, clock, monkeypatch, [LARGE] * 3 + ["ok"], before=before)
     assert asked[3] == _at(4) - 200 - INTERVAL
+
+
+def test_no_gap_is_told_when_a_clock_step_back_left_nothing_to_skip(
+    tmp_path, clock, monkeypatch, caplog
+):
+    def before(n):
+        if n == 4:
+            clock.jump = -86_400
+
+    p, asked = _scripted(tmp_path, clock, monkeypatch, [LARGE] * 6 + ["ok"], before=before)
+    assert asked == [OLD] * 7
+    assert GAP not in p.notifier.titles()
+    assert GAP_LOG not in caplog.text
 
 
 def test_an_untrusted_tick_ignores_the_floor(tmp_path, clock):

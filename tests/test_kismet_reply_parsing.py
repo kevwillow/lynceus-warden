@@ -7,12 +7,16 @@ import json
 import logging
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import requests
 
 from lynceus import kismet
+from lynceus.config import Config
+from lynceus.db import Database
 from lynceus.kismet import KismetClient, KismetReplyTooLarge, parse_kismet_device
+from lynceus.poller import poll_once
 from tests.test_kismet_request_limits import CALLS, _error_text, _finish, _head, _server, _whole
 
 CAPTURE = Path(__file__).parent / "fixtures" / "kismet_devices_real_2025_09.json"
@@ -287,3 +291,37 @@ def test_a_huge_address_is_cut_when_validation_or_the_source_fails(field, caplog
     assert caplog.records
     for r in caplog.records:
         assert len(r.getMessage()) < 600, r.getMessage()[:200]
+
+
+def test_huge_keys_uuids_and_source_names_are_cut_too(tmp_path, caplog, monkeypatch):
+    huge = "x" * 100_000
+    record = {
+        "kismet.device.base.macaddr": "02:00:00:00:00:01",
+        "kismet.device.base.type": "BTLE",
+        "kismet.device.base.first_time": 1,
+        "kismet.device.base.last_time": 2,
+        "kismet.device.base.service_uuids": [huge, [huge]],
+        "kismet.device.base.seenby": [{"kismet.common.seenby.uuid": huge}],
+    }
+    caplog.set_level(logging.DEBUG, logger="lynceus")
+    obs = parse_kismet_device(record)
+    db = Database(str(tmp_path / "lynceus.db"))
+    client = SimpleNamespace(get_devices_since=lambda since, **_: [obs])
+    config = Config(location_id="t", location_label="t")
+    poll_once(client, db, config, 10, source_allowlist=frozenset({"wlan0"}))
+    db.close()
+
+    def boom(mac):
+        raise RuntimeError("parser")
+
+    monkeypatch.setattr(kismet, "normalize_mac", boom)
+    parse_kismet_device({**record, huge: 1})
+
+    for start in (
+        "dropping malformed ble service uuid",
+        "dropping non-string ble service uuid",
+        "source_allowlist mismatch",
+        "dropping kismet device, parser raised",
+    ):
+        (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith(start)]
+        assert len(line) < 600, start

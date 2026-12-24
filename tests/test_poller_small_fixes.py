@@ -97,7 +97,7 @@ def test_recovery_gets_one_attempt_per_good_tick_and_four_in_all(tmp_path, mode,
         assert n.count(BACK) == min(tick, NOTIFY_MAX_ATTEMPTS)
     assert "sent recovery notification" not in caplog.text
     errors = [r for r in caplog.records if r.levelno == logging.ERROR]
-    assert len(errors) == 1 and "has NOT been told" in errors[0].getMessage()
+    assert len(errors) == 1 and "may not have been told" in errors[0].getMessage()
 
 
 def test_recovery_delivered_late_is_sent_once(tmp_path, caplog):
@@ -193,6 +193,7 @@ def test_too_large_every_tick_for_a_day_sends_one_notice(tmp_path):
     assert n.titles() == [TOO_LARGE]
     _, _, message = n.calls[0]
     assert "After 3 polls like this in a row" in message
+    assert "only for the time since shortly before the last such poll" in message
     assert "devices seen only in the time it skips are not recorded" in message
     assert "until a poll works: restart Kismet." in message
     assert "clear its device list" not in message
