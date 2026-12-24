@@ -14,7 +14,7 @@ credentials redacted (kismet_api_key, ntfy_auth_token, ntfy_topic, and
 file into a chat does not leak secrets. The two opt-outs are explicit:
 
   --include-secrets  do not redact (personal backup, full restore)
-  --include-state    include the SQLite DB + WAL sidecars
+  --include-state    include a copy of the SQLite database
 
 The archive is self-describing — a ``README.txt`` and a ``manifest.json``
 live alongside the bundled files so the receiver does not need access
@@ -23,8 +23,15 @@ records the lynceus version, export timestamp, scope, the originating
 exporter command, which files were included, their SHA256 hashes, and
 which fields (if any) were redacted.
 
-Read-only end to end. The CLI never mutates any source file and never
-writes outside the operator-chosen ``--output`` path. No network calls.
+The database is copied with SQLite's backup, so the bundle holds one file
+with everything committed before the export began, and Lynceus may keep
+running.
+
+Read-only end to end. The CLI never mutates any source file. SQLite may
+leave empty ``-wal`` and ``-shm`` files beside the database, or update the
+``-shm``, as any reader of it does. Apart from that it writes only the
+``--output`` archive and a private copy of the database in the temporary
+folder (``TMPDIR``), which it removes again. No network calls.
 """
 
 from __future__ import annotations
@@ -36,8 +43,11 @@ import io
 import json
 import logging
 import os
+import sqlite3
 import sys
 import tarfile
+import tempfile
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -72,13 +82,8 @@ _CONFIG_FILENAMES = (
     "allowlist_ui.yaml",
 )
 
-# State files included only with --include-state. The DB's WAL sidecars
-# carry recent writes that have not yet been checkpointed back into the
-# main file; excluding them on a hot copy would lose alerts that were
-# committed but not yet flushed. WAL files are absent when the DB is
-# closed cleanly — that's not an error.
-_STATE_DB_SIBLINGS = ("-shm", "-wal")
-
+# How long the database copy waits for a lock before it gives up.
+_DB_LOCK_TIMEOUT_SECONDS = 5.0
 
 # --- data shapes -----------------------------------------------------------
 
@@ -236,12 +241,11 @@ def _resolved_config_paths(
 
 
 def _resolved_state_paths(scope: ResolvedScope) -> list[Path]:
-    """Return the SQLite DB + any present WAL sidecars.
+    """Return the SQLite DB path.
 
-    DB path comes from ``lynceus.yaml.db_path`` when set, else
-    ``paths.default_db_path(scope)``. WAL sidecars (``-shm``, ``-wal``)
-    are included only when they actually exist on disk — they're
-    transient and frequently absent on a cleanly-shut-down daemon.
+    From ``lynceus.yaml.db_path`` when set, else
+    ``paths.default_db_path(scope)``. The ``-wal`` and ``-shm`` files are
+    not listed: ``_copy_database`` puts what they hold into the one copy.
     """
     db_path = paths.default_db_path(scope)
     lynceus_yaml = paths.default_config_path(scope)
@@ -258,12 +262,7 @@ def _resolved_state_paths(scope: ResolvedScope) -> list[Path]:
         except Exception:
             pass
 
-    results = [db_path]
-    for suffix in _STATE_DB_SIBLINGS:
-        sibling = db_path.with_name(db_path.name + suffix)
-        if sibling.exists():
-            results.append(sibling)
-    return results
+    return [db_path]
 
 
 def _sha256(data: bytes) -> str:
@@ -348,22 +347,94 @@ def _read_config_entry(
     )
 
 
-def _read_state_entry(source: Path) -> FileEntry:
-    """Read a state file as raw bytes — never redact observational data."""
-    arcname = f"state/{source.name}"
-    if not source.exists():
-        return FileEntry(
-            arcname=arcname,
-            source=source,
-            payload=None,
-            size_bytes=0,
-            sha256="",
-            redacted=False,
-            missing=True,
-        )
+def _has_bytes(path: Path) -> bool:
     try:
-        payload = source.read_bytes()
-    except OSError as exc:
+        return path.stat().st_size > 0
+    except FileNotFoundError:
+        return False
+
+
+def _backup(uri: str, destination: Path) -> None:
+    """Copy every page of the database at ``uri`` in one step."""
+    deadline = time.monotonic() + _DB_LOCK_TIMEOUT_SECONDS
+
+    def give_up(status: int, remaining: int, total: int) -> None:
+        # backup() retries a busy or locked source for ever by itself.
+        if status in (5, 6) and time.monotonic() > deadline:  # SQLITE_BUSY, SQLITE_LOCKED
+            raise sqlite3.OperationalError("database is locked")
+
+    source = sqlite3.connect(uri, uri=True, timeout=_DB_LOCK_TIMEOUT_SECONDS)
+    try:
+        target = sqlite3.connect(destination)
+        try:
+            source.backup(target, progress=give_up)
+        finally:
+            target.close()
+    finally:
+        source.close()
+
+
+def _copy_database(db_path: Path) -> bytes:
+    """One consistent copy of the database, with what its ``-wal`` holds.
+
+    Never made beside the live database: the copy goes to the temporary
+    folder, which only this user can read, and is removed on every way out.
+    """
+    db_path = db_path.resolve()
+    uri = db_path.as_uri()
+    logs = [Path(f"{db_path}{suffix}") for suffix in ("-wal", "-journal")]
+    with tempfile.TemporaryDirectory(prefix="lynceus-export-") as folder:
+        copy = Path(folder) / "copy.db"
+        os.close(os.open(copy, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        try:
+            _backup(f"{uri}?mode=ro", copy)
+        except sqlite3.OperationalError as exc:
+            # A WAL database that was closed cleanly, in a folder this user
+            # cannot write, has no -shm and SQLite cannot make one. With no
+            # log beside it the file is whole, so read it as it is.
+            cannot_open = ("SQLITE_CANTOPEN", "SQLITE_READONLY")
+            if (
+                not getattr(exc, "sqlite_errorname", "").startswith(cannot_open)
+                or os.access(db_path.parent, os.W_OK)
+                or any(map(_has_bytes, logs))
+            ):
+                raise
+            before = db_path.stat()
+            _backup(f"{uri}?immutable=1", copy)
+            after = db_path.stat()
+            # immutable takes no locks, so check that nobody wrote meanwhile.
+            if any(map(_has_bytes, logs)) or (before.st_mtime_ns, before.st_size) != (
+                after.st_mtime_ns,
+                after.st_size,
+            ):
+                raise sqlite3.OperationalError(
+                    "the database changed while it was copied, try again"
+                ) from exc
+        return copy.read_bytes()
+
+
+def _read_state_entry(source: Path) -> FileEntry:
+    """Copy the database for the bundle. Observational data is never redacted."""
+    arcname = f"state/{source.name}"
+    try:
+        if not source.exists():
+            return FileEntry(
+                arcname=arcname,
+                source=source,
+                payload=None,
+                size_bytes=0,
+                sha256="",
+                redacted=False,
+                missing=True,
+            )
+        payload = _copy_database(source)
+    except (OSError, sqlite3.Error) as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        if "full" in str(exc) or "disk I/O" in str(exc) or "No space" in str(exc):
+            error += (
+                f" (the copy is made in {tempfile.gettempdir()}; "
+                "set TMPDIR to a folder with room for the whole database)"
+            )
         return FileEntry(
             arcname=arcname,
             source=source,
@@ -371,7 +442,7 @@ def _read_state_entry(source: Path) -> FileEntry:
             size_bytes=0,
             sha256="",
             redacted=False,
-            error=f"{type(exc).__name__}: {exc}",
+            error=error,
         )
     return FileEntry(
         arcname=arcname,
@@ -447,7 +518,7 @@ def _build_readme(plan: ExportPlan, manifest: dict) -> str:
     lines.append("  manifest.json     machine-readable inventory + hashes")
     lines.append("  config/           operator-maintained YAML config files")
     if plan.include_state:
-        lines.append("  state/            SQLite database (+ WAL sidecars when present)")
+        lines.append("  state/            one copy of the SQLite database")
     lines.append("")
     if manifest["missing"]:
         lines.append("Missing on source host (not bundled)")
@@ -496,10 +567,7 @@ def _build_readme(plan: ExportPlan, manifest: dict) -> str:
             f"  {idx}. Unpack this archive into a new, empty folder. Copy state/lynceus.db"
         )
         lines.append(
-            "     (and the -shm / -wal sidecars when"
-        )
-        lines.append(
-            "     present) to the canonical data dir on the target:"
+            "     to the canonical data dir on the target:"
         )
         lines.append(
             "       user scope   : ~/.local/share/lynceus/lynceus.db"
@@ -509,9 +577,6 @@ def _build_readme(plan: ExportPlan, manifest: dict) -> str:
         )
         lines.append(
             "     (stop Lynceus there first, and delete any old -wal and -shm files)"
-        )
-        lines.append(
-            "     Stop the daemon before overwriting an existing DB."
         )
     lines.append("")
     lines.append("Verifying integrity")
@@ -729,10 +794,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--include-state",
         action="store_true",
         help=(
-            "stop all Lynceus programs first; "
-            "include the SQLite database and any WAL sidecars under "
-            "state/ in the archive (off by default — DB can be large and "
-            "carries observed MAC addresses)"
+            "include a copy of the SQLite database under state/ in the "
+            "archive (off by default — DB can be large and carries "
+            "observed MAC addresses); Lynceus may keep running"
         ),
     )
     p.add_argument(

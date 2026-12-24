@@ -14,6 +14,7 @@ cross-platform.
 from __future__ import annotations
 
 import json
+import sqlite3
 import tarfile
 from pathlib import Path
 
@@ -35,8 +36,7 @@ def lynceus_layout(tmp_path, monkeypatch):
       <root>/config/severity_overrides.yaml
       <root>/config/allowlist.yaml
       <root>/config/allowlist_ui.yaml
-      <root>/data/lynceus.db             (small sqlite-shaped bytes)
-      <root>/data/lynceus.db-wal         (small sqlite-shaped bytes)
+      <root>/data/lynceus.db             (a small SQLite database)
 
     Monkeypatches paths.default_config_dir / default_data_dir /
     default_overrides_path / default_db_path / default_config_path to
@@ -74,12 +74,11 @@ def lynceus_layout(tmp_path, monkeypatch):
         encoding="utf-8",
     )
 
-    # SQLite file header + a bit of body. Real-DB header is "SQLite
-    # format 3\x00" (16 bytes); we just need non-empty deterministic
-    # bytes for the SHA256 round-trip check.
-    (data_dir / "lynceus.db").write_bytes(b"SQLite format 3\x00" + b"\x00" * 32)
-    (data_dir / "lynceus.db-wal").write_bytes(b"WAL-FAKE" + b"\x00" * 8)
-    # Intentionally NO -shm to exercise the "sidecar absent" branch.
+    conn = sqlite3.connect(data_dir / "lynceus.db")
+    conn.execute("CREATE TABLE t (x INTEGER)")
+    conn.execute("INSERT INTO t VALUES (1)")
+    conn.commit()
+    conn.close()
 
     from lynceus import paths as p
 
@@ -252,29 +251,17 @@ def test_missing_severity_overrides_logged_in_manifest(lynceus_layout, tmp_path)
 # --- flag combinations -----------------------------------------------------
 
 
-def test_include_state_adds_db_and_wal(lynceus_layout, tmp_path):
+def test_include_state_adds_the_db(lynceus_layout, tmp_path):
     out = tmp_path / "state.tar.gz"
     rc = ec.main(["--scope", "user", "--include-state", "--output", str(out)])
     assert rc == 0
     contents = _open_archive(out)
     state_names = [n for n in contents if "/state/" in n]
-    # DB + WAL sidecar (we created -wal but not -shm in the fixture).
-    state_basenames = sorted(Path(n).name for n in state_names)
-    assert state_basenames == ["lynceus.db", "lynceus.db-wal"]
+    assert [Path(n).name for n in state_names] == ["lynceus.db"]
     manifest = _manifest_from(contents)
     assert manifest["include_state"] is True
     state_files = [e for e in manifest["files"] if e["path"].startswith("state/")]
-    assert len(state_files) == 2
-
-
-def test_include_state_db_byte_identical(lynceus_layout, tmp_path):
-    out = tmp_path / "state_identity.tar.gz"
-    rc = ec.main(["--scope", "user", "--include-state", "--output", str(out)])
-    assert rc == 0
-    contents = _open_archive(out)
-    [db_arcname] = [n for n in contents if n.endswith("/state/lynceus.db")]
-    on_disk = (lynceus_layout["data_dir"] / "lynceus.db").read_bytes()
-    assert contents[db_arcname] == on_disk
+    assert len(state_files) == 1
 
 
 def test_include_secrets_leaves_raw_credentials(lynceus_layout, tmp_path):
@@ -434,8 +421,7 @@ def test_scope_auto_defaults_to_user_when_no_config_present(
 
 def test_round_trip_extract_yields_consistent_files(lynceus_layout, tmp_path):
     """End-to-end: build an archive, untar to a fresh dir, confirm all
-    expected pieces are present and that state files are byte-identical
-    to the sources."""
+    expected pieces are present and that the database holds the source rows."""
     out = tmp_path / "round.tar.gz"
     rc = ec.main(
         ["--scope", "user", "--include-state", "--output", str(out)]
@@ -455,10 +441,9 @@ def test_round_trip_extract_yields_consistent_files(lynceus_layout, tmp_path):
     assert (root_dir / "config" / "rules.yaml").exists()
     assert (root_dir / "state" / "lynceus.db").exists()
 
-    # State files are byte-identical.
-    extracted_db = (root_dir / "state" / "lynceus.db").read_bytes()
-    source_db = (lynceus_layout["data_dir"] / "lynceus.db").read_bytes()
-    assert extracted_db == source_db
+    conn = sqlite3.connect(root_dir / "state" / "lynceus.db")
+    assert conn.execute("SELECT x FROM t").fetchall() == [(1,)]
+    conn.close()
 
     # Redacted file has the placeholder, not the secret.
     redacted_yaml = (root_dir / "config" / "lynceus.yaml").read_text(encoding="utf-8")
