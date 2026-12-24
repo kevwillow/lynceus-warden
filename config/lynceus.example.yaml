@@ -171,9 +171,9 @@ ui_allow_remote: false
 # A whole reply has a longer limit: see docs/CONFIGURATION.md.
 kismet_timeout_seconds: 10.0
 
-# Probe Kismet's /system/status.json once at poller startup; on failure,
-# Poller.__init__ raises and the daemon exits immediately. Set to false
-# to skip the check (e.g. when starting lynceus before kismet is ready).
+# Probe Kismet's /system/status.json once at poller startup; after 3 failed
+# tries the daemon sends a notice (once an hour at most) and exits. Set to
+# false to skip the check (e.g. when starting lynceus before kismet is ready).
 kismet_health_check_on_startup: true
 
 # --- Tier 1 passive metadata capture ---

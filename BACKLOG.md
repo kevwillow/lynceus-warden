@@ -37,11 +37,6 @@ A device request may take 180 seconds or more, and the units set no
 `TimeoutStopSec`, so systemd kills the daemon after 90. Wait in one-second
 steps and give up when the daemon is asked to stop.
 
-### No notice when Kismet is down as the daemon starts
-The start-up health check exits without notifying, and systemd starts the
-daemon again every 5 seconds. Send the "unreachable" notice before exiting, at
-most once an hour, with the time kept in the state table.
-
 ### At DEBUG the log has the ntfy topic
 urllib3 logs each delivered notification as `"POST /<topic> HTTP/1.1" 200`, and
 a failed send's traceback has the path too. Mask the path for the ntfy host.

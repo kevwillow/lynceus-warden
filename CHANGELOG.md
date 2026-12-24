@@ -123,6 +123,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`lynceus-export-config --include-state` could bundle a damaged database**
   when Lynceus was writing. It now takes one consistent copy, holding everything
   saved before the export, as a single file. Lynceus may keep running.
+- **Polls that keep failing now send a notice** when Kismet still answers its
+  status request: a refused device request, or a locked or full database. One
+  notice after three failed polls names the kind of error, and one says when
+  polls work again. A device list that gets no answer at all now counts as too
+  slow.
+- **Kismet down when Lynceus starts now sends a notice.** It comes once an hour at
+  most, however often systemd starts Lynceus again. It says whether Kismet was
+  unreachable or refused the API key, and a later start says when Kismet is back.
+  If Kismet needs long to start after a boot, you can get both.
 - **`lynceus-setup --reconfigure` keeps what you have.** Each question, in the
   terminal and with `--web`, starts from your current config, so Enter keeps it.
   Before, it offered the defaults, which replaced the Kismet address and dropped
