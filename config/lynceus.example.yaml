@@ -167,7 +167,8 @@ ui_allow_remote: false
 # regardless. Leave unset to disable RSSI filtering.
 # min_rssi: -85
 
-# HTTP timeout (seconds) for all Kismet REST calls. Must be > 0 and <= 120.
+# How long (seconds) to wait for Kismet to answer. Must be > 0 and <= 120.
+# A whole reply has a longer limit: see docs/CONFIGURATION.md.
 kismet_timeout_seconds: 10.0
 
 # Probe Kismet's /system/status.json once at poller startup; on failure,

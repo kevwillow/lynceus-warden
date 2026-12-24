@@ -37,20 +37,10 @@ A device request may take 180 seconds or more, and the units set no
 `TimeoutStopSec`, so systemd kills the daemon after 90. Wait in one-second
 steps and give up when the daemon is asked to stop.
 
-### Failed polls with no notice while Kismet's status request works
-After three failed polls the status request is asked, and if it answers nothing
-is sent: a device request that keeps failing (500, 401, not JSON) is silent.
-Send one notice, naming the error's class.
-
 ### No notice when Kismet is down as the daemon starts
 The start-up health check exits without notifying, and systemd starts the
 daemon again every 5 seconds. Send the "unreachable" notice before exiting, at
 most once an hour, with the time kept in the state table.
-
-### `lynceus-setup --reconfigure` offers the defaults, not what is stored
-Pressing Enter replaces a stored `kismet_url` with the default and drops
-`ntfy_url` and the topic. Take each default from the existing file, shown
-without its login, in both wizards.
 
 ### At DEBUG the log has the ntfy topic
 urllib3 logs each delivered notification as `"POST /<topic> HTTP/1.1" 200`, and
@@ -1758,10 +1748,6 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
 
 ## Database upgrades (2026-12-23)
 
-- **`lynceus-export-config --include-state` can bundle a damaged database.** It
-  copies the database, `-shm` and `-wal` one after the other, so a bundle made
-  while Lynceus writes can restore to a damaged database. Use
-  `sqlite3.Connection.backup()`.
 - **A rollback that release 1.6.0 or older left half done is not detected** (a
   down file applied, its `schema_migrations` row still there). The next start
   treats that migration as applied, and the missing table or column shows up
@@ -1775,9 +1761,6 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
 
 ## Kismet skip-ahead (2026-12-23)
 
-- **A Kismet that is slow to start answering is not helped, and no notice is sent.** With nothing
-  received for `kismet_timeout_seconds` the request fails as a connection error, which is not
-  counted; the status request still works. Count a read timeout too when it does.
 - **A Kismet that fails and works in turn sends a notice each time** (up to 720 a day at 60 s, more
   when both kinds occur). Limit each notice, for example to one an hour.
 - **Kismet is asked for whole device records.** Asking only for the fields Lynceus uses would make

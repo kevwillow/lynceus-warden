@@ -75,14 +75,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   poll writes at most 10 lines about records it drops.
 - **A reply nested too deeply is an ordinary failed poll**, also at start.
 - **A device list that does not arrive in time sends one notification** that
-  says what to do. Error text from the server is cut to 200 characters.
+  says what to do. A long error about a request to Kismet is cut to 200
+  characters.
 - **Passwords written in `kismet_url` or `ntfy_url` are no longer shown** in
   logs, errors, notifications or web pages, and a malformed `ntfy_url` no
   longer puts the topic in the log. The setup wizard says when a login is
   stored, can remove it, and stores nothing from a page showing an address
   that has since changed.
 - **Errors about `lynceus.yaml` give the line and column without showing the
-  line**, and a refused setting is no longer quoted back.
+  line**. A refused setting is no longer quoted back, except an address, which
+  is shown without its login.
 - **An IPv6 `kismet_url` with `[` or `]` in its password no longer stops the
   daemon at start.**
 - **A database upgrade survives being stopped.** If Lynceus was killed, lost
@@ -118,6 +120,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   download that dies partway, a file it cannot write, or a `kismet_site.conf`
   that is not UTF-8. Ctrl+C no longer leaves a temporary copy behind, and two
   `--reset-config` runs in the same second no longer lose the first backup.
+- **`lynceus-export-config --include-state` could bundle a damaged database**
+  when Lynceus was writing. It now takes one consistent copy, holding everything
+  saved before the export, as a single file. Lynceus may keep running.
+- **`lynceus-setup --reconfigure` keeps what you have.** Each question, in the
+  terminal and with `--web`, starts from your current config, so Enter keeps it.
+  Before, it offered the defaults, which replaced the Kismet address and dropped
+  ntfy, and the terminal setup turned the heartbeat off. Type `off` at the ntfy
+  address to turn ntfy off. A new Kismet address does not get the stored API key,
+  and a new ntfy server does not get the stored access token.
 - **Web setup keeps your heartbeat setting.** Setup run again with
   `--reconfigure` could switch it off: when you declined ntfy, and on the ntfy
   test page, where the box started unticked. A config file that is not UTF-8,
@@ -167,16 +178,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   bridge on and a hanging ntfy, stopping can take up to 20 seconds.
 - A Kismet device reply over 64 MiB (after decompression) is now refused: the
   poll fails instead of using up memory. One notice says so.
-- **A device list that stays too large or too slow is no longer asked for for
-  good.** After 3 such polls in a row, Lynceus asks only for the time since
+- **Lynceus stops asking for a device list that stays too large or too slow.**
+  After 3 such polls in a row, Lynceus asks only for the time since
   shortly before the last such poll. Devices that only Kismet saw, and only in
   the skipped time, are not recorded; the log and one notice give its start and
   end.
 - Log lines at INFO and above about dropped Kismet records and about source names
   cut long values to 200 characters.
 - **One push per alert with the Bluetooth bridge on.** While one thread was still
-  sending an alert, the other could send it again. Two separate lynceus processes
-  on one database can still do that.
+  sending an alert, the other could send it again. A second push is still
+  possible when the database is locked just as the alert is marked as sent, or
+  when two separate lynceus processes use one database.
 - The "Kismet reachable again" and "allowlist failed to load" notices are tried
   again when ntfy doesn't take them: once per poll, 4 times in all. After that
   the log says you may not have been told.
@@ -212,7 +224,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   out of `/etc/lynceus`.
 - **Manual install.** The manual steps use the same owner and mode as
   install.sh, and stop Lynceus before changing its files. For an existing manual
-  install, see step 2 of `deploy/README.md`.
+  install, follow step 2 of `deploy/README.md`, then steps 6 and 7 for the new
+  service files.
 - **A sign-in password that is not valid UTF-8 text** now fails like any wrong
   password instead of showing a server error. `lynceus-ui-passwd` refuses such a
   password with a one-line message.
@@ -226,6 +239,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Restart Lynceus after this update:**
+  `sudo systemctl restart lynceus lynceus-ui`. `install.sh` does not do that, and
+  until then the old version keeps running.
+- **`lynceus-export-config` leaves out a `lynceus.yaml` that doesn't parse**, lists
+  it as errored with the line and column, and exits 2. `--include-secrets` keeps
+  it.
 - `install.sh --system` gives `/var/lib/lynceus` mode 0750, on an update too; a
   stricter mode stays. Accounts outside the `lynceus` group can no longer read
   what is in it.
@@ -244,9 +263,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The build now requires `setuptools>=84.1.0`.
 - **Requests to Kismet have limits.** The device list may be at most 64 MiB and
   the other replies 4 MiB, and no reply may hold more than 1.5 million maps and
-  lists or 16 million values (counted as brackets and commas). A device list that takes more than 180
-  seconds, or another request more than 30, is given up; raising
-  `kismet_timeout_seconds` raises both. A `Retry-After` from the server is no
+  lists or 16 million values (counted as brackets and commas outside text). A device
+  list that takes more than 180 seconds, or another request more than 30, is
+  given up. `kismet_timeout_seconds` raises the first when it is above 30, and
+  the second when it is above 10. A `Retry-After` from the server is no
   longer waited for, and a 413 or 429 is tried once.
 - **Replies are read as UTF-8, UTF-16 or UTF-32**, whatever charset the server
   names. A byte that does not decode, as in a network name, is replaced.
