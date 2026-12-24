@@ -484,6 +484,8 @@ def test_second_poller_between_alert_row_and_claim_gives_one_push(tmp_path, monk
     real_claim = first.db.record_alert_notify_attempt
 
     def claim_after_the_second_poller(alert_id, **kwargs):
+        # A second poller is another process, with its own list of sends.
+        monkeypatch.setattr("lynceus.poller._SENDING", set())
         second = Poller(_config(tmp_path, 3600))
         try:
             retry_undelivered_alerts(second.db, _recorder(second_sent), now_ts=now + 60)

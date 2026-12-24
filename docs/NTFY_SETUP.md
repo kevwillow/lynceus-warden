@@ -175,6 +175,7 @@ If notifications aren't arriving:
   were and when the last one was. It waits until the newest of them is an hour
   old, or longer (at most a day) while `alert_dedup_window_seconds` still lets a
   repeat of the hit retry one; once the oldest is a day old it is sent anyway.
+  Even then it waits while one of them is being sent.
   Acknowledged alerts are not counted, nor are alerts older than a day when this
   is first run. A summary that fails is tried 4 times, then once an hour. An
   alert in a summary can still arrive on its own if it is a watchful escalation,

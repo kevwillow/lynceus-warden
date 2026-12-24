@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import datetime as _dt
 import functools
 import json
@@ -246,6 +247,33 @@ logger = logging.getLogger(__name__)
 _LEDGER_UNREADABLE = object()
 
 
+#: Alerts this process is sending right now, as (database file, alert id). The
+#: attempt counter cannot show this: until the send returns, the row reads like
+#: one whose send failed. In memory on purpose, so a crash frees them all. Two
+#: processes on one database are not covered.
+_SENDING: set[tuple[str, int]] = set()
+_SENDING_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _taken_for_send(db: Database, alert_id: int):
+    """Take an alert for one send. Yields False if another thread has it.
+
+    Every send of an alert row goes through here: take it, count the attempt,
+    send, write the result down, and only then is it given back.
+    """
+    key = (db.file_key, alert_id)
+    with _SENDING_LOCK:
+        free = key not in _SENDING
+        _SENDING.add(key)
+    try:
+        yield free
+    finally:
+        if free:
+            with _SENDING_LOCK:
+                _SENDING.discard(key)
+
+
 def _watchful_generation_escalated_at(
     db: Database, entry_id: int, generation: int, mac: str
 ):
@@ -486,76 +514,78 @@ def _deliver_watchful_escalation(
     # alert path: losing the counter costs at worst one extra retry, losing the
     # send means the operator is never told.
     #
-    # ⛔ The attempt is also the CLAIM -- same mechanism as the main alert
-    # path. `_retry_watchful_escalation` decides to re-send from a READ of the
+    # ⛔ Taken and counted before sending, as on the main alert path.
+    # `_retry_watchful_escalation` decides to re-send from a READ of the
     # row (`notified_at IS NULL`, attempts left) and two writers can pass that
     # read together. The first-crossing race is closed by migration 026's
     # UNIQUE(entry_id, generation) reservation, but that is taken when the row
     # is WRITTEN and says nothing about how many times an existing row is
     # DELIVERED. Measured: two writers, one escalation row, TWO "this device
     # appears to be following you" notifications.
-    claim_lost = False
-    try:
-        attempts = db.record_alert_notify_attempt(
-            alert_id, expected_attempts=expected_attempts
-        )
-        if attempts is None:
-            claim_lost = True
-    except Exception as e:
-        logger.warning(
-            "Failed to record notify attempt for watchful escalation %s "
-            "(sending anyway): %s",
-            alert_id,
-            e,
-        )
-        attempts = 0
-    if claim_lost:
-        # A definite loss, not an error: another writer is delivering this
-        # escalation, or it already arrived. Returning False is honest -- THIS
-        # call did not deliver it -- and no caller treats that as a reason to
-        # re-emit a row.
-        logger.info(
-            "%s site=escalation-claim alert=%s mac=%s -- a concurrent writer "
-            "claimed this delivery, so the operator is not told twice",
-            RACE_INTERCEPT_LOG_PREFIX,
-            alert_id,
-            mac,
-        )
-        return False
-    try:
-        ok = notifier.send(
-            severity="high",
-            title="lynceus: watchful escalation",
-            message=body,
-            priority_override=4,
-        )
-    except Exception as e:
-        logger.warning(
-            "Notifier raised for watchful escalation %s: %s", mac, e
-        )
-        return False
-    if not ok:
-        logger.warning(
-            "Watchful escalation for %s NOT delivered (attempt %d/%d)%s",
-            mac,
-            attempts,
-            NOTIFY_MAX_ATTEMPTS,
-            ""
-            if attempts < NOTIFY_MAX_ATTEMPTS
-            else " -- giving up; the operator has NOT been told this device "
-            "keeps recurring",
-        )
-        return False
-    try:
-        db.mark_alert_notified(alert_id, now_ts=now_ts)
-    except Exception as e:
-        logger.warning(
-            "Delivered watchful escalation %s but failed to stamp it "
-            "(it may be re-sent once): %s",
-            alert_id,
-            e,
-        )
-    return True
+    with _taken_for_send(db, alert_id) as free:
+        claim_lost = not free
+        if free:
+            try:
+                attempts = db.record_alert_notify_attempt(
+                    alert_id, expected_attempts=expected_attempts
+                )
+                if attempts is None:
+                    claim_lost = True
+            except Exception as e:
+                logger.warning(
+                    "Failed to record notify attempt for watchful escalation %s "
+                    "(sending anyway): %s",
+                    alert_id,
+                    e,
+                )
+                attempts = 0
+        if claim_lost:
+            # A definite loss, not an error: another writer is delivering this
+            # escalation, or it already arrived. Returning False is honest -- THIS
+            # call did not deliver it -- and no caller treats that as a reason to
+            # re-emit a row.
+            logger.info(
+                "%s site=escalation-claim alert=%s mac=%s -- a concurrent writer "
+                "claimed this delivery, so the operator is not told twice",
+                RACE_INTERCEPT_LOG_PREFIX,
+                alert_id,
+                mac,
+            )
+            return False
+        try:
+            ok = notifier.send(
+                severity="high",
+                title="lynceus: watchful escalation",
+                message=body,
+                priority_override=4,
+            )
+        except Exception as e:
+            logger.warning(
+                "Notifier raised for watchful escalation %s: %s", mac, e
+            )
+            return False
+        if not ok:
+            logger.warning(
+                "Watchful escalation for %s NOT delivered (attempt %d/%d)%s",
+                mac,
+                attempts,
+                NOTIFY_MAX_ATTEMPTS,
+                ""
+                if attempts < NOTIFY_MAX_ATTEMPTS
+                else " -- giving up; the operator has NOT been told this device "
+                "keeps recurring",
+            )
+            return False
+        try:
+            db.mark_alert_notified(alert_id, now_ts=now_ts)
+        except Exception as e:
+            logger.warning(
+                "Delivered watchful escalation %s but failed to stamp it "
+                "(it may be re-sent once): %s",
+                alert_id,
+                e,
+            )
+        return True
 
 
 def _retry_watchful_escalation(
@@ -669,8 +699,8 @@ def _retry_watchful_escalation(
         mac=entry.mac,
         body=str(row["message"]),
         now_ts=now_ts,
-        # The claim must be keyed on the value THIS retry decided from, so a
-        # second writer that read the same row loses it.
+        # Keyed on the value THIS retry decided from, so a second writer that
+        # read the same row loses, also after the first one has finished.
         expected_attempts=attempts,
     )
 
@@ -1502,15 +1532,16 @@ def process_observation(
         # losing the send means the operator is never told, which is the exact
         # failure Finding 12 exists to close.
         #
-        # ⛔ And the attempt is a CLAIM, which is what makes it safe to send.
-        # The dedup decision above is a READ; on the retry arm nothing
+        # ⛔ Before sending, the alert is taken, which is what makes it safe to
+        # send. The dedup decision above is a READ; on the retry arm nothing
         # re-asserted it at the send, so both writers could read one
         # undelivered row and both notify. Finding 58 closed that shape on the
         # INSERT arm only -- deliberately, since a conditional insert would
-        # turn a re-send into a silent skip (Wave 5 Finding 12). The CAS is
-        # the other half: the loser skips this instant, the WINNER is sending
-        # right now, and a failed send leaves `notified_at` NULL so the next
-        # tick retries. Nothing is swallowed for the window.
+        # turn a re-send into a silent skip (Wave 5 Finding 12). Two checks
+        # cover the rest: `_taken_for_send` while the other thread is still
+        # sending, and the compare-and-swap on the counter when this row was
+        # read before it finished. The loser skips this instant only; a failed
+        # send leaves `notified_at` NULL so the next tick retries.
         #
         # `expected_attempts` is what the dedup read saw -- 0 on the fresh arm,
         # where `add_alert_if_none_since` has already made us the only writer
@@ -1520,89 +1551,93 @@ def process_observation(
             if retry_alert is not None
             else 0
         )
-        claim_lost = False
-        uncounted = False
-        try:
-            attempts = db.record_alert_notify_attempt(
-                new_alert_id, expected_attempts=expected_attempts
-            )
-            if attempts is None:
-                claim_lost = True
-        except Exception as e:
-            logger.warning(
-                "Failed to record notify attempt for alert %s (sending anyway): %s",
-                new_alert_id,
-                e,
-            )
-            attempts = 0
-            uncounted = True
-        if claim_lost:
-            # ⚠️ A LOST CLAIM, never an error -- the two are deliberately
-            # distinguishable, because a raise must still send.
-            logger.info(
-                "%s site=alert-claim rule=%s mac=%s alert=%s -- a concurrent "
-                "writer claimed this delivery, so the operator is not told twice",
-                RACE_INTERCEPT_LOG_PREFIX,
-                hit.rule_name,
-                hit.mac,
-                new_alert_id,
-            )
-            continue
-        ok = False
-        try:
-            ok = notifier.send(
-                severity=hit.severity,
-                title=title,
-                message=hit.message + suffix + type_suffix,
-            )
-            if ok:
-                # ⭐ Only NOW is this alert deduplicatable. Until this row is
-                # stamped, the next poll retries it rather than assuming the
-                # operator was told (Wave 5 Finding 12).
-                #
-                # Guarded for the same reason as the counter above: this runs
-                # inside poll_once's per-observation try/except. If the stamp
-                # fails the delivery still happened, and the worst case is one
-                # duplicate notification on the next poll -- strictly better
-                # than abandoning the rest of this observation's hits.
+        with _taken_for_send(db, new_alert_id) as free:
+            claim_lost = not free
+            uncounted = False
+            if free:
                 try:
-                    db.mark_alert_notified(new_alert_id, now_ts=now_ts)
+                    attempts = db.record_alert_notify_attempt(
+                        new_alert_id, expected_attempts=expected_attempts
+                    )
+                    if attempts is None:
+                        claim_lost = True
                 except Exception as e:
                     logger.warning(
-                        "Delivered alert %s but failed to stamp it as notified "
-                        "(it may be re-sent once): %s",
+                        "Failed to record notify attempt for alert %s (sending anyway): %s",
                         new_alert_id,
                         e,
                     )
-            else:
+                    attempts = 0
+                    uncounted = True
+            if claim_lost:
+                # ⚠️ A LOST CLAIM, never an error -- the two are deliberately
+                # distinguishable, because a raise must still send.
+                logger.info(
+                    "%s site=alert-claim rule=%s mac=%s alert=%s -- a concurrent "
+                    "writer claimed this delivery, so the operator is not told twice",
+                    RACE_INTERCEPT_LOG_PREFIX,
+                    hit.rule_name,
+                    hit.mac,
+                    new_alert_id,
+                )
+                continue
+            ok = False
+            try:
+                ok = notifier.send(
+                    severity=hit.severity,
+                    title=title,
+                    message=hit.message + suffix + type_suffix,
+                )
+                if ok:
+                    # ⭐ Only NOW is this alert deduplicatable. Until this row is
+                    # stamped, the next poll retries it rather than assuming the
+                    # operator was told (Wave 5 Finding 12).
+                    #
+                    # Guarded for the same reason as the counter above: this runs
+                    # inside poll_once's per-observation try/except. If the stamp
+                    # fails the delivery still happened, and the worst case is one
+                    # duplicate notification on the next poll -- strictly better
+                    # than abandoning the rest of this observation's hits.
+                    try:
+                        db.mark_alert_notified(new_alert_id, now_ts=now_ts)
+                    except Exception as e:
+                        logger.warning(
+                            "Delivered alert %s but failed to stamp it as notified "
+                            "(it may be re-sent once): %s",
+                            new_alert_id,
+                            e,
+                        )
+                else:
+                    logger.warning(
+                        "Notifier returned False for %s/%s (alert %s, attempt %d/%d)%s",
+                        hit.rule_name,
+                        hit.mac,
+                        new_alert_id,
+                        attempts,
+                        NOTIFY_MAX_ATTEMPTS,
+                        ""
+                        if attempts < NOTIFY_MAX_ATTEMPTS
+                        else " -- giving up, alert UNDELIVERED",
+                    )
+            except Exception as e:
                 logger.warning(
-                    "Notifier returned False for %s/%s (alert %s, attempt %d/%d)%s",
+                    "Notifier raised for %s/%s (alert %s, attempt %d/%d): %s",
                     hit.rule_name,
                     hit.mac,
                     new_alert_id,
                     attempts,
                     NOTIFY_MAX_ATTEMPTS,
-                    "" if attempts < NOTIFY_MAX_ATTEMPTS else " -- giving up, alert UNDELIVERED",
+                    e,
                 )
-        except Exception as e:
-            logger.warning(
-                "Notifier raised for %s/%s (alert %s, attempt %d/%d): %s",
-                hit.rule_name,
-                hit.mac,
-                new_alert_id,
-                attempts,
-                NOTIFY_MAX_ATTEMPTS,
-                e,
-            )
-        if uncounted and not ok:
-            # A row left at 0 attempts is invisible to the retry sweep until
-            # the next restart.
-            try:
-                db.record_alert_notify_attempt(new_alert_id)
-            except Exception as e:
-                logger.warning(
-                    "Failed to record notify attempt for alert %s: %s", new_alert_id, e
-                )
+            if uncounted and not ok:
+                # A row left at 0 attempts is invisible to the retry sweep until
+                # the next restart.
+                try:
+                    db.record_alert_notify_attempt(new_alert_id)
+                except Exception as e:
+                    logger.warning(
+                        "Failed to record notify attempt for alert %s: %s", new_alert_id, e
+                    )
     if is_new:
         db.delete_state(owed_key)
 
@@ -1808,8 +1843,8 @@ def retry_undelivered_alerts(db: Database, notifier: Notifier, *, now_ts: int) -
     The retry inside ``process_observation`` rides on the same hit firing
     again, which a device seen once, or a first-seen rule, never does. This
     sweep covers those, and alerts saved but never tried before the poller
-    last stopped. It claims each row through the same compare-and-swap
-    as that path, so the two never send one alert twice, and it stops at the
+    last stopped. It takes each row the same way as that path, so in one
+    process the two never send one alert twice, and it stops at the
     first failure: if ntfy is still down, one bounded attempt per tick is
     enough, rather than one timeout per pending row.
     """
@@ -1826,43 +1861,52 @@ def retry_undelivered_alerts(db: Database, notifier: Notifier, *, now_ts: int) -
     delivered = 0
     for row in rows:
         alert_id = int(row["id"])
-        try:
-            if db.record_alert_notify_attempt(
-                alert_id, expected_attempts=int(row["notify_attempts"])
-            ) is None:
-                continue  # another writer claimed it
-        except Exception as e:
-            logger.warning("retry claim failed for alert %s: %s", alert_id, e)
-            continue
-        suffix = ""
-        if row.get("matched_watchlist_id") is not None:
+        with _taken_for_send(db, alert_id) as free:
+            if not free:
+                logger.info(
+                    "%s site=retry-claim alert=%s -- a concurrent writer claimed "
+                    "this delivery, so the operator is not told twice",
+                    RACE_INTERCEPT_LOG_PREFIX,
+                    alert_id,
+                )
+                continue
             try:
-                md = db.get_metadata_by_watchlist_id(int(row["matched_watchlist_id"]))
-                suffix = build_metadata_suffix(md)
-            except Exception:
-                suffix = ""
-        detected = time.strftime("%Y-%m-%d %H:%M", time.localtime(int(row["ts"])))
-        try:
-            ok = notifier.send(
-                severity=row["severity"],
-                title=f"lynceus: {str(row['severity']).upper()} alert",
-                message=f"{row['message']}{suffix} (delayed: detected {detected})",
-            )
-        except Exception as e:
-            logger.warning("retry send raised for alert %s: %s", alert_id, e)
-            ok = False
-        if not ok:
-            logger.warning(
-                "retry of undelivered alert %s failed; leaving the rest for the next tick",
-                alert_id,
-            )
-            break
-        try:
-            db.mark_alert_notified(alert_id, now_ts=now_ts)
-        except Exception as e:
-            logger.warning("Delivered alert %s but failed to stamp it: %s", alert_id, e)
-        delivered += 1
-        logger.info("delivered previously undelivered alert %s", alert_id)
+                if db.record_alert_notify_attempt(
+                    alert_id, expected_attempts=int(row["notify_attempts"])
+                ) is None:
+                    continue  # another writer claimed it
+            except Exception as e:
+                logger.warning("retry claim failed for alert %s: %s", alert_id, e)
+                continue
+            suffix = ""
+            if row.get("matched_watchlist_id") is not None:
+                try:
+                    md = db.get_metadata_by_watchlist_id(int(row["matched_watchlist_id"]))
+                    suffix = build_metadata_suffix(md)
+                except Exception:
+                    suffix = ""
+            detected = time.strftime("%Y-%m-%d %H:%M", time.localtime(int(row["ts"])))
+            try:
+                ok = notifier.send(
+                    severity=row["severity"],
+                    title=f"lynceus: {str(row['severity']).upper()} alert",
+                    message=f"{row['message']}{suffix} (delayed: detected {detected})",
+                )
+            except Exception as e:
+                logger.warning("retry send raised for alert %s: %s", alert_id, e)
+                ok = False
+            if not ok:
+                logger.warning(
+                    "retry of undelivered alert %s failed; leaving the rest for the next tick",
+                    alert_id,
+                )
+                break
+            try:
+                db.mark_alert_notified(alert_id, now_ts=now_ts)
+            except Exception as e:
+                logger.warning("Delivered alert %s but failed to stamp it: %s", alert_id, e)
+            delivered += 1
+            logger.info("delivered previously undelivered alert %s", alert_id)
     return delivered
 
 
@@ -1896,30 +1940,38 @@ def send_undelivered_summary(
     limit: each tick at first, then hourly, because an ntfy that answers too
     late shows every try. The rows stay undelivered; only the id reached is
     stored, after the send, so a stop in between repeats the notice rather than
-    losing it.
+    losing it. It waits a tick while an alert it would count is being sent.
     """
     if not clock_trusted or isinstance(notifier, NullNotifier):
         return
     try:
         stored = db.get_state(STATE_KEY_UNPUSHED_SUMMARY_AFTER_ID)
         hold = max(_RETRY_SWEEP_MAX_AGE_SECONDS, config.alert_dedup_window_seconds)
-        found = db.summarise_unpushed_alerts(
-            after_id=None if stored is None else int(stored),
-            floor_ts=now_ts - _SUMMARY_FIRST_RUN_AGE_SECONDS,
-            recent_since_ts=now_ts - _RETRY_SWEEP_MAX_AGE_SECONDS,
-            retry_since_ts=now_ts - hold,
-            # Another thread's alert can be stamped a little after this tick. A
-            # row further ahead comes from a wrong clock and must not hold the
-            # notice back until that time comes.
-            until_ts=now_ts + _RETRY_SWEEP_MAX_AGE_SECONDS,
-            max_attempts=NOTIFY_MAX_ATTEMPTS,
-        )
+        # Under the lock no send can start, or be given back, while the rows
+        # are read, so one that the query saw unsent is still listed after it.
+        with _SENDING_LOCK:
+            found = db.summarise_unpushed_alerts(
+                after_id=None if stored is None else int(stored),
+                floor_ts=now_ts - _SUMMARY_FIRST_RUN_AGE_SECONDS,
+                recent_since_ts=now_ts - _RETRY_SWEEP_MAX_AGE_SECONDS,
+                retry_since_ts=now_ts - hold,
+                # Another thread's alert can be stamped a little after this tick.
+                # A row further ahead comes from a wrong clock and must not hold
+                # the notice back until that time comes.
+                until_ts=now_ts + _RETRY_SWEEP_MAX_AGE_SECONDS,
+                max_attempts=NOTIFY_MAX_ATTEMPTS,
+            )
+            sending = [i for file, i in _SENDING if file == db.file_key]
         if found is None:
             return  # first run on a clock that is behind
         if stored is None:
             db.set_state(STATE_KEY_UNPUSHED_SUMMARY_AFTER_ID, str(found["after_id"]))
         count = found["count"]
         if not count:
+            return
+        # kiss: a thread that never stops sending would hold the notice; exclude
+        # the rows being sent in the query if that is ever seen.
+        if any(i > found["after_id"] for i in sending):
             return
         if found["pending"] and found["first_ts"] > now_ts - _SUMMARY_MAX_WAIT_SECONDS:
             return

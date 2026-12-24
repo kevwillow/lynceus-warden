@@ -174,6 +174,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   end.
 - Log lines at INFO and above about dropped Kismet records and about source names
   cut long values to 200 characters.
+- **One push per alert with the Bluetooth bridge on.** While one thread was still
+  sending an alert, the other could send it again. Two separate lynceus processes
+  on one database can still do that.
 - The "Kismet reachable again" and "allowlist failed to load" notices are tried
   again when ntfy doesn't take them: once per poll, 4 times in all. After that
   the log says you may not have been told.
