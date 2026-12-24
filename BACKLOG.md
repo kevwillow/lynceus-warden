@@ -1718,14 +1718,12 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
 
 ## Kismet reply limit (2026-12-22)
 
-- **An install whose Kismet reply is over 64 MiB stays blind until someone acts.** Options: after a
-  few such replies ask only for the last poll interval and log the gap, or ask Kismet for only the
-  fields Lynceus uses.
 - **`MemoryMax=256M` in `deploy/lynceus.service` is passed by a reply of about 40 MB**, well under the
   64 MiB limit: with whole records from Kismet 2025.09 the daemon peaked at 224 MiB at 35 MB, reached
   256 MiB at 40 MB and was killed at 45 MB (measured without swap; `main` alike). A full 64 MiB reply
   needs about 370 MiB. The unit `install.sh` installs has no memory limit. Change the unit or the
-  limit, or ask Kismet for fewer fields.
+  limit, or ask Kismet for fewer fields. Each such kill also starts the count for the skip-ahead
+  again, so it may never start.
 
 ## Operator notices (2026-12-22)
 
@@ -1770,9 +1768,19 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
 ## Leftovers from V9 (2026-12-23)
 
 - **With larger browser text, other pages scroll sideways at 390 px** (150% / 200%): `/` 419 / 559, `/presence` 483 / 644, `/allowlist` 399 / 532; at 200% only, `/alerts`, `/watchlist` and `/watchful` 414, `/export` 415.
-- **`capture_evidence` takes `db` and `alert_id` and uses neither.** Drop them with the call in `poller.py`.
 - **A web setup apply cancelled before its task first runs stays "running"** (`setup/web/review.py`, `_run_apply_task`). From how asyncio cancels a task; not reproduced.
 - **`_gpg` does not clean up on SIGHUP.**
+
+## Kismet skip-ahead (2026-12-23)
+
+- **A Kismet that is slow to start answering is not helped, and no notice is sent.** With nothing
+  received for `kismet_timeout_seconds` the request fails as a connection error, which is not
+  counted; the status request still works. Count a read timeout too when it does.
+- **A Kismet that fails and works in turn sends a notice each time** (up to 720 a day at 60 s, more
+  when both kinds occur). Limit each notice, for example to one an hour.
+- **Kismet is asked for whole device records.** Asking only for the fields Lynceus uses would make
+  "too large" and "too slow" much rarer, and the memory peak lower.
+- **A skipped-devices notice waiting for delivery is lost on a restart.** The ERROR line stays.
 
 ## Around a poll and an ntfy outage (2026-12-24)
 
