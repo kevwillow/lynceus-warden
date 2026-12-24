@@ -631,17 +631,11 @@ should not wait on either.
   unchanged: soften to "implemented, pending a capture path", or gate the
   wording on the feature flag.
 
-### G4 operator-seeded collision: argus_record_id durability signal
-The v0.9.2 G4 fix preserves operator-seeded watchlist severities on an Argus
-collision using `existing_md is None` as the "operator-seeded" proxy. That
-proxy also catches an Argus row whose `argus_record_id` was re-keyed upstream
-(it too reads metadata-None) and would be preserved as if operator-seeded. A
-harmless WARN + declined update rather than the silent clobber it replaced, but
-still a misfire.
-- **Trigger**: the operator-override flag work, OR observed Argus record_id
-  churn that mislabels real Argus rows as operator-seeded.
-- **Notes**: the precise signal is `get_metadata_by_watchlist_id is None`;
-  deferred to the operator-override flag arc per the G4 commit.
+### A record Argus gave a new id never updates its row
+When Argus re-keys a record, the import leaves the row stored under the old id as it is, warns on every
+import and counts it as `peer_collision`. Its severity, description and metadata stay as last imported.
+A YAML entry seeded with a hand-written `argus_record_id` is reported the same way.
+- **Trigger**: the operator-override flag work, OR observed Argus record_id churn.
 
 ### A2 _load_ui_entries fail-open sibling
 The A2 fix hardened the load-bearing suppression loader; the UI sibling loader
@@ -1745,12 +1739,6 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
   every later start. Each one waits and says so once a minute.
 - **The watchlist has no UNIQUE constraint on (pattern, pattern_type)**, and databases already damaged
   or duplicated by the old race are not repaired.
-- **Two seeder runs adding first metadata to the same existing row at once** can fail one run on the
-  unique `watchlist_id`; run it again. (`Database.upsert_metadata`)
-- **A seed entry whose `argus_record_id` another row has stops the seed run on every run**, so later
-  entries of that file are not saved. (`seed_from_yaml`)
-- **The Argus import warns "operator-seeded" for a pattern that another import just stored** under a
-  different `argus_record_id`. (`import_csv`)
 
 ## Install and uninstall (2026-12-24)
 
