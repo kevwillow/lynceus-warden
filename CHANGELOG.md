@@ -38,6 +38,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   export of the same day, and deletes the old one only once the new one is in
   place. If a stopped run left an export in a hidden folder, the next run names
   it.
+- **One summary for alerts that could not be sent.** After a long ntfy outage,
+  alerts that will never be pushed now get one notification between them, saying
+  how many and when the last one was. They stay marked undelivered. A summary
+  that fails is tried four times, then hourly.
 
 ### Fixed
 

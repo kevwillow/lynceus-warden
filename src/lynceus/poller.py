@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from weakref import WeakKeyDictionary
 
 from . import __version__, gps_setting, paths, presence
 from .allowlist import (
@@ -1860,6 +1861,85 @@ def retry_undelivered_alerts(db: Database, notifier: Notifier, *, now_ts: int) -
     return delivered
 
 
+#: Every alert up to this id has been summarised, or predates the summary.
+STATE_KEY_UNPUSHED_SUMMARY_AFTER_ID = "unpushed_summary_after_id"
+#: On the first run, alerts older than this are left out of the summary.
+_SUMMARY_FIRST_RUN_AGE_SECONDS = 86400
+#: Once the oldest alert to report is this old, a pending one no longer holds
+#: the summary back.
+_SUMMARY_MAX_WAIT_SECONDS = 86400
+#: After NOTIFY_MAX_ATTEMPTS failed tries, the summary is tried this often.
+_SUMMARY_SLOW_RETRY_SECONDS = 3600
+#: (tries, time of the last) since the last summary that got through. In memory,
+#: so a restart starts again.
+_SUMMARY_TRIES: WeakKeyDictionary[Database, tuple[int, int]] = WeakKeyDictionary()
+
+
+def send_undelivered_summary(
+    db: Database,
+    config: Config,
+    notifier: Notifier,
+    *,
+    now_ts: int,
+    clock_trusted: bool = True,
+) -> None:
+    """Send one notice for the alerts that will never be pushed. Never raises.
+
+    Held back while any candidate is under an hour old, so one outage gives one
+    notice, or while a repeat of its hit can still retry it (the dedup window),
+    but not once the oldest is a day old. A failed send is tried again without
+    limit: each tick at first, then hourly, because an ntfy that answers too
+    late shows every try. The rows stay undelivered; only the id reached is
+    stored, after the send, so a stop in between repeats the notice rather than
+    losing it.
+    """
+    if not clock_trusted or isinstance(notifier, NullNotifier):
+        return
+    try:
+        stored = db.get_state(STATE_KEY_UNPUSHED_SUMMARY_AFTER_ID)
+        hold = max(_RETRY_SWEEP_MAX_AGE_SECONDS, config.alert_dedup_window_seconds)
+        found = db.summarise_unpushed_alerts(
+            after_id=None if stored is None else int(stored),
+            floor_ts=now_ts - _SUMMARY_FIRST_RUN_AGE_SECONDS,
+            recent_since_ts=now_ts - _RETRY_SWEEP_MAX_AGE_SECONDS,
+            retry_since_ts=now_ts - hold,
+            # Another thread's alert can be stamped a little after this tick. A
+            # row further ahead comes from a wrong clock and must not hold the
+            # notice back until that time comes.
+            until_ts=now_ts + _RETRY_SWEEP_MAX_AGE_SECONDS,
+            max_attempts=NOTIFY_MAX_ATTEMPTS,
+        )
+        if found is None:
+            return  # first run on a clock that is behind
+        if stored is None:
+            db.set_state(STATE_KEY_UNPUSHED_SUMMARY_AFTER_ID, str(found["after_id"]))
+        count = found["count"]
+        if not count:
+            return
+        if found["pending"] and found["first_ts"] > now_ts - _SUMMARY_MAX_WAIT_SECONDS:
+            return
+        tries, tried_at = _SUMMARY_TRIES.get(db, (0, 0))
+        # A clock set back must not stop the tries, so only 0 <= elapsed waits.
+        if tries >= NOTIFY_MAX_ATTEMPTS and 0 <= now_ts - tried_at < _SUMMARY_SLOW_RETRY_SECONDS:
+            return
+        _SUMMARY_TRIES[db] = (tries + 1, now_ts)
+        last = time.strftime(
+            "%Y-%m-%d %H:%M", time.localtime(min(int(found["last_ts"]), now_ts))
+        )
+        if not _send_operator_notice(
+            notifier,
+            "lynceus: alerts not sent",
+            f"{count} alert{'' if count == 1 else 's'} could not be sent while "
+            f"notifications were down, the last at {last}. See the alerts page.",
+        ):
+            return
+        db.set_state(STATE_KEY_UNPUSHED_SUMMARY_AFTER_ID, str(found["max_id"]))
+        del _SUMMARY_TRIES[db]
+        logger.info("sent one notice for %d alert(s) that will not be pushed", count)
+    except Exception as e:
+        logger.warning("summary of unpushed alerts failed: %s", e)
+
+
 def maybe_emit_heartbeat(
     db: Database,
     config: Config,
@@ -2517,8 +2597,8 @@ def poll_once(
         # because the poisoned value is already in the database.
         #
         # So: leave the stored watermark exactly where it is. The cost is
-        # re-querying a window we may already have processed, which is an
-        # idempotent re-upsert of devices already stored -- the same trade the
+        # re-querying a window we may already have processed, where devices
+        # already stored get a second sighting and count -- the same trade the
         # `- 1` below makes deliberately.
         #
         # ⚠️ This deliberately skips the WATERMARK_HOLDS bookkeeping too. That
@@ -2537,11 +2617,10 @@ def poll_once(
             db.get_state(STATE_KEY_LAST_POLL),
         )
     elif failed_last_seen and holds < POLL_WATERMARK_MAX_HOLDS:
-        # ``- 1`` so the retry window is inclusive of the failed device
-        # regardless of whether Kismet's /devices/last-time boundary is
-        # strictly-greater or greater-or-equal. That is not settled here, and
-        # a one-second overlap costs an idempotent re-upsert of devices already
-        # stored, while getting it wrong the other way loses the device.
+        # ``- 1`` because Kismet's /devices/last-time is strictly greater: it
+        # leaves out a device last seen at the asked second (devicetracker.cc,
+        # ``if (dev_ts <= ts) return false``). Devices already stored that come
+        # back get a second sighting and count; losing the failed one is worse.
         watermark = min(now_ts, min(failed_last_seen) - 1)
         db.set_state(STATE_KEY_WATERMARK_HOLDS, str(holds + 1))
         logger.warning(
@@ -2853,6 +2932,10 @@ def poll_once(
     # Alerts whose send failed and whose hit will not recur (a device seen
     # once, a first-seen rule) get their retry here. Self-guarding.
     retry_undelivered_alerts(db, notifier, now_ts=now_ts)
+    # And one notice for those that neither retry will push any more.
+    send_undelivered_summary(
+        db, config, notifier, now_ts=now_ts, clock_trusted=clock_trusted
+    )
     # Same daily cadence for sightings, and a no-op unless the operator has
     # opted in -- sightings_retention_days defaults to None, meaning never
     # prune, which is what every install has always done. Wrapped defensively

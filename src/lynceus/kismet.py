@@ -1437,7 +1437,8 @@ class FakeKismetClient(KismetClient):
         results: list[DeviceObservation] = []
         drop_log = _DropLog()
         for raw in self._fixture:
-            if raw.get("kismet.device.base.last_time", 0) >= since_ts:
+            # Strictly after, as Kismet does it.
+            if raw.get("kismet.device.base.last_time", 0) > since_ts:
                 obs = parse_kismet_device(
                     raw,
                     capture_probe_ssids=capture_probe_ssids,
