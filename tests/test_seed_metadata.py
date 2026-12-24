@@ -714,8 +714,9 @@ def test_an_argus_record_id_already_in_use_leaves_no_half_saved_entry(tmp_path, 
     seed_from_yaml(db, _one_entry(tmp_path))
     before = _dump(db)
     path = _one_entry(tmp_path, pattern="02:00:5e:00:00:02")
-    with pytest.raises(sqlite3.IntegrityError):
-        seed_from_yaml(db, path)
+    refused = []
+    assert seed_from_yaml(db, path, refused) == (0, 0)
+    assert refused == ["mac/02:00:5e:00:00:02"]
     assert _dump(db) == before
 
 

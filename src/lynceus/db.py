@@ -4706,8 +4706,28 @@ class Database:
     )
 
     def upsert_metadata(self, watchlist_id: int, fields: dict) -> int:
-        with self._lock, self._conn:
-            return Database._write_metadata(self._conn, watchlist_id, fields)
+        """Insert or update one row's metadata; returns the metadata id.
+
+        A call that would change nothing returns without the write lock, so
+        that works while another program is writing. Anything else is checked
+        and written in one ``unit()``, so two writers cannot both find nothing
+        and insert, and cannot be done inside an open ``transaction()`` or
+        ``unit()``.
+        """
+        # Our lock, so another thread's unfinished write is not read here.
+        with self._lock:
+            stored = self.get_metadata_by_watchlist_id(watchlist_id)
+        if (
+            stored is not None
+            # Anything _write_metadata would refuse goes on to it.
+            and fields.get("argus_record_id")
+            and fields.get("device_category")
+            and set(fields) <= set(self._METADATA_ALLOWED_FIELDS)
+            and all(stored[k] == v for k, v in fields.items())
+        ):
+            return int(stored["id"])
+        with self.unit() as conn:
+            return Database._write_metadata(conn, watchlist_id, fields)
 
     @staticmethod
     def _write_metadata(conn: sqlite3.Connection, watchlist_id: int, fields: dict) -> int:

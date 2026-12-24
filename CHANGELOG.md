@@ -45,6 +45,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **One taken `argus_record_id` no longer stops a seed run.**
+  `lynceus-seed-watchlist` skips that entry with a warning naming the row that
+  has the id, saves the rest, and exits 1.
+- **Two programs adding first metadata to the same watchlist entry at once** no
+  longer fail one of them.
+- **The Argus import no longer calls a pattern stored under another
+  `argus_record_id` "operator-seeded".** It says a row with another id has the
+  pattern, counts it as `peer_collision`, and leaves the stored row as it is.
+  This includes a record Argus gave a new id. Rows without metadata, and the
+  seeder's own `yaml-` ids, are still reported as operator-seeded.
 - `install.sh` and `uninstall.sh` no longer use functions defined in the calling
   shell, or `EUID`, `BASH_SOURCE`, `CDPATH`, `FUNCNEST` and the `nocasematch`
   option from its environment, and need no `/dev/fd`.

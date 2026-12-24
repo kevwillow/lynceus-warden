@@ -504,7 +504,8 @@ class ImportReport:
     # first row wins; subsequent peers land here to avoid the
     # last-write-wins overwrite of ``watchlist_metadata`` (and the
     # downstream counter inflation it produced). See
-    # docs/ARGUS_DEDUP_SHAPES.md for the bucket inventory.
+    # docs/ARGUS_DEDUP_SHAPES.md for the bucket inventory. Also counts a row
+    # whose pattern is already stored under another argus_record_id.
     dropped_peer_collision: int = 0
     # Argus occasionally repeats the same ``argus_record_id`` within
     # a single CSV with different metadata content (notably the
@@ -928,6 +929,35 @@ def _warn_operator_preserved(candidate: _Candidate, operator_wl: dict) -> None:
         operator_wl["severity"],
         candidate.severity,
         candidate.argus_id,
+    )
+
+
+def _other_record(md: dict | sqlite3.Row | None, argus_id: str) -> str | None:
+    """The other argus_record_id a row's metadata ``md`` holds, or None.
+
+    None also for the operator's rows: no metadata, or the seeder's made-up
+    ``yaml-`` id.
+    """
+    if md is None:
+        return None
+    stored = md["argus_record_id"]
+    # str(): a YAML seed file can store an id that is not text.
+    if stored == argus_id or str(stored).startswith("yaml-"):
+        return None
+    return stored
+
+
+def _warn_pattern_taken(candidate: _Candidate, stored_wl: dict, stored_id: str) -> None:
+    logger.warning(
+        "argus import: %s %r: a row with another argus_record_id has this pattern "
+        "(stored argus_record_id=%r, severity %r). This record (argus_record_id=%r, "
+        "severity %r) was not stored; the stored row is unchanged.",
+        stored_wl["pattern_type"],
+        stored_wl["pattern"],
+        stored_id,
+        stored_wl["severity"],
+        candidate.argus_id,
+        candidate.severity,
     )
 
 
@@ -1425,18 +1455,9 @@ def import_csv(
             # decision OVERRIDES Argus, so we preserve it COMPLETELY —
             # no severity/description overwrite, no metadata attach.
             #
-            # NOTE (leaky proxy, deliberate): existing_md-is-None is the
-            # operator-seeded signal but it is not airtight. An Argus row
-            # whose argus_record_id was re-keyed upstream (same natural
-            # key, NEW id) also reads existing_md-is-None while its
-            # watchlist row carries metadata under the OLD id; it would
-            # be preserved here as if operator-seeded and never re-adopt
-            # the Argus update. The precise signal is
-            # db.get_metadata_by_watchlist_id(wl_id) is None. Proceeding
-            # with the proxy per the G4 decision — the misfire degrades
-            # to a harmless WARN + declined-update rather than the silent
-            # severity clobber it replaces. This is the argument for the
-            # later operator-override flag (option D).
+            # existing_md-is-None does not by itself mean the operator's: a row
+            # stored under ANOTHER argus_record_id reads the same. _other_record
+            # below tells those apart from the operator's rows.
             operator_wl = (
                 _watchlist_row_by_natural_key(db, c.pattern, c.pattern_type)
                 if existing_md is None
@@ -1446,6 +1467,15 @@ def import_csv(
                 # Another program saved the row and its metadata between the
                 # two reads above. Leave both as they are.
                 report.unchanged += 1
+                continue
+            other_id = (
+                _other_record(db.get_metadata_by_watchlist_id(operator_wl["id"]), c.argus_id)
+                if operator_wl is not None
+                else None
+            )
+            if other_id is not None:
+                report.dropped_peer_collision += 1
+                _warn_pattern_taken(c, operator_wl, other_id)
                 continue
             existing_wl = (
                 _watchlist_row_for(db, existing_md["watchlist_id"])
@@ -1510,8 +1540,12 @@ def import_csv(
                             "WHERE watchlist_id = ?",
                             (watchlist_id,),
                         ).fetchone()
+                        other_id = _other_record(added_md, c.argus_id)
                 if inserted:
                     report.imported_new += 1
+                elif other_id is not None:
+                    report.dropped_peer_collision += 1
+                    _warn_pattern_taken(c, added_wl, other_id)
                 elif added_md is not None and added_md["argus_record_id"] == c.argus_id:
                     # Another import just stored it.
                     report.unchanged += 1

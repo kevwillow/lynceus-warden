@@ -69,7 +69,8 @@ tag. Where it names a version, read it as "as of that cycle".
 
 - Seeds the watchlist with bundled threat OUIs, bundled BLE tracker
   UUIDs, or a user-supplied YAML file. Re-runnable; duplicates are
-  collapsed.
+  collapsed. A YAML entry whose `argus_record_id` another row has is not
+  saved; the others are, and the run exits 1.
 
 **Deploy**
 
