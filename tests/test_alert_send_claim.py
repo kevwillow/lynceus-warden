@@ -372,7 +372,8 @@ def test_a_process_killed_during_a_send_pushes_the_alert_after_the_next_start(pa
         t._observe(t.Database(sys.argv[1]), Hang())
         """
     )
-    env = dict(os.environ, PYTHONPATH=os.path.dirname(__file__))
+    src = os.path.dirname(os.path.dirname(poller.__file__))
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([src, os.path.dirname(__file__)]))
     proc = subprocess.Popen(
         [sys.executable, "-c", child, path], stdout=subprocess.PIPE, text=True, env=env
     )
