@@ -218,6 +218,15 @@ def test_a_small_reply_over_its_limit_is_refused(name, encoding):
     assert f"over the {4 * 1024 * 1024} byte limit" in _error_text(name, outcome)
 
 
+def test_a_refused_reply_keeps_its_error_when_the_login_did_not_split_off():
+    """That error takes no response argument, so raising it anew was a TypeError."""
+    size = kismet.KISMET_SMALL_REPLY_MAX_BYTES + 1
+    reply = _whole(_head("200 OK", f"Content-Length: {size}") + b" " * size)
+    with _server(reply) as (url, _):
+        with pytest.raises(kismet.KismetReplyTooLarge, match="byte limit"):
+            KismetClient(f"{url}\\a:b@c", timeout=5).list_sources()
+
+
 def test_the_device_reply_keeps_its_larger_limit():
     body = b"[" + b" " * (5 * 1024 * 1024) + b"]"
     with _server(_whole(_head("200 OK", f"Content-Length: {len(body)}") + body)) as (url, _):

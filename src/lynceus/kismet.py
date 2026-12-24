@@ -1296,6 +1296,8 @@ class KismetClient:
             cause = error.args[0] if isinstance(error, requests.ConnectionError) else None
             if isinstance(getattr(cause, "reason", cause), ReadTimeoutError):
                 error = KismetReadTimeout(*error.args, request=error.request)
+            if isinstance(error, KismetReplyTooLarge):
+                raise error  # our own short text, with no address in it
             # A login still in the address means it did not split cleanly, and
             # the error text may quote part of a password.
             left = url_without_password(self.base_url) != self.base_url
