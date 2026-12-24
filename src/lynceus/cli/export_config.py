@@ -362,7 +362,7 @@ def _backup(uri: str, destination: Path) -> None:
         if status in (5, 6) and time.monotonic() > deadline:  # SQLITE_BUSY, SQLITE_LOCKED
             raise sqlite3.OperationalError("database is locked")
 
-    source = sqlite3.connect(uri, uri=True, timeout=_DB_LOCK_TIMEOUT_SECONDS)
+    source = sqlite3.connect(uri, uri=True)
     try:
         target = sqlite3.connect(destination)
         try:
