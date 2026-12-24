@@ -219,7 +219,13 @@ endpoints, and the prompts are scoped to operator decisions
 [docs/CONFIGURATION.md](CONFIGURATION.md) for the full schema
 reference if you want to hand-edit `lynceus.yaml` later
 (`lynceus-setup --reconfigure` rewrites; without that flag it
-refuses to clobber).
+refuses to clobber). With `--reconfigure` each question about
+`lynceus.yaml` starts from what the file holds, so Enter (or Next in
+the browser) keeps it. The alerting questions still default to no. A
+stored login, API key or ntfy topic is not shown in full. At the ntfy
+address, `off` (or an empty box in the browser) turns ntfy off. A new
+Kismet address does not get the stored API key, and a new ntfy server
+does not get the stored `ntfy_auth_token`.
 
 ## 6. Refresh the watchlist from upstream Argus (optional)
 

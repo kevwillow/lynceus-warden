@@ -324,7 +324,9 @@ def _summarize(
         "heartbeat_enabled": bool(
             answers.get("heartbeat_enabled", previous_heartbeat)
         ),
-        "min_rssi": answers.get("min_rssi", "(default)"),
+        "min_rssi": (
+            "(default)" if answers.get("min_rssi") is None else answers["min_rssi"]
+        ),
         "severity_overrides_path": (
             answers.get("severity_overrides_path") or "(default)"
         ),

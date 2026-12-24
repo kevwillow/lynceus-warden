@@ -6,6 +6,21 @@
   {% if error %}<p class="wizard-error"><strong>error:</strong> {{ error }}</p>{% endif %}
   <form method="post" action="/step/2">
     <input type="hidden" name="_csrf" value="{{ csrf_token(request) }}">
+    {% if stored_preview %}
+      <fieldset>
+        <legend>Stored key</legend>
+        <label>
+          <input type="radio" name="key_source" value="stored" checked>
+          Keep the stored key (<code>{{ stored_preview }}</code>)
+        </label>
+        {% if not located %}
+          <label>
+            <input type="radio" name="key_source" value="paste">
+            Use a different key (paste below)
+          </label>
+        {% endif %}
+      </fieldset>
+    {% endif %}
     {% if located %}
       <p>An API key was auto-located on disk:</p>
       <ul>
@@ -23,7 +38,7 @@
       <fieldset>
         <legend>Use this key?</legend>
         <label>
-          <input type="radio" name="key_source" value="located" checked>
+          <input type="radio" name="key_source" value="located"{% if not stored_preview %} checked{% endif %}>
           Use the auto-located key
         </label>
         <label>
@@ -48,7 +63,7 @@
           <li>Copy the generated key and paste it below.</li>
         </ol>
       </details>
-    {% else %}
+    {% elif not stored_preview %}
       <p>
         No existing Kismet key found on disk. Create one in the
         Kismet web UI:

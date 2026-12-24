@@ -168,9 +168,10 @@ def test_review_page_shows_the_heartbeat_apply_will_write(start, old):
 
 
 def test_review_page_shows_the_kept_heartbeat_while_the_config_is_invalid(start):
-    """Opened before any step is done, the review page has errors to show, but
-    the heartbeat row must still not claim the old setting is off."""
+    """With an ntfy address and no topic yet, the review page has errors to
+    show, but the heartbeat row must still not claim the old setting is off."""
     wizard = start(True)
+    wizard.post("/step/7", "/step/8", ntfy_url="https://ntfy.example.org")
     assert "validation errors" in wizard.client.get("/review").text
     assert wizard.review_page_heartbeat() is True
 

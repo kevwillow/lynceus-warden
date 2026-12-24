@@ -10,9 +10,13 @@
     blank to accept it, or type your own (6-64 chars,
     letters/digits/_/-).
   </p>
-  <p>
-    Suggested topic: <code>{{ suggested }}</code>
-  </p>
+  {% if kept %}
+    <p>Current topic: <code>{{ kept }}</code>. Leave the field blank to keep it.</p>
+  {% else %}
+    <p>
+      Suggested topic: <code>{{ suggested }}</code>
+    </p>
+  {% endif %}
   <p>
     <small>
       <strong>To subscribe on your phone:</strong> install the ntfy
@@ -26,8 +30,9 @@
   <form method="post" action="/step/8">
     <input type="hidden" name="_csrf" value="{{ csrf_token(request) }}">
     <input type="hidden" name="suggested" value="{{ suggested }}">
+    {% if kept %}<input type="hidden" name="keep" value="1">{% endif %}
     <label>
-      Topic name (blank to accept the suggestion)
+      Topic name (blank to {% if kept %}keep the current one{% else %}accept the suggestion{% endif %})
       <input
         type="text"
         name="ntfy_topic"

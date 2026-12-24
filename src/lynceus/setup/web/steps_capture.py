@@ -36,6 +36,7 @@ from lynceus.redact import (
     address_problem,
     form_is_old,
     login_notes,
+    redact_ntfy_topic,
     redact_topic_in_url,
     submitted_url,
     url_without_password,
@@ -100,8 +101,9 @@ async def ble_names_get(request: Request) -> HTMLResponse:
     session = _session(request)
     # Rule types are chosen in a later step, so only the config-derivable
     # gates can be evaluated here — same limitation as the CLI wizard.
+    adapter = session.answers.get("ble_bridge_adapter") or _DEFAULT_BLE_ADAPTER
     bridge_warnings = collect_bridge_warnings(
-        adapter=_DEFAULT_BLE_ADAPTER,
+        adapter=adapter,
         kismet_sources=session.answers.get("kismet_sources"),
         # ⛔ None, not () -- see the CLI wizard's copy of this call. Rule types
         # are chosen in a later step, so this caller does not know them; () now
@@ -114,7 +116,7 @@ async def ble_names_get(request: Request) -> HTMLResponse:
         step_index=6,
         ble_friendly_names=bool(session.answers.get("ble_friendly_names", True)),
         ble_bridge_enabled=bool(session.answers.get("ble_bridge_enabled", False)),
-        ble_bridge_adapter=_DEFAULT_BLE_ADAPTER,
+        ble_bridge_adapter=adapter,
         bridge_warnings=bridge_warnings,
     )
 
@@ -124,7 +126,7 @@ async def ble_names_post(request: Request) -> HTMLResponse:
     form = await request.form()
     session.answers["ble_friendly_names"] = form.get("ble_friendly_names") == "yes"
     session.answers["ble_bridge_enabled"] = form.get("ble_bridge_enabled") == "yes"
-    session.answers["ble_bridge_adapter"] = _DEFAULT_BLE_ADAPTER
+    session.answers.setdefault("ble_bridge_adapter", _DEFAULT_BLE_ADAPTER)
     return _redirect(request, "/step/7")
 
 
@@ -194,6 +196,11 @@ def _suggest_topic() -> str:
     return f"lynceus-{secrets.token_hex(4)}"
 
 
+def _stored_topic(request: Request) -> str:
+    kept = request.app.state.stored
+    return kept["ntfy_topic"] if kept else ""
+
+
 async def ntfy_topic_get(request: Request) -> HTMLResponse:
     session = _session(request)
     if not session.answers.get("ntfy_url"):
@@ -204,12 +211,17 @@ async def ntfy_topic_get(request: Request) -> HTMLResponse:
     # accidentally overwrite a topic they're already subscribed to.
     existing = session.answers.get("ntfy_topic", "")
     suggested = existing or _suggest_topic()
+    kept = ""
+    if existing and existing == _stored_topic(request):
+        # The stored topic is shown masked only, and blank keeps it.
+        kept, existing, suggested = redact_ntfy_topic(existing), "", ""
     return _render(
         request,
         "ntfy_topic.html",
         step_index=8,
         ntfy_topic=existing,
         suggested=suggested,
+        kept=kept,
         error=None,
     )
 
@@ -219,8 +231,12 @@ async def ntfy_topic_post(request: Request) -> HTMLResponse:
     if not session.answers.get("ntfy_url"):
         return _redirect(request, "/step/7")
     form = await request.form()
-    suggested = (form.get("suggested") or _suggest_topic()).strip()
+    keep = _stored_topic(request) if "keep" in form else ""
+    suggested = "" if keep else (form.get("suggested") or _suggest_topic()).strip()
     entered = (form.get("ntfy_topic") or "").strip()
+    if keep and not entered:
+        session.answers["ntfy_topic"] = keep
+        return _redirect(request, "/step/9")
     chosen = entered or suggested
     if not _looks_like_ntfy_topic(chosen):
         return _render(
@@ -229,6 +245,7 @@ async def ntfy_topic_post(request: Request) -> HTMLResponse:
             step_index=8,
             ntfy_topic=entered,
             suggested=suggested,
+            kept=redact_ntfy_topic(keep),
             error="Topic must be 6-64 chars, letters/digits/underscore/hyphen only.",
         )
     session.answers["ntfy_topic"] = chosen
@@ -313,13 +330,21 @@ async def ntfy_probe_post(request: Request) -> HTMLResponse:
 # ---- Step 10: RSSI threshold ----------------------------------------------
 
 
+def _no_floor_stored(request: Request) -> bool:
+    kept = request.app.state.stored
+    return bool(kept) and "min_rssi" in kept and kept["min_rssi"] is None
+
+
 async def rssi_get(request: Request) -> HTMLResponse:
     session = _session(request)
+    min_rssi = session.answers.get("min_rssi", DEFAULT_RSSI_THRESHOLD)
     return _render(
         request,
         "rssi.html",
         step_index=10,
-        min_rssi=session.answers.get("min_rssi", DEFAULT_RSSI_THRESHOLD),
+        offer_no_floor=_no_floor_stored(request),
+        no_floor=min_rssi is None,
+        min_rssi=DEFAULT_RSSI_THRESHOLD if min_rssi is None else min_rssi,
         default_rssi=DEFAULT_RSSI_THRESHOLD,
         error=None,
     )
@@ -329,6 +354,9 @@ async def rssi_post(request: Request) -> HTMLResponse:
     session = _session(request)
     form = await request.form()
     raw = (form.get("min_rssi") or "").strip()
+    if "no_floor" in form and _no_floor_stored(request):
+        session.answers["min_rssi"] = None
+        return _redirect(request, "/step/11")
     try:
         min_rssi = int(raw)
     except ValueError:
@@ -336,6 +364,7 @@ async def rssi_post(request: Request) -> HTMLResponse:
             request,
             "rssi.html",
             step_index=10,
+            offer_no_floor=_no_floor_stored(request),
             min_rssi=raw,
             default_rssi=DEFAULT_RSSI_THRESHOLD,
             error=f"RSSI must be an integer (got {raw!r}).",
@@ -347,6 +376,7 @@ async def rssi_post(request: Request) -> HTMLResponse:
             request,
             "rssi.html",
             step_index=10,
+            offer_no_floor=_no_floor_stored(request),
             min_rssi=raw,
             default_rssi=DEFAULT_RSSI_THRESHOLD,
             error="RSSI must be between -120 and 0 dBm.",

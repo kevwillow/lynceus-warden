@@ -11,6 +11,14 @@
   <p>
     Configuration target: <code>{{ target_path }}</code> ({{ scope }} scope).
   </p>
+  {% if stored_problem %}
+    <p class="wizard-error">{{ stored_problem }}<br>
+      So the built-in defaults are offered. A copy is kept before it is overwritten.</p>
+  {% endif %}
+  {% if stored_rejected %}
+    <p class="wizard-error">These stored settings are not valid, so the default is offered:
+      {{ stored_rejected | join(", ") }}</p>
+  {% endif %}
   <p>
     Clicking <strong>Begin</strong> walks you through the form one section
     at a time. The Review page shows your validated configuration before

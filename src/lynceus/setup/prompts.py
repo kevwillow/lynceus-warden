@@ -101,6 +101,7 @@ def prompt_url(
     required: bool,
     input_fn=None,
     max_attempts: int = URL_PROMPT_MAX_ATTEMPTS,
+    off_word: str | None = None,
 ) -> str:
     """Prompt for a URL with scheme validation and a hard re-try cap.
 
@@ -108,13 +109,16 @@ def prompt_url(
     Otherwise the input must parse with a scheme of ``http`` or ``https`` and
     a non-empty host. After ``max_attempts`` invalid entries the function
     raises ``_URLPromptAborted`` so the wizard can return a non-zero exit
-    code with a "re-run lynceus-setup" hint.
+    code with a "re-run lynceus-setup" hint. ``off_word`` also returns ``""``,
+    for a prompt where Enter keeps a stored address.
     """
     in_fn = input_fn or input
     for _ in range(max_attempts):
         value = prompt_default(question, default=default, required=required, input_fn=in_fn)
         if not value and not required:
             return value
+        if off_word and value.lower() == off_word:
+            return ""
         if _is_valid_url(value):
             return value
         problem = address_problem(value)

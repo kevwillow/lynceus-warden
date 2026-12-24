@@ -32,6 +32,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import TypeAdapter, ValidationError
@@ -39,7 +40,7 @@ from pydantic import TypeAdapter, ValidationError
 from lynceus import paths
 from lynceus.config import BleBridgeConfig, Config
 from lynceus.kismet import KismetClient
-from lynceus.redact import load_yaml
+from lynceus.redact import load_yaml, url_without_password
 from lynceus.setup.models import ApplyReport, ApplyStep, ArgusChoice, ProgressSink
 from lynceus.yaml_duplicates import warn_duplicate_keys
 
@@ -572,6 +573,73 @@ def _previous_heartbeat_enabled(target: Path) -> bool:
         return False
 
 
+_NTFY_PAIR = {"ntfy_url": "http://placeholder.invalid", "ntfy_topic": "placeholder"}
+
+#: The settings in lynceus.yaml that the wizards ask about.
+_ASKED_SETTINGS = (
+    "kismet_url",
+    "kismet_api_key",
+    "kismet_sources",
+    "capture",
+    "ble_bridge",
+    "ntfy_url",
+    "ntfy_topic",
+    "min_rssi",
+    "heartbeat_enabled",
+    "severity_overrides_path",
+)
+
+
+def stored_answers(path: Path) -> tuple[dict | None, str | None, list[str]]:
+    """``(answers, problem, rejected)`` for ``--reconfigure``.
+
+    ``answers`` is what each wizard question holds in the existing file, as the
+    daemon reads it, so Enter can keep it. None when there is nothing to read,
+    and then ``problem`` says why if the file is there. ``rejected`` names the
+    settings ``Config`` refuses, which are offered their defaults.
+    """
+    existing, problem = _existing_mapping(path)
+    if problem is not None or not existing:
+        return None, problem, []
+    good: dict = {}
+    rejected: list[str] = []
+    for key in _ASKED_SETTINGS:
+        if existing.get(key) is None:
+            continue
+        # One at a time, so one bad value does not lose the others. Config wants
+        # ntfy_url and ntfy_topic together.
+        try:
+            Config(**{**(_NTFY_PAIR if key in _NTFY_PAIR else {}), key: existing[key]})
+        except ValidationError:
+            rejected.append(key)
+        else:
+            good[key] = existing[key]
+    # A stored key or topic was set for the stored address, not for the default.
+    for address, secret in (("kismet_url", "kismet_api_key"), ("ntfy_url", "ntfy_topic")):
+        if address in rejected:
+            good.pop(secret, None)
+    pair = {key: good.pop(key) for key in _NTFY_PAIR if key in good}
+    config = Config(**good)
+    ntfy = Config(**{**_NTFY_PAIR, **pair})
+    answers = _answers_from_config(config)
+    answers.update(
+        ntfy_url=(ntfy.ntfy_url or "") if "ntfy_url" in pair else "",
+        ntfy_topic=(ntfy.ntfy_topic or "") if "ntfy_topic" in pair else "",
+        kismet_sources=config.kismet_sources,
+        min_rssi=config.min_rssi,
+        severity_overrides_path=config.severity_overrides_path,
+    )
+    del answers["ble_bridge_flush_interval"]  # not asked; apply_config keeps it
+    if "min_rssi" in rejected:
+        del answers["min_rssi"]  # so the wizard's own default is offered, not "no floor"
+    return answers, None, rejected
+
+
+def same_address(a: str, b: str) -> bool:
+    """True when two addresses differ at most in their login."""
+    return url_without_password(a or "") == url_without_password(b or "")
+
+
 def render_config_yaml(answers: dict) -> str:
     """Build the lynceus.yaml content with section comments. Hand-rolled so
     the operator gets explanatory comments, not a bare yaml.safe_dump."""
@@ -656,7 +724,7 @@ def render_config_yaml(answers: dict) -> str:
         "# --- RSSI floor ---",
         "# Drop observations weaker than this RSSI in dBm. -70 is reasonable",
         "# indoors; -85 is more permissive.",
-        f"min_rssi: {int(answers['min_rssi'])}",
+        f"min_rssi: {'null' if answers['min_rssi'] is None else int(answers['min_rssi'])}",
         "",
         # ⛔ `ui_bind_port: 8765` used to be emitted here from DEFAULT_UI_PORT,
         # a module constant — not from any answer, because the wizard has never
@@ -681,9 +749,9 @@ def carry_forward_settings(
 ) -> tuple[dict, dict[str, str], str | None]:
     """Settings in an existing ``lynceus.yaml`` that ``rendered`` would destroy.
 
-    ``--reconfigure`` is a blind overwrite: ``preflight_existing`` gates only on
-    whether the file exists, and nothing has ever read the old one back. But the
-    wizard collects ten answers, while ``Config`` has forty fields — so every
+    ``--reconfigure`` writes the whole file anew. The wizards start their
+    questions from the stored values (``stored_answers``), but they collect
+    ten answers, while ``Config`` has forty fields — so every
     setting the operator hand-edited was reverted to its default by any re-run,
     with the wizard reporting success. Measured on a hand-edited config: rotating
     the Kismet API key silently reverted **eight** settings, among them
@@ -1486,6 +1554,18 @@ def _emit_argus_choice_step(
 # --- apply_config -----------------------------------------------------------
 
 
+TOKEN_LEFT_BEHIND = (
+    "The stored ntfy_auth_token was for another ntfy server, so it was not kept. "
+    "Add it to lynceus.yaml if the new server needs one."
+)
+
+
+def _server(url: object) -> tuple[str, str]:
+    """Scheme and host:port of an address, without any login."""
+    parts = urlsplit(url_without_password(str.__str__(url))) if isinstance(url, str) else None
+    return (parts.scheme.lower(), parts.netloc.lower()) if parts else ("", "")
+
+
 def _answers_from_config(config: Config) -> dict:
     """Build the dict ``render_config_yaml`` expects from a validated ``Config``.
 
@@ -1506,7 +1586,7 @@ def _answers_from_config(config: Config) -> dict:
         "ble_bridge_flush_interval": config.ble_bridge.flush_interval,
         "ntfy_url": config.ntfy_url or "",
         "ntfy_topic": config.ntfy_topic or "",
-        "min_rssi": config.min_rssi if config.min_rssi is not None else 0,
+        "min_rssi": config.min_rssi,
         # The renderer owns this key now (packet P2). Without carrying it
         # through, --reconfigure would silently revert an operator who
         # hand-edited heartbeat_enabled: true back to the renderer default.
@@ -1656,6 +1736,14 @@ def apply_config(
     # about. Must be computed BEFORE write_config — that call is the atomic
     # overwrite that used to destroy these settings.
     preserved, dropped_keys, preserve_error = carry_forward_settings(target_path, content)
+    # The ntfy access token belongs to the server it was set for. Nobody typed
+    # it for another one, so it is not sent there.
+    token_left_behind = False
+    if "ntfy_auth_token" in preserved and config.ntfy_url:
+        old = _existing_mapping(target_path)[0].get("ntfy_url")
+        if _server(old) != _server(config.ntfy_url):
+            del preserved["ntfy_auth_token"]
+            token_left_behind = True
     content = content + render_carried_forward_block(preserved)
     # ⛔ If we could not READ the previous config, we must not silently destroy
     # it. Reporting a warning while `write_config` overwrites the file anyway is
@@ -1690,7 +1778,7 @@ def apply_config(
     _emit(
         ApplyStep(
             name="write_config",
-            status="warning" if (preserve_error or dropped_keys) else "ok",
+            status="warning" if (preserve_error or dropped_keys or token_left_behind) else "ok",
             message=(
                 f"Config written to {target_path}. The previous config could not "
                 f"be read ({preserve_error}), so its settings were NOT carried "
@@ -1713,12 +1801,14 @@ def apply_config(
                         if dropped_keys
                         else ""
                     )
+                    + (f". {TOKEN_LEFT_BEHIND}" if token_left_behind else "")
                 )
             ),
             detail={
                 "path": str(target_path),
                 "carried_forward": sorted(preserved),
                 "dropped": dict(sorted(dropped_keys.items())),
+                "token_left_behind": token_left_behind,
                 "carry_forward_error": preserve_error,
                 "backup_path": str(backup_path) if backup_path else None,
             },

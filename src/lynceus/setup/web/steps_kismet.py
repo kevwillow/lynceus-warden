@@ -45,6 +45,7 @@ from lynceus.redact import (
     submitted_url,
     url_without_password,
 )
+from lynceus.setup.core import same_address
 from lynceus.setup.prompts import _is_valid_url
 
 if TYPE_CHECKING:
@@ -143,6 +144,13 @@ async def kismet_url_post(request: Request) -> HTMLResponse:
             error=error,
         )
     session.answers["kismet_url"] = kismet_url
+    # The stored key goes to the stored address only.
+    kept = request.app.state.stored
+    if kept and kept["kismet_api_key"]:
+        if same_address(kismet_url, kept["kismet_url"]):
+            session.answers.setdefault("kismet_api_key", kept["kismet_api_key"])
+        elif session.answers.get("kismet_api_key") == kept["kismet_api_key"]:
+            del session.answers["kismet_api_key"]
     return _redirect(request, "/step/2")
 
 
@@ -167,6 +175,18 @@ def _try_autolocate(scope: str, kismet_url: str | None) -> tuple[str, str, str, 
     return token, name, str(path), validated
 
 
+def _stored_key(request: Request, session) -> str | None:
+    """The stored API key, when the address is still the one it is stored for."""
+    kept = request.app.state.stored
+    if not kept or not same_address(session.answers.get("kismet_url", ""), kept["kismet_url"]):
+        return None
+    return kept["kismet_api_key"]
+
+
+def _preview(key: str | None) -> str:
+    return _redact_kismet_api_key(key) if key else ""
+
+
 async def kismet_key_get(request: Request) -> HTMLResponse:
     state = request.app.state
     session = _session(request)
@@ -186,6 +206,7 @@ async def kismet_key_get(request: Request) -> HTMLResponse:
         "kismet_key.html",
         step_index=2,
         located=located_ctx,
+        stored_preview=_preview(_stored_key(request, session)),
         kismet_api_key="",
         error=None,
     )
@@ -196,6 +217,10 @@ async def kismet_key_post(request: Request) -> HTMLResponse:
     session = _session(request)
     form = await request.form()
     key_source = form.get("key_source") or ""
+    stored_key = _stored_key(request, session)
+    if key_source == "stored" and stored_key:
+        session.answers["kismet_api_key"] = stored_key
+        return _redirect(request, "/step/3")
     # Re-locate so the radio "use this key" lookup is fresh — the
     # operator may have rotated the key on disk between GET and POST,
     # and trusting a stale stash would write the wrong value.
@@ -222,6 +247,7 @@ async def kismet_key_post(request: Request) -> HTMLResponse:
             "kismet_key.html",
             step_index=2,
             located=located_ctx,
+            stored_preview=_preview(stored_key),
             kismet_api_key="",
             error="Paste the API key, or pick the auto-located one.",
         )
@@ -487,16 +513,39 @@ def _build_adapter_rows(
     return rows
 
 
+def _add_stored_rows(rows: list[dict], kept: dict | None) -> list[dict]:
+    """Stored sources that no adapter row stands for get a row of their own,
+    so Next can keep them."""
+    offered = {row["value"] for row in rows}
+    for name in (kept or {}).get("kismet_sources") or []:
+        if name not in offered:
+            rows.append(
+                {"name": name, "value": name, "kismet_name": None,
+                 "disconnected": True, "stored": True, "preconfigured": False}
+            )
+    return rows
+
+
 async def kismet_sources_get(request: Request) -> HTMLResponse:
     session = _session(request)
     sources_list = session.answers.get("kismet_probe_sources")
     preconfigured = _read_kismet_site_conf_sources()
-    adapter_rows = _build_adapter_rows(sources_list, preconfigured=preconfigured)
+    kept = request.app.state.stored
+    adapter_rows = _add_stored_rows(
+        _build_adapter_rows(sources_list, preconfigured=preconfigured), kept
+    )
     kismet_panel_labels = (
         [_source_label(s) for s in sources_list if s.get("name")]
         if sources_list
         else []
     )
+    chosen = session.answers.get("kismet_sources") or []
+    gone: list[str] = []
+    if kept and sources_list is not None and chosen == kept["kismet_sources"]:
+        # A stored source Kismet no longer lists is shown, not ticked.
+        listed = {s.get("name") for s in sources_list}
+        gone = [n for n in chosen if n not in listed]
+        chosen = [n for n in chosen if n in listed]
     return _render(
         request,
         "kismet_sources.html",
@@ -504,7 +553,10 @@ async def kismet_sources_get(request: Request) -> HTMLResponse:
         probed=(sources_list is not None),
         adapter_rows=adapter_rows,
         kismet_panel_labels=kismet_panel_labels,
-        kismet_sources=session.answers.get("kismet_sources", []),
+        kismet_sources=chosen,
+        selection_active=bool(kept),
+        every_source=bool(kept) and kept["kismet_sources"] is None,
+        gone_sources=gone,
         error=None,
     )
 
@@ -530,6 +582,10 @@ async def kismet_sources_post(request: Request) -> HTMLResponse:
         selected.append(manual)
 
     sources_list = session.answers.get("kismet_probe_sources")
+    kept = request.app.state.stored
+    if not selected and kept and kept["kismet_sources"] is None:
+        session.answers["kismet_sources"] = None
+        return _redirect(request, "/step/5")
     if not selected:
         # v0.7.6: re-run preserve. The operator may have an existing
         # lynceus.yaml at state.target_path with a populated
@@ -540,11 +596,12 @@ async def kismet_sources_post(request: Request) -> HTMLResponse:
         # the on-disk config, and if it has a non-empty kismet_sources
         # list, populate session.answers with it and advance. Otherwise
         # fall through to the standard error.
-        existing = _existing_kismet_sources(state.target_path)
+        # Stored sources are ticked on the page, so none ticked is meant.
+        existing = None if kept else _existing_kismet_sources(state.target_path)
         if existing:
             session.answers["kismet_sources"] = existing
             return _redirect(request, "/step/5")
-        adapter_rows = _build_adapter_rows(sources_list)
+        adapter_rows = _add_stored_rows(_build_adapter_rows(sources_list), kept)
         kismet_panel_labels = (
             [_source_label(s) for s in sources_list if s.get("name")]
             if sources_list
@@ -557,7 +614,8 @@ async def kismet_sources_post(request: Request) -> HTMLResponse:
             probed=(sources_list is not None),
             adapter_rows=adapter_rows,
             kismet_panel_labels=kismet_panel_labels,
-            kismet_sources=session.answers.get("kismet_sources", []),
+            kismet_sources=session.answers.get("kismet_sources") or [],
+            selection_active=bool(kept),
             error="Pick at least one capture source (or enter an interface name).",
         )
 
@@ -574,8 +632,8 @@ async def kismet_sources_post(request: Request) -> HTMLResponse:
         unmatched = [s for s in checkbox_selected if s not in known]
         if known and unmatched:
             preconfigured = _read_kismet_site_conf_sources()
-            adapter_rows = _build_adapter_rows(
-                sources_list, preconfigured=preconfigured
+            adapter_rows = _add_stored_rows(
+                _build_adapter_rows(sources_list, preconfigured=preconfigured), kept
             )
             kismet_panel_labels = (
                 [_source_label(s) for s in sources_list if s.get("name")]

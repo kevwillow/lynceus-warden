@@ -32,7 +32,12 @@ from ..ble_bridge_checks import collect_bridge_warnings
 from ..config import DEFAULT_KISMET_URL, BleBridgeConfig, CaptureConfig, Config
 from ..kismet import KismetClient
 from ..notify import NtfyNotifier
-from ..redact import redact_ntfy_topic, redact_topic_in_url, url_without_password
+from ..redact import (
+    redact_ntfy_topic,
+    redact_topic_in_url,
+    submitted_url,
+    url_without_password,
+)
 from ..setup.core import (  # noqa: F401  (test-namespace re-exports)
     _DEFAULT_BLE_ADAPTER,
     BUNDLED_ABSENT_MESSAGE,
@@ -42,6 +47,7 @@ from ..setup.core import (  # noqa: F401  (test-namespace re-exports)
     DEFAULT_UI_PORT,
     DELEGATION_RULES,
     SEVERITY_OVERRIDES_TEMPLATE,
+    TOKEN_LEFT_BEHIND,
     SetupError,
     _apply_system_perms_to_dir,
     _apply_system_perms_to_file,
@@ -58,7 +64,9 @@ from ..setup.core import (  # noqa: F401  (test-namespace re-exports)
     importlib,
     render_config_yaml,
     render_rules_yaml,
+    same_address,
     scaffold_severity_overrides,
+    stored_answers,
     subprocess,
     write_config,
 )
@@ -864,8 +872,11 @@ def _write_rules_yaml(
 # --- Wizard orchestration ---------------------------------------------------
 
 
-def _prompt_ntfy_topic(*, input_fn=None) -> str:
+def _prompt_ntfy_topic(*, input_fn=None, keep: str = "") -> str:
     """Prompt the operator for an ntfy topic with validation.
+
+    ``keep`` is the stored topic on --reconfigure: Enter returns it unchecked,
+    and it is shown masked.
 
     Returns the validated topic string. By the time we reach this prompt
     the operator has already committed to ntfy by entering a non-empty
@@ -881,12 +892,16 @@ def _prompt_ntfy_topic(*, input_fn=None) -> str:
     and silently routed alerts to a topic the operator never subscribed
     to.
     """
-    suggested = f"lynceus-{secrets.token_hex(4)}"
-    print(f"  Suggested random topic (unguessable): {suggested}")
+    if keep:
+        suggested, offer = keep, f"Enter to keep {redact_ntfy_topic(keep)}"
+    else:
+        suggested = f"lynceus-{secrets.token_hex(4)}"
+        offer = "Enter to accept the suggested topic above"
+        print(f"  Suggested random topic (unguessable): {suggested}")
     invalid_count = 0
     while True:
         entered = prompt_default(
-            "ntfy topic name (Enter to accept the suggested topic above)",
+            f"ntfy topic name ({offer})",
             default=None,
             required=False,
             input_fn=input_fn,
@@ -898,8 +913,8 @@ def _prompt_ntfy_topic(*, input_fn=None) -> str:
         invalid_count += 1
         print(
             f"✗ Topic must be 6-64 alphanumeric/underscore/hyphen "
-            f"characters (got: {entered}). Press Enter to accept the suggested "
-            "topic, or re-run lynceus-setup with a blank URL to skip ntfy."
+            f"characters (got: {entered}). Press {offer}, or "
+            "re-run lynceus-setup with a blank URL to skip ntfy."
         )
         if invalid_count >= NTFY_TOPIC_MAX_ATTEMPTS:
             raise SetupError(
@@ -954,6 +969,21 @@ def _run_wizard_body(
     print(f"Lynceus setup wizard, writing to {target}")
     print()
 
+    # What --reconfigure offers at each prompt, so Enter keeps it.
+    stored = None
+    if args.reconfigure:
+        stored, problem, rejected = stored_answers(target)
+        if problem:
+            print(f"{problem}")
+            print("So the built-in defaults are offered. A copy is kept before it is overwritten.")
+            print()
+        if rejected:
+            print(
+                f"These stored settings are not valid, so the default is offered: "
+                f"{', '.join(rejected)}"
+            )
+            print()
+
     answers: dict = {}
 
     # (a) Kismet URL — validated for scheme + host before any probe touches it.
@@ -974,10 +1004,13 @@ get Kismet ready on Debian/Ubuntu/Kali:
     then configure it with: sudo lynceus-bootstrap-kismet
 """
     )
+    stored_url = stored["kismet_url"] if stored else DEFAULT_KISMET_URL
+    if url_without_password(stored_url) != stored_url:
+        print("The stored address has a login, which Enter keeps.")
     try:
-        answers["kismet_url"] = prompt_url(
+        typed_url = prompt_url(
             "Kismet API URL",
-            default=DEFAULT_KISMET_URL,
+            default=url_without_password(stored_url),
             required=True,
             input_fn=in_fn,
         )
@@ -988,14 +1021,27 @@ get Kismet ready on Debian/Ubuntu/Kali:
             file=sys.stderr,
         )
         return 1
+    answers["kismet_url"] = submitted_url(typed_url, stored_url) if stored else typed_url
     # (b) Kismet token — auto-locate from Kismet's session.db first, then
     # fall through to the walkthrough + manual prompt on miss / decline.
     print()
     print("Kismet API Key")
     print("─" * len("Kismet API Key"))
     print()
-    print("Searching for an existing API key on disk...")
-    located = _locate_kismet_api_key(scope, answers["kismet_url"])
+    stored_key = stored["kismet_api_key"] if stored else None
+    keep_key = False
+    if stored_key and not same_address(answers["kismet_url"], stored_url):
+        print("The stored API key was set for another address, so it is not sent to this one.")
+    elif stored_key:
+        keep_key = prompt_yes_no(
+            f"Keep the stored API key ({_redact_kismet_api_key(stored_key)})?",
+            default=True,
+            input_fn=in_fn,
+        )
+    located = None
+    if not keep_key:
+        print("Searching for an existing API key on disk...")
+        located = _locate_kismet_api_key(scope, answers["kismet_url"])
 
     use_located = False
     if located is not None:
@@ -1012,7 +1058,9 @@ get Kismet ready on Debian/Ubuntu/Kali:
         print()
         use_located = prompt_yes_no("Use this key?", default=True, input_fn=in_fn)
 
-    if use_located and located is not None:
+    if keep_key:
+        answers["kismet_api_key"] = stored_key
+    elif use_located and located is not None:
         answers["kismet_api_key"] = located[0]
     else:
         if located is None:
@@ -1077,76 +1125,99 @@ anywhere except your generated lynceus.yaml.
 
     # (d) Capture source selection (WiFi)
     kismet_sources: list[str] = []
-    if sources_list is not None:
-        if not wifi_sources:
-            print(
-                "Kismet is reachable but has no Wi-Fi datasource configured. "
-                "Add one to your Kismet config (typically /etc/kismet/kismet_site.conf):"
-            )
-            print("    source=wlan1:name=external_wifi")
-            print("Then restart Kismet and re-run lynceus-setup.")
-            return 1
-        wifi_labels = [_format_source_label(s) for s in wifi_sources]
-        picked_wifi = prompt_numbered_choice(
-            "Select Kismet Wi-Fi datasource:", wifi_labels, input_fn=in_fn
+    keep_sources = False
+    if stored:
+        kept = stored["kismet_sources"]
+        missing = []
+        if kept and sources_list is not None:
+            missing = [n for n in kept if n not in {src.get("name") for src in sources_list}]
+        if missing:
+            print(f"Kismet no longer lists: {', '.join(missing)}")
+        question = (
+            f"Keep the stored capture sources ({', '.join(kept)})?"
+            if kept
+            else "No capture sources are set, so every Kismet source is read. Keep it that way?"
         )
-        wifi_idx = wifi_labels.index(picked_wifi)
-        kismet_sources.append(wifi_sources[wifi_idx]["name"])
-    else:
-        interfaces = enumerate_wireless_interfaces()
-        if interfaces:
-            wifi = prompt_numbered_choice("Select capture interface:", interfaces, input_fn=in_fn)
-        else:
-            wifi = prompt_default(
-                "Capture interface name (e.g. wlan0)",
-                default=None,
-                required=True,
-                input_fn=in_fn,
-            )
-        kismet_sources.append(wifi)
+        keep_sources = prompt_yes_no(question, default=not missing, input_fn=in_fn)
+        if keep_sources:
+            kismet_sources = list(kept or [])
 
-    # (d2) Bluetooth capture source
-    if sources_list is not None:
-        if not bt_sources:
-            print("Kismet has no Bluetooth datasource configured. To enable BLE captures later:")
-            print("    Add: source=hci0:type=linuxbluetooth,name=local_bt")
-            print("    Restart Kismet, then re-run lynceus-setup --reconfigure.")
-            print("Continuing without BT capture.")
-        elif prompt_yes_no(
-            "Add a Bluetooth capture source? Tier 1 BLE enrichment requires "
-            "Kismet to have a BT source configured.",
-            default=True,
-            input_fn=in_fn,
-        ):
-            bt_labels = [_format_source_label(s) for s in bt_sources]
-            picked_bt = prompt_numbered_choice(
-                "Select Kismet Bluetooth datasource:", bt_labels, input_fn=in_fn
+    if not keep_sources:
+        if sources_list is not None:
+            if not wifi_sources:
+                print(
+                    "Kismet is reachable but has no Wi-Fi datasource configured. "
+                    "Add one to your Kismet config (typically /etc/kismet/kismet_site.conf):"
+                )
+                print("    source=wlan1:name=external_wifi")
+                print("Then restart Kismet and re-run lynceus-setup.")
+                return 1
+            wifi_labels = [_format_source_label(s) for s in wifi_sources]
+            picked_wifi = prompt_numbered_choice(
+                "Select Kismet Wi-Fi datasource:", wifi_labels, input_fn=in_fn
             )
-            bt_idx = bt_labels.index(picked_bt)
-            kismet_sources.append(bt_sources[bt_idx]["name"])
-    else:
-        bt_adapters = enumerate_bluetooth_adapters()
-        if bt_adapters is None:
-            print(
-                "Bluetooth adapter selection not implemented on this platform; "
-                "configure Kismet's BT source manually if needed."
-            )
-        elif len(bt_adapters) == 0:
-            print(
-                "No Bluetooth adapter detected. Skipping BT source. "
-                "Configure Kismet's bluetooth source manually if you want BLE captures."
-            )
+            wifi_idx = wifi_labels.index(picked_wifi)
+            kismet_sources.append(wifi_sources[wifi_idx]["name"])
         else:
-            if prompt_yes_no(
+            interfaces = enumerate_wireless_interfaces()
+            if interfaces:
+                wifi = prompt_numbered_choice(
+                    "Select capture interface:", interfaces, input_fn=in_fn
+                )
+            else:
+                wifi = prompt_default(
+                    "Capture interface name (e.g. wlan0)",
+                    default=None,
+                    required=True,
+                    input_fn=in_fn,
+                )
+            kismet_sources.append(wifi)
+
+        # (d2) Bluetooth capture source
+        if sources_list is not None:
+            if not bt_sources:
+                print(
+                    "Kismet has no Bluetooth datasource configured. "
+                    "To enable BLE captures later:"
+                )
+                print("    Add: source=hci0:type=linuxbluetooth,name=local_bt")
+                print("    Restart Kismet, then re-run lynceus-setup --reconfigure.")
+                print("Continuing without BT capture.")
+            elif prompt_yes_no(
                 "Add a Bluetooth capture source? Tier 1 BLE enrichment requires "
                 "Kismet to have a BT source configured.",
                 default=True,
                 input_fn=in_fn,
             ):
-                bt_choice = prompt_numbered_choice(
-                    "Select Bluetooth adapter:", bt_adapters, input_fn=in_fn
+                bt_labels = [_format_source_label(s) for s in bt_sources]
+                picked_bt = prompt_numbered_choice(
+                    "Select Kismet Bluetooth datasource:", bt_labels, input_fn=in_fn
                 )
-                kismet_sources.append(bt_choice)
+                bt_idx = bt_labels.index(picked_bt)
+                kismet_sources.append(bt_sources[bt_idx]["name"])
+        else:
+            bt_adapters = enumerate_bluetooth_adapters()
+            if bt_adapters is None:
+                print(
+                    "Bluetooth adapter selection not implemented on this platform; "
+                    "configure Kismet's BT source manually if needed."
+                )
+            elif len(bt_adapters) == 0:
+                print(
+                    "No Bluetooth adapter detected. Skipping BT source. "
+                    "Configure Kismet's bluetooth source manually if you want BLE captures."
+                )
+            else:
+                if prompt_yes_no(
+                    "Add a Bluetooth capture source? Tier 1 BLE enrichment requires "
+                    "Kismet to have a BT source configured.",
+                    default=True,
+                    input_fn=in_fn,
+                ):
+                    bt_choice = prompt_numbered_choice(
+                        "Select Bluetooth adapter:", bt_adapters, input_fn=in_fn
+                    )
+                    kismet_sources.append(bt_choice)
 
     answers["kismet_sources"] = kismet_sources
 
@@ -1154,13 +1225,13 @@ anywhere except your generated lynceus.yaml.
     answers["probe_ssids"] = prompt_yes_no(
         "Capture probe SSIDs from observed devices? Reveals device WiFi history. "
         "Lynceus default is OFF for this reason.",
-        default=False,
+        default=stored["probe_ssids"] if stored else False,
         input_fn=in_fn,
     )
     # (f) ble_friendly_names
     answers["ble_friendly_names"] = prompt_yes_no(
         "Capture BLE advertised names? Less sensitive (broadcast publicly with intent).",
-        default=True,
+        default=stored["ble_friendly_names"] if stored else True,
         input_fn=in_fn,
     )
 
@@ -1182,7 +1253,7 @@ only: it never connects, pairs, or probes.
 Lynceus default is OFF.
 """
     )
-    bridge_adapter = _DEFAULT_BLE_ADAPTER
+    bridge_adapter = stored["ble_bridge_adapter"] if stored else _DEFAULT_BLE_ADAPTER
     # Rule types are not chosen until the enable-alerting flow further down,
     # so only the config-derivable gates can be evaluated here; the alerting
     # flow re-checks with the real rule set once it knows it.
@@ -1206,13 +1277,23 @@ Lynceus default is OFF.
             print()
     answers["ble_bridge_enabled"] = prompt_yes_no(
         f"Enable the passive BLE bridge on {bridge_adapter}?",
-        default=False,
+        default=stored["ble_bridge_enabled"] if stored else False,
         input_fn=in_fn,
     )
     answers["ble_bridge_adapter"] = bridge_adapter
 
     # (g) ntfy URL — empty input skips ntfy entirely. When non-empty, the same
     # scheme-and-host validation runs before any probe.
+    stored_ntfy = stored["ntfy_url"] if stored else ""
+    stored_topic = stored["ntfy_topic"] if stored else ""
+    skip_text = (
+        "ntfy is on. Press Enter at the URL prompt below to keep it, or type\n"
+        "'off' to turn push notifications off."
+        if stored_ntfy
+        else "To skip ntfy entirely (no push notifications), press Enter at the\n"
+        "URL prompt below. You can wire it up later with\n"
+        "`lynceus-setup --reconfigure`."
+    )
     _print_section("Push Notifications (ntfy)")
     _print_context(
         f"""
@@ -1230,17 +1311,20 @@ Two prompts follow:
   2. ntfy topic — a name you pick. Anyone who knows the topic can
      read AND publish to it, so treat it like a password.
 
-To skip ntfy entirely (no push notifications), press Enter at the
-URL prompt below. You can wire it up later with
-`lynceus-setup --reconfigure`.
+{skip_text}
 """
     )
+    if url_without_password(stored_ntfy) != stored_ntfy:
+        print("The stored ntfy address has a login, which Enter keeps.")
     try:
         ntfy_url_input = prompt_url(
-            f"ntfy broker URL (Enter to skip, e.g. {DEFAULT_NTFY_BROKER})",
-            default=None,
+            "ntfy broker URL ('off' turns ntfy off)"
+            if stored_ntfy
+            else f"ntfy broker URL (Enter to skip, e.g. {DEFAULT_NTFY_BROKER})",
+            default=url_without_password(stored_ntfy) if stored_ntfy else None,
             required=False,
             input_fn=in_fn,
+            off_word="off" if stored_ntfy else None,
         )
     except _URLPromptAborted:
         print(
@@ -1257,7 +1341,9 @@ URL prompt below. You can wire it up later with
         answers["ntfy_url"] = ""
         answers["ntfy_topic"] = ""
     else:
-        answers["ntfy_url"] = ntfy_url_input
+        answers["ntfy_url"] = (
+            submitted_url(ntfy_url_input, stored_ntfy) if stored_ntfy else ntfy_url_input
+        )
         # (h) ntfy topic — validated. Blank input here is *accept the
         # suggested random topic*, not skip; the skip-ntfy path is the URL
         # prompt above. Invalid input re-prompts up to NTFY_TOPIC_MAX_ATTEMPTS
@@ -1266,20 +1352,24 @@ URL prompt below. You can wire it up later with
         print("ntfy Topic")
         print("─" * len("ntfy Topic"))
         print()
+        enter_text = (
+            "Press Enter at the prompt below to keep the stored topic"
+            if stored_topic
+            else "A random suggested topic is shown at the prompt below; press Enter\nto accept it"
+        )
         _print_context(
-            """
+            f"""
 Pick a topic name that's hard to guess. The topic IS the shared
 secret — anyone who knows it can see your alerts and impersonate
 the publisher.
 
-A random suggested topic is shown at the prompt below; press Enter
-to accept it, or type your own (6-64 chars, letters/digits/_/-).
+{enter_text}, or type your own (6-64 chars, letters/digits/_/-).
 To subscribe on your phone: install the ntfy app, tap the + button,
 and enter the topic exactly as written.
 """
         )
         try:
-            answers["ntfy_topic"] = _prompt_ntfy_topic(input_fn=in_fn)
+            answers["ntfy_topic"] = _prompt_ntfy_topic(input_fn=in_fn, keep=stored_topic)
         except SetupError as exc:
             print(f"Setup failed: {exc}", file=sys.stderr)
             return 1
@@ -1337,7 +1427,7 @@ and enter the topic exactly as written.
         # to False would silently switch off a heartbeat somebody had turned on
         # by hand -- pressing Enter through the wizard must never be a way to
         # lose a safety feature.
-        previous = _previous_heartbeat_enabled(target)
+        previous = stored["heartbeat_enabled"] if stored else _previous_heartbeat_enabled(target)
         _print_section("Heartbeat / dead-man's switch")
         _print_context(
             """
@@ -1365,28 +1455,32 @@ deliberately NOT unhealthy.
         )
 
     # (k) RSSI threshold
+    rssi_default = (stored or {}).get("min_rssi", DEFAULT_RSSI_THRESHOLD)
+    rssi_shown = "none" if rssi_default is None else str(rssi_default)
     rssi_str = prompt_default(
         "RSSI threshold (dBm). Devices weaker than this are ignored. "
         "-70 is a reasonable default for indoor sweeps; -85 is more permissive.",
-        default=str(DEFAULT_RSSI_THRESHOLD),
+        default=rssi_shown,
         input_fn=in_fn,
     )
     try:
-        answers["min_rssi"] = int(rssi_str)
+        answers["min_rssi"] = None if rssi_str == rssi_shown == "none" else int(rssi_str)
     except ValueError:
-        print(f"Invalid RSSI {rssi_str!r}; using default {DEFAULT_RSSI_THRESHOLD}.")
-        answers["min_rssi"] = DEFAULT_RSSI_THRESHOLD
+        print(f"Invalid RSSI {rssi_str!r}; using default {rssi_shown}.")
+        answers["min_rssi"] = rssi_default
 
     # (k) Severity overrides scaffold — explain, then prompt with validation.
     print(SEVERITY_OVERRIDES_EXPLANATION)
     sev_default = str(target.parent / "severity_overrides.yaml")
+    if stored and stored["severity_overrides_path"]:
+        sev_default = stored["severity_overrides_path"]
     while True:
         sev_path_str = prompt_default(
             "Severity overrides file path",
             default=sev_default,
             input_fn=in_fn,
         )
-        if _looks_like_path(sev_path_str):
+        if sev_path_str == sev_default or _looks_like_path(sev_path_str):
             break
         print(
             "That doesn't look like a file path. "
@@ -1411,7 +1505,7 @@ deliberately NOT unhealthy.
     config = Config(
         kismet_url=answers["kismet_url"],
         kismet_api_key=answers["kismet_api_key"],
-        kismet_sources=answers["kismet_sources"],
+        kismet_sources=answers["kismet_sources"] or None,
         capture=CaptureConfig(
             probe_ssids=answers["probe_ssids"],
             ble_friendly_names=answers["ble_friendly_names"],
@@ -1426,6 +1520,10 @@ deliberately NOT unhealthy.
         ntfy_url=answers["ntfy_url"] or None,
         ntfy_topic=answers["ntfy_topic"] or None,
         min_rssi=answers["min_rssi"],
+        # Not asked when ntfy is off: what is stored stays.
+        heartbeat_enabled=answers.get(
+            "heartbeat_enabled", stored["heartbeat_enabled"] if stored else False
+        ),
     )
     cli_sink = CLIProgressSink()
     try:
@@ -1461,7 +1559,7 @@ deliberately NOT unhealthy.
     print(f"Config written to: {target}")
     print(f"  kismet_url:        {url_without_password(answers['kismet_url'])}")
     print(f"  kismet_api_key:    (set, {len(answers['kismet_api_key'])} chars)")
-    print(f"  kismet_sources:    {', '.join(answers['kismet_sources'])}")
+    print(f"  kismet_sources:    {', '.join(answers['kismet_sources']) or '(every source)'}")
     print(f"  probe_ssids:       {answers['probe_ssids']}")
     print(f"  ble_friendly_names:{answers['ble_friendly_names']}")
     print(
@@ -1479,6 +1577,10 @@ deliberately NOT unhealthy.
         print(f"  severity overrides: {sev_path} (scaffolded)")
     else:
         print(f"  severity overrides: {sev_path} (existing, not modified)")
+
+    if any((s.detail or {}).get("token_left_behind") for s in report.steps):
+        print()
+        print(f"WARNING: {TOKEN_LEFT_BEHIND}")
 
     # Bundled-import message — apply_config already ran the import.
     # Resolve the same db_path string the alerting flow below queries
@@ -1645,7 +1747,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--reconfigure",
         action="store_true",
-        help="Overwrite an existing config file. Without this flag the wizard refuses.",
+        help=(
+            "Overwrite an existing config file. Without this flag the wizard refuses. "
+            "Each question about lynceus.yaml starts from the stored value."
+        ),
     )
     p.add_argument(
         "--output",

@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from lynceus import __version__
+from lynceus.setup.core import stored_answers
 from lynceus.setup.web.auth import SetupTokenMiddleware
 from lynceus.setup.web.session import SessionStore
 from lynceus.webui.csp import CSPMiddleware
@@ -138,6 +139,17 @@ def create_wizard_app(
     app.state.skip_probes = skip_probes
     app.state.session_store = SessionStore()
 
+    # --reconfigure starts from what is stored, so Next keeps it. ``stored``
+    # stays server side: it holds the logins and the key.
+    app.state.stored, app.state.stored_problem, app.state.stored_rejected = (
+        stored_answers(target_path) if reconfigure else (None, None, [])
+    )
+    if app.state.stored:
+        # Not the heartbeat: steps 9 to Apply read that from the file themselves.
+        app.state.session_store.get_or_create(setup_token).answers.update(
+            {k: v for k, v in app.state.stored.items() if k != "heartbeat_enabled"}
+        )
+
     templates = Jinja2Templates(directory=str(_resolve_wizard_templates_dir()))
     templates.env.globals["csrf_token"] = lambda request: get_csrf_token(request)
 
@@ -182,6 +194,8 @@ def create_wizard_app(
                 "version": __version__,
                 "scope": scope,
                 "target_path": str(target_path),
+                "stored_problem": app.state.stored_problem,
+                "stored_rejected": app.state.stored_rejected,
                 "step_titles": STEP_TITLES,
                 "total_steps": TOTAL_STEPS,
                 "step_index": 0,
