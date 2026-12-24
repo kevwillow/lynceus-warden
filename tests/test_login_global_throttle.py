@@ -174,6 +174,7 @@ def _login(client, password=PASSWORD):
 def test_the_route_refuses_with_429_when_the_budget_is_gone(authed_app):
     app = authed_app[0]
     app.state.login_limiter._global_tokens = 0.0
+    app.state.login_limiter.global_refill_per_second = 0.0  # or real time adds a token
     client = TestClient(app, follow_redirects=False)
     resp = _login(client, "whatever")
     assert resp.status_code == 429, f"got {resp.status_code}, expected 429"
@@ -190,6 +191,7 @@ def test_the_throttle_runs_BEFORE_scrypt(authed_app, monkeypatch):
 
     app = authed_app[0]
     app.state.login_limiter._global_tokens = 0.0
+    app.state.login_limiter.global_refill_per_second = 0.0  # or real time adds a token
 
     calls = []
     real = app_mod.verify_against_configured
