@@ -609,6 +609,12 @@ def test_a_topic_pasted_into_the_ntfy_address_is_hidden(path):
     assert fields == ["ntfy_url"]
 
 
+@pytest.mark.parametrize("url", ["http://bob:77310462", "bob:77310462"])
+def test_a_number_too_long_for_a_port_is_hidden(url):
+    redacted, _ = redact_yaml_config("lynceus.yaml", f"kismet_url: {url}\n")
+    assert yaml.safe_load(redacted) == {"kismet_url": REDACTED_PLACEHOLDER}
+
+
 def test_the_path_of_a_kismet_address_stays():
     body = "kismet_url: https://kismet.example/sub/path\n"
     assert redact_yaml_config("lynceus.yaml", body) == (body, [])

@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 from fastapi import Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
+from lynceus.ble_bridge_checks import bridge_source_name
 from lynceus.cli.setup import (
     _locate_kismet_api_key,
     _redact_kismet_api_key,
@@ -45,7 +46,7 @@ from lynceus.redact import (
     submitted_url,
     url_without_password,
 )
-from lynceus.setup.core import same_address
+from lynceus.setup.core import same_address, sources_not_listed
 from lynceus.setup.prompts import _is_valid_url
 
 if TYPE_CHECKING:
@@ -543,9 +544,8 @@ async def kismet_sources_get(request: Request) -> HTMLResponse:
     gone: list[str] = []
     if kept and sources_list is not None and chosen == kept["kismet_sources"]:
         # A stored source Kismet no longer lists is shown, not ticked.
-        listed = {s.get("name") for s in sources_list}
-        gone = [n for n in chosen if n not in listed]
-        chosen = [n for n in chosen if n in listed]
+        gone = sources_not_listed(kept, sources_list)
+        chosen = [n for n in chosen if n not in gone]
     return _render(
         request,
         "kismet_sources.html",
@@ -629,7 +629,9 @@ async def kismet_sources_post(request: Request) -> HTMLResponse:
     # false-warn on a host where Kismet's sources are simply unknown.
     if not form.get("confirm_sources"):
         known = _known_kismet_source_identifiers(sources_list)
-        unmatched = [s for s in checkbox_selected if s not in known]
+        # Kismet never lists the Bluetooth bridge's own name.
+        bridge = kept and bridge_source_name(kept["ble_bridge_adapter"])
+        unmatched = [s for s in checkbox_selected if s not in known and s != bridge]
         if known and unmatched:
             preconfigured = _read_kismet_site_conf_sources()
             adapter_rows = _add_stored_rows(

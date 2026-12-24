@@ -38,6 +38,7 @@ import yaml
 from pydantic import TypeAdapter, ValidationError
 
 from lynceus import paths
+from lynceus.ble_bridge_checks import bridge_source_name
 from lynceus.config import BleBridgeConfig, Config
 from lynceus.kismet import KismetClient
 from lynceus.redact import load_yaml, url_without_password
@@ -604,7 +605,8 @@ def stored_answers(path: Path) -> tuple[dict | None, str | None, list[str]]:
     good: dict = {}
     rejected: list[str] = []
     for key in _ASKED_SETTINGS:
-        if existing.get(key) is None:
+        # The wizard writes both ntfy settings empty when ntfy is off.
+        if existing.get(key) is None or (key in _NTFY_PAIR and existing[key] == ""):
             continue
         # One at a time, so one bad value does not lose the others. Config wants
         # ntfy_url and ntfy_topic together.
@@ -633,6 +635,16 @@ def stored_answers(path: Path) -> tuple[dict | None, str | None, list[str]]:
     if "min_rssi" in rejected:
         del answers["min_rssi"]  # so the wizard's own default is offered, not "no floor"
     return answers, None, rejected
+
+
+def sources_not_listed(stored: dict, sources: list[dict]) -> list[str]:
+    """The stored capture sources that Kismet lists by neither name nor interface.
+
+    The name of the Bluetooth bridge is not among them: Kismet never lists it.
+    """
+    known = {src.get(key) for src in sources for key in ("name", "interface")}
+    known.add(bridge_source_name(stored["ble_bridge_adapter"]))
+    return [name for name in stored["kismet_sources"] or [] if name not in known]
 
 
 def same_address(a: str, b: str) -> bool:
@@ -2183,7 +2195,15 @@ def apply_config(
                     if isinstance(s, dict) and s.get("name")
                 }
             )
-            mismatched = sorted(name for name in configured if name not in exposed_names)
+            mismatched = sorted(
+                sources_not_listed(
+                    {
+                        "kismet_sources": configured,
+                        "ble_bridge_adapter": config.ble_bridge.adapter,
+                    },
+                    [s for s in exposed_raw if isinstance(s, dict)],
+                )
+            )
             if not mismatched:
                 _emit(
                     ApplyStep(
@@ -2206,7 +2226,7 @@ def apply_config(
                 # _VERIFY_KISMET_SOURCES_RECOVERY clause is preserved
                 # so the apt-matrix / --install / DEPLOYMENT.md
                 # hints stay visible to operators on non-apt distros.
-                matched = sorted(set(configured) & set(exposed_names))
+                matched = sorted(set(configured) - set(mismatched))
                 if matched:
                     matched_clause = (
                         f" The {', '.join(repr(n) for n in matched)} "

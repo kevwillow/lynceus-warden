@@ -28,7 +28,7 @@ from .. import __version__, paths
 # ``wiz.subprocess.Popen``, ``wiz.SetupError``, etc. via this module's
 # namespace; pulling the same names back here keeps every test seam
 # pointing at the same objects without editing 200 test imports.
-from ..ble_bridge_checks import collect_bridge_warnings
+from ..ble_bridge_checks import bridge_source_name, collect_bridge_warnings
 from ..config import DEFAULT_KISMET_URL, BleBridgeConfig, CaptureConfig, Config
 from ..kismet import KismetClient
 from ..notify import NtfyNotifier
@@ -66,6 +66,7 @@ from ..setup.core import (  # noqa: F401  (test-namespace re-exports)
     render_rules_yaml,
     same_address,
     scaffold_severity_overrides,
+    sources_not_listed,
     stored_answers,
     subprocess,
     write_config,
@@ -1128,9 +1129,7 @@ anywhere except your generated lynceus.yaml.
     keep_sources = False
     if stored:
         kept = stored["kismet_sources"]
-        missing = []
-        if kept and sources_list is not None:
-            missing = [n for n in kept if n not in {src.get("name") for src in sources_list}]
+        missing = [] if sources_list is None else sources_not_listed(stored, sources_list)
         if missing:
             print(f"Kismet no longer lists: {', '.join(missing)}")
         question = (
@@ -1218,6 +1217,12 @@ anywhere except your generated lynceus.yaml.
                         "Select Bluetooth adapter:", bt_adapters, input_fn=in_fn
                     )
                     kismet_sources.append(bt_choice)
+
+        # The picks are Kismet's sources. The Bluetooth bridge's own is not one.
+        if stored:
+            bridge = bridge_source_name(stored["ble_bridge_adapter"])
+            if bridge in (stored["kismet_sources"] or []):
+                kismet_sources.append(bridge)
 
     answers["kismet_sources"] = kismet_sources
 

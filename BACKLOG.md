@@ -1131,6 +1131,13 @@ is actually true:
 "silent failure" framing is not.** Left here rather than deleted because the
 mechanism still bites an operator who does not read logs or check `/settings`.
 
+⭐ **MEASURED 2026-12-24: the mechanism is not real either.** Only `poll_once`
+filters by source, and the bridge hands its devices to `process_observation`
+itself. With `kismet_sources: [my_wifi]` and the bridge on, its devices are
+stored. So `docs/CONFIGURATION.md` ("`ble_bridge`") and the `source_gate` warning
+say something that does not happen. Either they or the code should change: which
+one is Kev's call, because the ruling above keeps the filter explicit.
+
 ⚠️ **BLE-G6 and BLE-G8 are likewise already implemented:**
 `CHECK_ADAPTER_CONTENTION` and `check_bluez_advertisement_monitor`, both wired
 into `collect_bridge_warnings`, and correctly **ordered** (G8 upstream of G6,

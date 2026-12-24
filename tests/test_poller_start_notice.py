@@ -16,6 +16,7 @@ import pytest
 from lynceus import poller as poller_mod
 from lynceus.config import Config
 from lynceus.db import Database
+from lynceus.notify import NullNotifier
 from lynceus.poller import (
     START_NOTICE_INTERVAL_SECONDS,
     START_NOTICE_RETRY_SECONDS,
@@ -139,6 +140,20 @@ def test_a_damaged_stamp_is_written_over(start):
     db.set_state(STATE_KEY_START_NOTICE_SENT_TS, "soon")
     db.close()
     start()
+    start()
+    assert start.ntfy.titles() == [DOWN]
+
+
+def test_without_ntfy_nothing_counts_as_sent(start, monkeypatch, caplog):
+    monkeypatch.setattr(poller_mod, "build_notifier", lambda cfg: NullNotifier())
+    with caplog.at_level(logging.INFO):
+        start()
+    assert "sent the notice" not in caplog.text
+    # Set up a minute later, ntfy gets the next one, and no "again" before it.
+    monkeypatch.setattr(poller_mod, "build_notifier", lambda cfg: start.ntfy)
+    start.now[0] += 60
+    start(ok=True)
+    assert start.ntfy.titles() == []
     start()
     assert start.ntfy.titles() == [DOWN]
 

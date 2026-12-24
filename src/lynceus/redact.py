@@ -253,8 +253,8 @@ _URL_FIELDS: tuple[str, ...] = ("ntfy_url", "kismet_url")
 #: What an address may look like to be shared: nothing in it can be a login. One
 #: without its http:// is a mistake worth seeing, but a lone word can be a topic.
 _PLAIN_ADDRESS_RE = re.compile(
-    r"(?P<server>[A-Za-z][A-Za-z0-9+.-]*://(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_.-]+)(?::[0-9]+)?"
-    r"|[A-Za-z0-9_.-]+(?::[0-9]+|\.[A-Za-z0-9]+)|localhost)"
+    r"(?P<server>[A-Za-z][A-Za-z0-9+.-]*://(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_.-]+)(?::[0-9]{1,5})?"
+    r"|[A-Za-z0-9_.-]+(?::[0-9]{1,5}|\.[A-Za-z0-9]+)|localhost)"
     r"(?P<path>/[^\s@?#:]*)?"
 )
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from html.parser import HTMLParser
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -69,7 +70,14 @@ def kismet(monkeypatch):
 
     def sources(url, key, **kwargs):
         drivers = {"my_wifi": "linuxwifi", "my_bt": "linuxbluetooth"}
-        return [{"name": n, "driver": drivers.get(n, "linuxwifi")} for n in seen["names"]]
+        return [
+            {
+                "name": n,
+                "interface": seen.get("interface"),
+                "driver": drivers.get(n, "linuxwifi"),
+            }
+            for n in seen["names"]
+        ]
 
     def ntfy(url, topic, **kwargs):
         seen["ntfy"].append((str.__str__(url), topic))
@@ -213,6 +221,73 @@ def test_cli_does_not_pick_a_source_kismet_no_longer_lists(home, kismet, capsys)
     assert "no longer lists: my_wifi" in capsys.readouterr().out
 
 
+BRIDGE_SOURCES = ["my_wifi", "my_bt", "ble:hci3"]
+
+
+def test_cli_keeps_the_source_of_the_bluetooth_bridge(home, kismet, capsys):
+    # Kismet never lists it, which does not make it gone.
+    target = _write(home, _settings(home, kismet_sources=BRIDGE_SOURCES))
+    rc, _ = _cli(target)
+    assert rc == 0
+    assert load_config(str(target)).kismet_sources == BRIDGE_SOURCES
+    assert "no longer lists" not in capsys.readouterr().out
+
+
+def test_cli_keeps_the_bridge_when_another_source_is_picked_again(home, kismet):
+    target = _write(home, _settings(home, kismet_sources=BRIDGE_SOURCES))
+    kismet["names"] = ["other_wifi", "my_bt"]
+    rc, _ = _cli(target, {"Pick a number": ["1", "1"]})
+    assert rc == 0
+    assert load_config(str(target)).kismet_sources == ["other_wifi", "my_bt", "ble:hci3"]
+
+
+@pytest.mark.parametrize(
+    "stored, status",
+    [
+        (["my_wifi", "ble:hci3"], "ok"),
+        (["wlan1", "my_bt"], "ok"),
+        (["my_wifi", "ble:hci9"], "warning"),
+        (["my_wifi", "wlan1mon"], "warning"),
+    ],
+)
+def test_apply_warns_only_about_sources_that_match_nothing(home, monkeypatch, stored, status):
+    listed = [
+        {"name": "my_wifi", "interface": "wlan1", "capture_interface": "wlan1mon"},
+        {"name": "my_bt", "interface": "hci0", "capture_interface": "hci0"},
+    ]
+    client = SimpleNamespace(list_sources=lambda **k: listed)
+    monkeypatch.setattr(core, "_make_verify_kismet_client", lambda config: client)
+    target = _write(home, _settings(home, kismet_sources=stored))
+    report = core.apply_config(
+        load_config(str(target)),
+        scope="user",
+        target_path=target,
+        severity_overrides_path=home / "mine.yaml",
+        allowlist_path=home / "allow.yaml",
+        enabled_rule_types=None,
+        run_bundled_import=False,
+    )
+    [step] = [s for s in report.steps if s.name == "verify_kismet_sources"]
+    assert step.status == status, step.message
+
+
+def test_cli_keeps_a_source_stored_by_its_interface(home, kismet, capsys):
+    target = _write(home, _settings(home, kismet_sources=["wlan1"]))
+    kismet["interface"] = "wlan1"
+    rc, _ = _cli(target)
+    assert rc == 0
+    assert load_config(str(target)).kismet_sources == ["wlan1"]
+    assert "no longer lists" not in capsys.readouterr().out
+
+
+def test_cli_does_not_call_an_unset_ntfy_wrong(home, kismet, capsys):
+    # The wizard itself writes these two empty when ntfy is off.
+    target = _write(home, _settings(home, ntfy_url="", ntfy_topic="", ntfy_auth_token=...))
+    rc, _ = _cli(target)
+    assert rc == 0
+    assert "not valid" not in capsys.readouterr().out
+
+
 def test_cli_says_when_the_config_cannot_be_read(home, kismet, capsys):
     target = home / "lynceus.yaml"
     target.write_text("kismet_url: [\n", encoding="utf-8")
@@ -323,8 +398,9 @@ def _walk(web: _Web, typed: dict[int, dict] | None = None) -> None:
         {"min_rssi": ...},
         {"ntfy_url": "", "ntfy_topic": "", "ntfy_auth_token": ...},
         {"ntfy_topic": "abc"},
+        {"kismet_sources": BRIDGE_SOURCES},
     ],
-    ids=["full", "every-source", "no-rssi-floor", "no-ntfy", "short-topic"],
+    ids=["full", "every-source", "no-rssi-floor", "no-ntfy", "short-topic", "bridge"],
 )
 def test_web_next_everywhere_keeps_every_setting(home, kismet, changes):
     target = _write(home, _settings(home, **changes))
@@ -332,9 +408,12 @@ def test_web_next_everywhere_keeps_every_setting(home, kismet, changes):
     web = _Web(target)
     _walk(web)
     assert _config(target) == before
-    shown = "".join(web.pages)
+    shown = web.client.get(f"/?token={TOKEN}").text + "".join(web.pages)
+    assert "Begin" in shown
     for secret in ("kpass", "npass", KEY, TOPIC, "tk_madeup", '"abc"'):
         assert secret not in shown
+    for claim in ("no longer lists", "not valid", "isn't capturing from"):
+        assert claim not in shown.replace("&#39;", "'")
 
 
 def test_web_new_kismet_address_does_not_get_the_stored_key(home, kismet):

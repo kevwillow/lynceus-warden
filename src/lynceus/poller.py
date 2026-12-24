@@ -3844,6 +3844,8 @@ class Poller:
         No record, no send: a limit that cannot be read or written is not kept.
         The message holds no address, key or error text.
         """
+        if isinstance(self.notifier, NullNotifier):
+            return  # it takes everything, and nobody is told
         if status_code in (401, 403):
             title = "Lynceus: cannot start, Kismet refused the API key"
             message = (
