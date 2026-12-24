@@ -234,8 +234,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   out of `/etc/lynceus`.
 - **Manual install.** The manual steps use the same owner and mode as
   install.sh, and stop Lynceus before changing its files. For an existing manual
-  install, follow step 2 of `deploy/README.md`, then steps 6 and 7 for the new
-  service files.
+  install, follow step 2 of `deploy/README.md`. Then copy
+  `deploy/lynceus.service`, and `deploy/lynceus-ui.service` if you use the web
+  UI, to `/etc/systemd/system/`, run `sudo systemctl daemon-reload` and restart
+  them.
 - **A sign-in password that is not valid UTF-8 text** now fails like any wrong
   password instead of showing a server error. `lynceus-ui-passwd` refuses such a
   password with a one-line message.
@@ -251,7 +253,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Restart Lynceus after this update:**
   `sudo systemctl restart lynceus lynceus-ui`. `install.sh` does not do that, and
-  until then the old version keeps running.
+  until then the old version keeps running. A `--user` install has no service:
+  stop Lynceus and start it again yourself.
 - **`lynceus-export-config` leaves out a `lynceus.yaml` that doesn't parse**, lists
   it as errored with the line and column, and exits 2. `--include-secrets` keeps
   it.
