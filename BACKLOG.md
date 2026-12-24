@@ -1741,7 +1741,6 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
 
 ## Database upgrades and watchlist duplicates (2026-12-22)
 
-- **Anyone who can open `/var/lib/lynceus` can lock it and hold up an upgrade**; limit its mode.
 - **A program that is stopped, not dead, while it upgrades** (Ctrl+Z, a frozen container) holds up
   every later start. Each one waits and says so once a minute.
 - **The watchlist has no UNIQUE constraint on (pattern, pattern_type)**, and databases already damaged
@@ -1753,14 +1752,16 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
 - **The Argus import warns "operator-seeded" for a pattern that another import just stored** under a
   different `argus_record_id`. (`import_csv`)
 
-## Uninstall (2026-12-22)
+## Install and uninstall (2026-12-24)
 
-- **A dry run by an ordinary user can differ from the real run** (X8 6) when `/opt/lynceus` is closed
-  to others: it cannot see inside.
-- **An exported shell function named `rm` replaces the program** (X8 9) in the uninstall, which then
-  reports success. Needs a root shell; sudo drops such functions.
-- **`install.sh --system` and an uninstall can run at once** (X8 11), and both report success. There is
-  no lock.
+- **`lynceus-validate rollback`, `lynceus-seed-watchlist`, `lynceus-import-argus`, `lynceus` and
+  `lynceus-quickstart --config` end in a traceback** when the database cannot be opened.
+- **A stopped install can leave a `build/` folder in the clone** with which later installs fail,
+  even after an uninstall; removing it helps.
+- **`lynceus-setup --system` sets 0750 on the data folder over a stricter mode**, and leaves
+  `/var/log/lynceus` at 0750 where `install.sh` leaves it 0755.
+- **An update keeps the modes `/opt/lynceus` and `/var/log/lynceus` got from the umask of an earlier
+  install.**
 
 ## Allowlist duplicates (2026-12-23)
 
