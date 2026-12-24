@@ -314,6 +314,10 @@ _EXEMPT: dict[str, str] = {
         "the shared loader: it reads nothing itself, and every function that "
         "calls it is graded here in its own right"
     ),
+    "lynceus/redact.py::_require_settings": (
+        "only asks whether content already read parses into settings; no "
+        "value is taken from it"
+    ),
     "lynceus/redact.py::_secret_values_surviving": (
         "verifies an already-redacted string; must see the same collapsed "
         "value the daemon's loader would, not the pre-collapse text"

@@ -11,7 +11,8 @@ use cases the rest of the CLI suite did not cover:
 Safe by default. The bare invocation produces a config-only archive with
 credentials redacted (kismet_api_key, ntfy_auth_token, ntfy_topic, and
 ``user:pass@`` userinfo in ntfy_url) so an operator who copy-pastes the
-file into a chat does not leak secrets. The two opt-outs are explicit:
+file into a chat does not leak secrets. A ``lynceus.yaml`` that doesn't
+parse is left out, with a warning. The two opt-outs are explicit:
 
   --include-secrets  do not redact (personal backup, full restore)
   --include-state    include a copy of the SQLite database
@@ -207,10 +208,8 @@ def _resolved_config_paths(
                     ui_allowlist = resolved_ui
 
         except Exception:
-            # Malformed lynceus.yaml — fall through with canonical defaults.
-            # The reader records the malformed content as raw bytes (still
-            # redacted line-by-line) so the operator can see what's broken
-            # in the restored copy.
+            # Malformed lynceus.yaml — fall through with canonical defaults,
+            # so the rest of the config is still exported.
             pass
 
     # ⚠️ ONE key, and it must name the file that is actually LIVE.
@@ -804,7 +803,8 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "do NOT redact secrets (kismet_api_key, ntfy_auth_token, "
-            "ntfy_topic, ntfy_url userinfo). Use for personal backups "
+            "ntfy_topic, ntfy_url userinfo), and keep a lynceus.yaml that "
+            "doesn't parse. Use for personal backups "
             "where you intend a full restore; never use for an archive "
             "you'll share."
         ),

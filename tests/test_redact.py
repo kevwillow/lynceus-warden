@@ -249,22 +249,62 @@ def test_redact_yaml_indented_lookalike_not_redacted():
     # Schema forbids nested kismet_api_key, but a nested key in a comment
     # block or a manual mistake must not be silently mistaken for a top-
     # level secret. The line must pass through unchanged.
-    #
-    # ⚠️ This fixture is NOT valid YAML ("mapping values are not allowed
-    # here") — measured, not assumed. It used to assert `fields == []`, which
-    # the manifest renders as "considered and clean". That is a claim about a
-    # file nothing can parse, and it is the same claim this module was found to
-    # be making elsewhere: reporting a verification it had not performed. The
-    # file still exports (backing up a BROKEN config is a documented
-    # capability); it now says so instead of vouching for it.
     body = (
         "kismet_url: http://127.0.0.1:2501\n"
+        "note: |\n"
         "  kismet_api_key: not-a-real-field\n"
     )
     redacted, fields = redact_yaml_config("lynceus.yaml", body)
+    assert fields == []
     assert redacted == body
-    assert "kismet_api_key" not in fields
-    assert fields == ["<unverified: file does not parse>"]
+
+
+_LOGIN = "http://operator:madeup-password@10.0.0.9:2501"
+
+
+@pytest.mark.parametrize(
+    "body, place",
+    [
+        (f"kismet_url: {_LOGIN}\n  kismet_api_key: x\n", "line 2, column"),
+        (f'kismet_url: "{_LOGIN}\n', "line 2, column"),
+        (f"kismet_url:{_LOGIN}\nlocation_id: home\n", "line 2, column"),
+        (f"kismet_url: {_LOGIN}\n---\nlocation_id: home\n", "line 2, column"),
+        (f"kismet_url: {_LOGIN}\nstarted: 2026-02-30\n", "line 2, column"),
+        (f"kismet_url: {_LOGIN}\ncount: !!int madeup-password\n", "line 2, column"),
+        (f"kismet_url: {_LOGIN}\nflag: !!bool madeup-password\n", "line 2, column"),
+        (f"kismet_url: {_LOGIN}\nnote: \x07\n", "line 2, column 7"),
+        ("kismet_url: " + "[" * 5000 + "\n", "RecursionError"),
+    ],
+    ids=[
+        "indent", "open-quote", "no-space", "two-documents", "bad-date",
+        "bad-int", "bad-bool", "control-character", "too-deep",
+    ],
+)
+def test_a_file_that_does_not_parse_is_refused(body, place):
+    with pytest.raises(RedactionFailure) as raised:
+        redact_yaml_config("lynceus.yaml", body)
+    message = str(raised.value)
+    assert "does not parse" in message
+    assert place in message
+    assert "--include-secrets" in message
+    assert "madeup" not in message and "operator" not in message
+
+
+@pytest.mark.parametrize(
+    "body",
+    [f"kismet_url {_LOGIN}\n", f"- {_LOGIN}\n", f"{_LOGIN}\n"],
+    ids=["missing-colon", "list", "bare-address"],
+)
+def test_a_file_that_is_not_a_list_of_settings_is_refused(body):
+    with pytest.raises(RedactionFailure) as raised:
+        redact_yaml_config("lynceus.yaml", body)
+    assert "--include-secrets" in str(raised.value)
+    assert "madeup" not in str(raised.value)
+
+
+@pytest.mark.parametrize("body", ["", "# nothing set\n"])
+def test_an_empty_file_is_still_exported(body):
+    assert redact_yaml_config("lynceus.yaml", body) == (body, [])
 
 
 def test_redact_yaml_strips_ntfy_url_userinfo():
@@ -415,6 +455,15 @@ def test_a_file_that_cannot_be_proven_clean_is_refused_not_shipped():
             redact_yaml_config("lynceus.yaml", f"kismet_api_key: |\n  {_SECRET}\n")
     finally:
         R._redact_semantically = original
+
+
+def test_the_refusal_prints_no_part_of_a_secret(monkeypatch):
+    import lynceus.redact as redact
+
+    monkeypatch.setattr(redact, "_redact_semantically", lambda *a, **k: None)
+    with pytest.raises(RedactionFailure) as raised:
+        redact_yaml_config("lynceus.yaml", f"kismet_api_key: {_SECRET}\n# was {_SECRET}\n")
+    assert _SECRET[:4] not in str(raised.value)
 
 
 def test_a_new_secret_bearing_config_field_cannot_be_forgotten():

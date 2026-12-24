@@ -327,6 +327,38 @@ def _url_has_credential(value: object) -> bool:
     return "@" in parts.netloc or bool(parts.query) or bool(parts.fragment)
 
 
+def _require_settings(filename: str, content: str) -> None:
+    """Raise ``RedactionFailure`` unless ``content`` is YAML settings or empty.
+
+    Only a parsed file can be checked for what is left in it. The message
+    names the place and the kind of problem and quotes nothing from the file.
+    """
+    try:
+        data = load_yaml(content)
+    except yaml.MarkedYAMLError as exc:
+        mark = exc.problem_mark or exc.context_mark
+        why = exc.problem or "YAML error"
+        if mark is not None:
+            why = f"line {mark.line + 1}, column {mark.column + 1}: {why}"
+    except yaml.reader.ReaderError as exc:
+        before = content[: exc.position]
+        line, column = before.count("\n") + 1, len(before) - before.rfind("\n")
+        why = f"line {line}, column {column}: a character YAML does not allow"
+    except Exception as exc:  # noqa: BLE001 -- the message could quote the file
+        why = type(exc).__name__
+    else:
+        if data is None or isinstance(data, dict):
+            return
+        why = None
+    problem = (
+        "is not a list of settings (name: value)" if why is None else f"does not parse: {why}"
+    )
+    raise RedactionFailure(
+        f"{filename} {problem}. It was NOT included. --include-secrets keeps it "
+        "as it is, for a backup you don't share."
+    )
+
+
 def redact_yaml_config(filename: str, content: str) -> tuple[str, list[str]]:
     """Return ``(redacted_content, redacted_field_names)`` for a config file.
 
@@ -355,9 +387,13 @@ def redact_yaml_config(filename: str, content: str) -> tuple[str, list[str]]:
     Returns the field names that were actually changed. For ``ntfy_url``
     the entry is ``"ntfy_url:userinfo"`` to distinguish "URL credential
     stripped" from "secret value masked".
+
+    A ``lynceus.yaml`` that does not parse, or is not a list of settings,
+    raises ``RedactionFailure``.
     """
     if Path(filename).name != "lynceus.yaml":
         return content, []
+    _require_settings(filename, content)
 
     redacted_fields: list[str] = []
     out_chunks: list[str] = []
@@ -409,20 +445,14 @@ def redact_yaml_config(filename: str, content: str) -> tuple[str, list[str]]:
     # as redacted. So the rewriter no longer gets the last word: the result is
     # parsed and checked, and if a secret is still in there the formatting-
     # preserving output is thrown away for one that is actually clean.
-    # ⚠️ An original that does not parse cannot be verified either way, and
-    # refusing it would regress a documented capability: the exporter
-    # deliberately supports backing up a BROKEN config. So the line-based
-    # result still ships, marked plainly as unverified rather than claimed as
-    # clean. Only a file that parsed BEFORE and is still dirty AFTER is a
-    # failure this module caused and must refuse.
-    if _secret_values_surviving(content) == ["<unparseable>"]:
-        return rewritten, redacted_fields + ["<unverified: file does not parse>"]
-
     survivors = _secret_values_surviving(rewritten)
     escaped = [v for v in seen_secret_values if v in rewritten]
     if not survivors and not escaped:
         return rewritten, redacted_fields
-    survivors = survivors + [f"<value escaped elsewhere: {v[:4]}...>" for v in escaped]
+    # Field names only: the rest of a path, and any value, is the operator's text.
+    survivors = sorted({path.rsplit(".", 1)[-1] for path in survivors})
+    if escaped:
+        survivors.append("<value escaped elsewhere>")
 
     fallback = _redact_semantically(content, seen_secret_values)
     if fallback is not None:

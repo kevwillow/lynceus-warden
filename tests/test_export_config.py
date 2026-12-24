@@ -281,6 +281,28 @@ def test_include_secrets_leaves_raw_credentials(lynceus_layout, tmp_path):
     assert manifest["redacted_fields"] == []
 
 
+def test_a_lynceus_yaml_that_does_not_parse_is_left_out(lynceus_layout, tmp_path, capsys):
+    broken = "kismet_url http://u:madeup-password@h:2501\nlocation_id: home\n"
+    lynceus_layout["lynceus_yaml"].write_text(broken, encoding="utf-8")
+    out = tmp_path / "broken.tar.gz"
+    rc = ec.main(["--scope", "user", "--include-state", "--output", str(out)])
+    assert rc == 2
+    contents = _open_archive(out)
+    assert not any(n.endswith("config/lynceus.yaml") for n in contents)
+    assert not any(b"madeup" in body for body in contents.values())
+    [row] = _manifest_from(contents)["errored"]
+    assert row["path"] == "config/lynceus.yaml"
+    assert "does not parse: line 2" in row["error"]
+    printed = capsys.readouterr()
+    assert "--include-secrets" in printed.err
+    assert "madeup" not in printed.out + printed.err
+
+    kept = tmp_path / "kept.tar.gz"
+    assert ec.main(["--scope", "user", "--include-secrets", "--output", str(kept)]) == 0
+    [name] = [n for n in _open_archive(kept) if n.endswith("config/lynceus.yaml")]
+    assert _open_archive(kept)[name] == broken.encode()
+
+
 def test_include_state_and_secrets_compose(lynceus_layout, tmp_path):
     out = tmp_path / "both.tar.gz"
     rc = ec.main(
