@@ -75,7 +75,9 @@ def _at(ts) -> str:
 # --- outages driven through poll_once -------------------------------------
 
 
-def _run(tmp_path, ticks, seen_at, *, down, restart_before=(), step=60):
+def _run(
+    tmp_path, ticks, seen_at, *, down, restart_before=(), step=60, every_tick=None, ntfy=None
+):
     """Poll every ``step`` seconds. ``seen_at`` maps a tick to a new device number;
     ``down`` says whether ntfy is down at a tick."""
     config = _config(tmp_path)
@@ -88,7 +90,7 @@ def _run(tmp_path, ticks, seen_at, *, down, restart_before=(), step=60):
     fixture = tmp_path / "kismet.json"
     fixture.write_text("[]")
     client = FakeKismetClient(str(fixture))
-    ntfy = Ntfy()
+    ntfy = ntfy or Ntfy()
     database = Database(config.db_path)
     for tick in range(ticks):
         now = T0 + tick * step
@@ -96,16 +98,18 @@ def _run(tmp_path, ticks, seen_at, *, down, restart_before=(), step=60):
             database.close()
             database = Database(config.db_path)
             database.mark_leftover_alerts()
-        client._fixture = []
-        if tick in seen_at:
-            client._fixture = [
-                {
-                    "kismet.device.base.macaddr": f"02:11:22:33:44:{seen_at[tick]:02x}",
-                    "kismet.device.base.type": "Wi-Fi AP",
-                    "kismet.device.base.first_time": now,
-                    "kismet.device.base.last_time": now,
-                }
-            ]
+        devices = [seen_at[tick]] if tick in seen_at else []
+        if every_tick is not None:
+            devices.append(every_tick)
+        client._fixture = [
+            {
+                "kismet.device.base.macaddr": f"02:11:22:33:44:{device:02x}",
+                "kismet.device.base.type": "Wi-Fi AP",
+                "kismet.device.base.first_time": now,
+                "kismet.device.base.last_time": now,
+            }
+            for device in devices
+        ]
         ntfy.up = not down(tick)
         poll_once(client, database, config, now, ruleset=ruleset, notifier=ntfy)
     undelivered = database.count_undelivered_alerts()
@@ -233,7 +237,7 @@ def test_right_after_the_update_alerts_older_than_a_day_are_not_counted(db, tmp_
     assert [m.split()[0] for m in ntfy.summaries] == ["2"]
 
 
-@pytest.mark.parametrize(("window", "due"), [(3 * HOUR, 3 * HOUR), (30 * DAY, DAY)])
+@pytest.mark.parametrize(("window", "due"), [(3 * HOUR, 3 * HOUR), (30 * DAY, DAY - 1)])
 def test_it_waits_while_a_repeat_of_the_hit_can_still_push(db, tmp_path, window, due):
     """With a dedup window over an hour, the same hit firing again retries the row."""
     config, ntfy = _config(tmp_path, alert_dedup_window_seconds=window), Ntfy()
@@ -266,18 +270,151 @@ def test_a_long_dedup_window_holds_back_only_what_a_repeat_can_retry(
 # --- sending --------------------------------------------------------------
 
 
-def test_a_failed_summary_is_tried_once_a_tick_until_it_gets_through(db, tmp_path):
+def _due(db, config, ntfy) -> int:
+    """One alert that is due for a summary; returns the first tick that tries."""
+    _summarise(db, config, ntfy, T0)
+    _alert(db, T0)
+    return T0 + 2 * HOUR
+
+
+def _ticks(db, config, ntfy, start, minutes) -> list[int]:
+    """Tick once a minute; the minutes at which a summary was tried."""
+    tried = []
+    for n in range(minutes):
+        before = len(ntfy.tries)
+        _summarise(db, config, ntfy, start + n * 60)
+        assert len(ntfy.tries) - before <= 1
+        if len(ntfy.tries) > before:
+            tried.append(n)
+    return tried
+
+
+def test_a_summary_that_keeps_failing_is_tried_four_times_then_hourly(db, tmp_path):
+    """An ntfy that takes the message and answers too late shows every try."""
+    config, ntfy = _config(tmp_path), Ntfy()
+    start = _due(db, config, ntfy)
+    ntfy.up = False
+
+    assert _ticks(db, config, ntfy, start, 200) == [0, 1, 2, 3, 63, 123, 183]
+    ntfy.up = True
+    assert _ticks(db, config, ntfy, start + 200 * 60, 120) == [43]
+    assert len(ntfy.summaries) == 1
+
+    # A success starts the count again.
+    ntfy.up = False
+    later = start + 10 * HOUR
+    _alert(db, later - 2 * HOUR)
+    assert _ticks(db, config, ntfy, later, 10) == [0, 1, 2, 3]
+
+
+def test_a_restart_gives_a_failing_summary_four_quick_tries_again(db, tmp_path):
+    config, ntfy = _config(tmp_path), Ntfy()
+    start = _due(db, config, ntfy)
+    ntfy.up = False
+    _ticks(db, config, ntfy, start, 10)
+    restarted = Database(config.db_path)
+    try:
+        assert _ticks(restarted, config, ntfy, start + 600, 10) == [0, 1, 2, 3]
+    finally:
+        restarted.close()
+
+
+def test_a_clock_set_back_does_not_stall_the_hourly_try(db, tmp_path):
+    config, ntfy = _config(tmp_path), Ntfy()
+    start = _due(db, config, ntfy) + 30 * DAY
+    ntfy.up = False
+    _ticks(db, config, ntfy, start, 10)
+
+    assert _ticks(db, config, ntfy, start - DAY, 1) == [0]
+
+
+# --- one alert that keeps failing, and a wrong clock ----------------------
+
+
+def test_a_day_old_alert_is_sent_even_while_another_is_still_pending(db, tmp_path):
     config, ntfy = _config(tmp_path), Ntfy()
     _summarise(db, config, ntfy, T0)
     _alert(db, T0)
-    ntfy.up = False
-    for n in range(20):
-        _summarise(db, config, ntfy, T0 + 2 * HOUR + n * 60)
-    assert ntfy.tries == [TITLE] * 20
-    ntfy.up = True
+    _alert(db, T0 + DAY - 60, attempts=1)
+
+    _summarise(db, config, ntfy, T0 + DAY - 1)
+    assert ntfy.summaries == []
     _summarise(db, config, ntfy, T0 + DAY)
-    _summarise(db, config, ntfy, T0 + DAY + 60)
+    assert [m.split()[0] for m in ntfy.summaries] == ["2"]
+
+    _alert(db, T0 + DAY + 60)
+    _summarise(db, config, ntfy, T0 + DAY + 3 * HOUR)
+    assert [m.split()[0] for m in ntfy.summaries] == ["2", "1"]
+
+
+class OneDeviceFails(Ntfy):
+    """Every push gets through except those about one device."""
+
+    def send(self, severity, title, message, priority_override=None) -> bool:
+        if self.up and "02:11:22:33:44:99" in message:
+            self.tries.append(title)
+            return False
+        return super().send(severity, title, message, priority_override)
+
+
+def test_one_alert_that_always_fails_does_not_hold_the_summary_for_ever(tmp_path):
+    ntfy, _ = _run(
+        tmp_path,
+        30 * 60,
+        {0: 1, 1: 2},
+        down=lambda t: t < 120,
+        every_tick=0x99,
+        ntfy=OneDeviceFails(),
+    )
     assert len(ntfy.summaries) == 1
+
+
+def test_first_run_on_a_clock_that_is_behind_waits(db, tmp_path):
+    config, ntfy = _config(tmp_path), Ntfy()
+    now = T0 + 10 * DAY
+    _alert(db, now - 3 * DAY)
+    _alert(db, now - 2 * HOUR)
+    before = db._conn.execute("SELECT key, value FROM poller_state").fetchall()
+
+    _summarise(db, config, ntfy, now - 5 * DAY)
+
+    assert ntfy.tries == []
+    assert db._conn.execute("SELECT key, value FROM poller_state").fetchall() == before
+    _summarise(db, config, ntfy, now)
+    assert [m.split()[0] for m in ntfy.summaries] == ["1"]
+
+
+def test_one_old_alert_stamped_far_ahead_does_not_block_the_first_run(db, tmp_path):
+    config, ntfy = _config(tmp_path), Ntfy()
+    _alert(db, T0 + 900 * DAY)
+    _alert(db, T0 - 2 * HOUR)
+
+    _summarise(db, config, ntfy, T0)
+
+    assert [m.split()[0] for m in ntfy.summaries] == ["2"]
+
+
+@pytest.fixture
+def kolkata(monkeypatch):
+    monkeypatch.setenv("TZ", "Asia/Kolkata")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def test_the_time_in_the_text_is_local_time(db, tmp_path, kolkata):
+    config, ntfy = _config(tmp_path), Ntfy()
+    _summarise(db, config, ntfy, T0)
+    _alert(db, T0)
+
+    _summarise(db, config, ntfy, T0 + 2 * HOUR)
+
+    # T0 is 22:13:20 UTC; Kolkata is 5 h 30 min ahead.
+    assert "the last at 2023-11-15 03:43." in ntfy.summaries[0]
+
+
+# --- the send and its note ------------------------------------------------
 
 
 def test_stopping_between_the_send_and_the_note_repeats_but_loses_nothing(

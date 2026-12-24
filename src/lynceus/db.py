@@ -3125,7 +3125,7 @@ class Database:
         retry_since_ts: int,
         until_ts: int,
         max_attempts: int,
-    ) -> dict:
+    ) -> dict | None:
         """What the summary of unpushed alerts needs to know, in one row.
 
         Counts undelivered, unacknowledged, unabandoned alerts with an id above
@@ -3133,16 +3133,25 @@ class Database:
         ``floor_ts``. ``pending`` is how many of them are too recent to report:
         stamped between ``recent_since_ts`` and ``until_ts``, or, for a row the
         repeat of its hit can still retry, since ``retry_since_ts``.
+
+        ``None`` means wait: ``after_id`` is None and the newest alert by id is
+        stamped after ``until_ts``, so this clock is behind and ``floor_ts``
+        would leave nothing out.
         """
         with self._lock:
             if after_id is None:
+                newest = self._conn.execute(
+                    "SELECT ts FROM alerts ORDER BY id DESC LIMIT 1"
+                ).fetchone()
+                if newest is not None and newest[0] > until_ts:
+                    return None
                 after_id = self._conn.execute(
                     "SELECT COALESCE(MAX(id), 0) FROM alerts WHERE ts < ?", (int(floor_ts),)
                 ).fetchone()[0]
             # The "+" keeps SQLite on the small index of undelivered rows: nearly
             # every alert is unacknowledged, so that index is as big as the table.
             row = self._conn.execute(
-                "SELECT COUNT(*), MAX(id), MAX(ts), COALESCE(SUM(ts <= ? AND ts >= "
+                "SELECT COUNT(*), MAX(id), MAX(ts), MIN(ts), COALESCE(SUM(ts <= ? AND ts >= "
                 "CASE WHEN notify_attempts < ? "
                 "AND COALESCE(rule_type, '') != 'watchful_recurrence' "
                 "THEN ? ELSE ? END), 0) "
@@ -3162,7 +3171,8 @@ class Database:
             "count": int(row[0]),
             "max_id": row[1],
             "last_ts": row[2],
-            "pending": int(row[3]),
+            "first_ts": row[3],
+            "pending": int(row[4]),
         }
 
     #: Highest alert id that existed when the poller started; 0 elsewhere.

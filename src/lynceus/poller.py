@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from weakref import WeakKeyDictionary
 
 from . import __version__, gps_setting, paths, presence
 from .allowlist import (
@@ -1864,8 +1865,14 @@ def retry_undelivered_alerts(db: Database, notifier: Notifier, *, now_ts: int) -
 STATE_KEY_UNPUSHED_SUMMARY_AFTER_ID = "unpushed_summary_after_id"
 #: On the first run, alerts older than this are left out of the summary.
 _SUMMARY_FIRST_RUN_AGE_SECONDS = 86400
-#: The longest a dedup window can hold a summary back.
-_SUMMARY_MAX_HOLD_SECONDS = 86400
+#: Once the oldest alert to report is this old, a pending one no longer holds
+#: the summary back.
+_SUMMARY_MAX_WAIT_SECONDS = 86400
+#: After NOTIFY_MAX_ATTEMPTS failed tries, the summary is tried this often.
+_SUMMARY_SLOW_RETRY_SECONDS = 3600
+#: (tries, time of the last) since the last summary that got through. In memory,
+#: so a restart starts again.
+_SUMMARY_TRIES: WeakKeyDictionary[Database, tuple[int, int]] = WeakKeyDictionary()
 
 
 def send_undelivered_summary(
@@ -1879,19 +1886,18 @@ def send_undelivered_summary(
     """Send one notice for the alerts that will never be pushed. Never raises.
 
     Held back while any candidate is under an hour old, so one outage gives one
-    notice, or while a repeat of its hit can still retry it (the dedup window).
-    A failed send is tried again next tick, without limit. The rows stay
-    undelivered; only the id reached is stored, after the send, so a stop in
-    between repeats the notice rather than losing it.
+    notice, or while a repeat of its hit can still retry it (the dedup window),
+    but not once the oldest is a day old. A failed send is tried again without
+    limit: each tick at first, then hourly, because an ntfy that answers too
+    late shows every try. The rows stay undelivered; only the id reached is
+    stored, after the send, so a stop in between repeats the notice rather than
+    losing it.
     """
     if not clock_trusted or isinstance(notifier, NullNotifier):
         return
     try:
         stored = db.get_state(STATE_KEY_UNPUSHED_SUMMARY_AFTER_ID)
-        hold = min(
-            max(_RETRY_SWEEP_MAX_AGE_SECONDS, config.alert_dedup_window_seconds),
-            _SUMMARY_MAX_HOLD_SECONDS,
-        )
+        hold = max(_RETRY_SWEEP_MAX_AGE_SECONDS, config.alert_dedup_window_seconds)
         found = db.summarise_unpushed_alerts(
             after_id=None if stored is None else int(stored),
             floor_ts=now_ts - _SUMMARY_FIRST_RUN_AGE_SECONDS,
@@ -1903,11 +1909,20 @@ def send_undelivered_summary(
             until_ts=now_ts + _RETRY_SWEEP_MAX_AGE_SECONDS,
             max_attempts=NOTIFY_MAX_ATTEMPTS,
         )
+        if found is None:
+            return  # first run on a clock that is behind
         if stored is None:
             db.set_state(STATE_KEY_UNPUSHED_SUMMARY_AFTER_ID, str(found["after_id"]))
         count = found["count"]
-        if not count or found["pending"]:
+        if not count:
             return
+        if found["pending"] and found["first_ts"] > now_ts - _SUMMARY_MAX_WAIT_SECONDS:
+            return
+        tries, tried_at = _SUMMARY_TRIES.get(db, (0, 0))
+        # A clock set back must not stop the tries, so only 0 <= elapsed waits.
+        if tries >= NOTIFY_MAX_ATTEMPTS and 0 <= now_ts - tried_at < _SUMMARY_SLOW_RETRY_SECONDS:
+            return
+        _SUMMARY_TRIES[db] = (tries + 1, now_ts)
         last = time.strftime(
             "%Y-%m-%d %H:%M", time.localtime(min(int(found["last_ts"]), now_ts))
         )
@@ -1919,6 +1934,7 @@ def send_undelivered_summary(
         ):
             return
         db.set_state(STATE_KEY_UNPUSHED_SUMMARY_AFTER_ID, str(found["max_id"]))
+        del _SUMMARY_TRIES[db]
         logger.info("sent one notice for %d alert(s) that will not be pushed", count)
     except Exception as e:
         logger.warning("summary of unpushed alerts failed: %s", e)
@@ -2581,8 +2597,8 @@ def poll_once(
         # because the poisoned value is already in the database.
         #
         # So: leave the stored watermark exactly where it is. The cost is
-        # re-querying a window we may already have processed, which is an
-        # idempotent re-upsert of devices already stored -- the same trade the
+        # re-querying a window we may already have processed, where devices
+        # already stored get a second sighting and count -- the same trade the
         # `- 1` below makes deliberately.
         #
         # ⚠️ This deliberately skips the WATERMARK_HOLDS bookkeeping too. That

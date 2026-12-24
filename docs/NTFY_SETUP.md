@@ -174,8 +174,12 @@ If notifications aren't arriving:
   limits get one push between them once ntfy works again, saying how many there
   were and when the last one was. It waits until the newest of them is an hour
   old, or longer (at most a day) while `alert_dedup_window_seconds` still lets a
-  repeat of the hit retry one. Acknowledged alerts are not counted, nor are
-  alerts older than a day when this is first run.
+  repeat of the hit retry one; once the oldest is a day old it is sent anyway.
+  Acknowledged alerts are not counted, nor are alerts older than a day when this
+  is first run. A summary that fails is tried 4 times, then once an hour. An
+  alert in a summary can still arrive on its own if it is a watchful escalation,
+  or if it could still be retried when the summary was sent because the oldest
+  was a day old.
 
 ## Recommended setup for first deployment
 
