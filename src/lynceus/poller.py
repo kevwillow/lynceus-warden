@@ -507,8 +507,8 @@ def _deliver_watchful_escalation(
     # alert path: losing the counter costs at worst one extra retry, losing the
     # send means the operator is never told.
     #
-    # ⛔ The attempt is also the CLAIM -- same mechanism as the main alert
-    # path. `_retry_watchful_escalation` decides to re-send from a READ of the
+    # ⛔ Taken and counted before sending, as on the main alert path.
+    # `_retry_watchful_escalation` decides to re-send from a READ of the
     # row (`notified_at IS NULL`, attempts left) and two writers can pass that
     # read together. The first-crossing race is closed by migration 026's
     # UNIQUE(entry_id, generation) reservation, but that is taken when the row
@@ -692,8 +692,8 @@ def _retry_watchful_escalation(
         mac=entry.mac,
         body=str(row["message"]),
         now_ts=now_ts,
-        # The claim must be keyed on the value THIS retry decided from, so a
-        # second writer that read the same row loses it.
+        # Keyed on the value THIS retry decided from, so a second writer that
+        # read the same row loses, also after the first one has finished.
         expected_attempts=attempts,
     )
 
@@ -1527,15 +1527,16 @@ def process_observation(
         # losing the send means the operator is never told, which is the exact
         # failure Finding 12 exists to close.
         #
-        # ⛔ And the attempt is a CLAIM, which is what makes it safe to send.
-        # The dedup decision above is a READ; on the retry arm nothing
+        # ⛔ Before sending, the alert is taken, which is what makes it safe to
+        # send. The dedup decision above is a READ; on the retry arm nothing
         # re-asserted it at the send, so both writers could read one
         # undelivered row and both notify. Finding 58 closed that shape on the
         # INSERT arm only -- deliberately, since a conditional insert would
-        # turn a re-send into a silent skip (Wave 5 Finding 12). The CAS is
-        # the other half: the loser skips this instant, the WINNER is sending
-        # right now, and a failed send leaves `notified_at` NULL so the next
-        # tick retries. Nothing is swallowed for the window.
+        # turn a re-send into a silent skip (Wave 5 Finding 12). Two checks
+        # cover the rest: `_taken_for_send` while the other thread is still
+        # sending, and the compare-and-swap on the counter when this row was
+        # read before it finished. The loser skips this instant only; a failed
+        # send leaves `notified_at` NULL so the next tick retries.
         #
         # `expected_attempts` is what the dedup read saw -- 0 on the fresh arm,
         # where `add_alert_if_none_since` has already made us the only writer

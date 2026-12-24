@@ -3861,6 +3861,10 @@ NULL, and the next tick still re-sends. Finding 12 is not reinstated.
 shape sat two branches away. The fix here is one primitive in `db.py` applied at both sites, and the
 sweep above is what says there is no third.
 
+⚠️ **The counter alone did not cover a send still running:** the row then reads like a failed one, so
+a second thread could count the next attempt and send too. The process now also keeps the alerts it
+is sending in memory (`poller._taken_for_send`). Two processes on one database are still not covered.
+
 ### The `db.py` half — every method that both READS and WRITES, triaged
 
 Derived, not transcribed: an AST pass over `db.py` (5820 lines) for methods containing a `SELECT`
