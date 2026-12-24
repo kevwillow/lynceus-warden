@@ -2873,6 +2873,13 @@ class Database:
                 (int(now_ts), int(alert_id)),
             )
 
+    @property
+    def file_key(self) -> str:
+        """The same for every ``Database`` this process has open on one file."""
+        if self._path == ":memory:":
+            return f":memory:{id(self)}"
+        return os.path.realpath(self._path)
+
     def record_alert_notify_attempt(
         self, alert_id: int, *, expected_attempts: int | None = None
     ) -> int | None:
@@ -2894,8 +2901,11 @@ class Database:
         fires". Both statements share the transaction, so the read cannot
         observe another writer's increment.
 
-        ⛔ ``expected_attempts`` makes this a COMPARE-AND-SWAP, and it is what
-        turns "attempt accounting" into "the right to send". Deciding to
+        ⛔ ``expected_attempts`` makes this a COMPARE-AND-SWAP: a writer that
+        decided from a row another writer has since counted or delivered may
+        not send. It cannot see a send still running, because the row then
+        reads like a failed one; ``poller._taken_for_send`` covers that inside
+        one process. Deciding to
         deliver is a READ -- ``notified_at IS NULL`` and ``notify_attempts <
         NOTIFY_MAX_ATTEMPTS``, both off
         ``get_recent_alert_for_rule_and_mac`` -- and nothing re-asserted it at
@@ -2913,12 +2923,12 @@ class Database:
         "deliberately untouched" -- correctly, because routing a re-send
         through a conditional INSERT would turn it into a silent skip (Wave 5
         Finding 12). The retry arm needs the opposite primitive: not "insert
-        only if absent" but "claim only if unclaimed". The counter that
-        already bounds the retry is the natural claim, so the CAS costs no
-        column and no migration.
+        only if absent" but "count only if nobody has since". The counter that
+        already bounds the retry serves for that, so the CAS costs no column
+        and no migration.
 
         Returns the new attempt count, or ``None`` when the claim was LOST --
-        another writer is delivering this row, or it is already delivered.
+        another writer counted an attempt first, or it is already delivered.
         ⚠️ ``None`` is a definite loss, not an error. A caller must still send
         when this RAISES: bookkeeping may never cost a notification
         (``test_bookkeeping_failure_does_not_cost_the_notification``), and the
