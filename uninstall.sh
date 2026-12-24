@@ -35,10 +35,11 @@ fi
 set -euo pipefail
 # A start file named by BASH_ENV may have changed it.
 IFS=$' \t\n'
-# Inherited, these would change where cd goes and how deep functions may call.
-# Every variable read here is set here first, except HOME and PATH, which are
-# the caller's.
+# Inherited, these would change where cd goes, how deep functions may call and,
+# from BASHOPTS, whether == ignores case. Every variable read here is set here
+# first, except HOME and PATH, which are the caller's.
 unset CDPATH FUNCNEST
+shopt -u nocasematch
 
 # $0, not BASH_SOURCE: a BASH_SOURCE in the environment replaces bash's own.
 SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"

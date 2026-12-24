@@ -1050,7 +1050,7 @@ def _half_made(venv: Path) -> list[Path]:
     (venv / "lib/site-packages/by-hand.py").write_text("x")
     (venv / "lib64").symlink_to("lib")
     (venv / "pyvenv.cfg").write_text("old")
-    kept = [venv / "notes", venv / "my folder/a", venv / ".hidden"]
+    kept = [venv / "notes", venv / "my folder/a", venv / ".hidden", venv / "share/a"]
     for path in kept:
         path.parent.mkdir(exist_ok=True)
         path.write_text("keep")
@@ -1069,7 +1069,10 @@ def test_only_the_parts_of_a_venv_are_removed_to_rebuild_it(box):
     r = _install(box)
     assert r.returncode == 0, r.stdout + r.stderr
     assert _AGAIN in r.stdout
-    assert [path.read_text() for path in kept] == ["keep"] * 3
+    assert [path.read_text() for path in kept] == ["keep"] * len(kept)
+    removals = box.removals.read_text()
+    for part in _PARTS:  # what is mounted inside a part is left alone
+        assert f" rm -rf --one-file-system -- {venv / part}\n" in removals, part
     assert (elsewhere / "keep").read_text() == "keep"
     assert (venv / "bin/pip").exists()
     for part in _PARTS[1:]:
@@ -1191,7 +1194,9 @@ def test_a_dry_run_does_not_guess_about_a_pip_it_cannot_run(open_box, pip):
 
 
 @pytest.mark.parametrize("action", ["install", "uninstall"])
-@pytest.mark.parametrize("parent", ["opt", "etc/systemd/system", "var/lib"])
+@pytest.mark.parametrize(
+    "parent", ["opt", "etc/systemd/system", "var/lib", "etc/systemd", "usr/local", "var"]
+)
 def test_a_dry_run_names_a_closed_parent_folder(open_box, parent, action):
     box = open_box
     box.install()
@@ -1376,14 +1381,27 @@ def _outcome(base: Path, scenario: str, env: dict) -> tuple:
     decoy.mkdir(parents=True)
     env = {key: value.replace("DECOY", str(decoy.parent)) for key, value in env.items()}
     r = box.run(*args, script=f"repo/{script}", cwd=base, env_extra=env)
+    # With extdebug every bash says that it has no debugger to start.
+    stderr = "".join(
+        line for line in r.stderr.splitlines(keepends=True)
+        if "bashdb" not in line and "cannot start debugger" not in line
+    )
     left = sorted(
         str(p.relative_to(base)) for p in base.rglob("*")
         if p.parts[len(base.parts)] in ("root", "home")
     )
-    return (r.returncode, r.stdout.replace(str(base), "."), r.stderr.replace(str(base), "."), left)
+    return (r.returncode, r.stdout.replace(str(base), "."), stderr.replace(str(base), "."), left)
 
 
-@pytest.mark.parametrize("options", ["", "localvar_inherit:nocaseglob"], ids=["", "inherit"])
+def _every_shopt() -> str:
+    """Every option BASHOPTS can carry. None of them makes bash do nothing."""
+    listed = subprocess.run(
+        ["bash", "-c", "shopt"], capture_output=True, text=True, timeout=15, check=True
+    ).stdout
+    return ":".join(line.split()[0] for line in listed.splitlines())
+
+
+@pytest.mark.parametrize("options", ["", _every_shopt()], ids=["", "every-shopt"])
 @pytest.mark.parametrize("value", ["1", "/nonexistent", "*"])
 @pytest.mark.parametrize("scenario", _SCENARIOS)
 def test_variables_from_the_environment_change_nothing(tmp_path, scenario, value, options):
@@ -1420,3 +1438,50 @@ def test_a_link_to_roots_home_that_changes_during_the_run(box, written):
     assert (other / ".config/lynceus").is_dir()
     assert (other / ".local/share/lynceus/.venv").is_dir()
     assert not (box.tmp / "home/.config/lynceus").exists()
+
+
+@pytest.mark.parametrize("purge", [[], ["--purge"]], ids=["", "purge"])
+@pytest.mark.parametrize("script", ["install.sh", "uninstall.sh"])
+def test_roots_home_in_other_letters_is_not_roots_home(box, script, purge):
+    box.user_install()  # the sandbox's ROOT_HOME is <tmp>/home
+    other = box.tmp / "HOME"
+    (other / ".local/share/lynceus/.venv").mkdir(parents=True)
+    (other / ".config/lynceus").mkdir(parents=True)
+    before = box.snapshot()
+    start = () if script == "uninstall.sh" else ("--uninstall",)
+    r = box.run(*start, "--user", *purge, script=box.install_sh.parent / script,
+                env_extra={"HOME": str(other), "BASHOPTS": "nocasematch"})
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert box.snapshot() == before
+
+
+@pytest.mark.parametrize("closed", ["", ".venv", ".venv/bin"], ids=["data", "venv", "bin"])
+def test_a_real_user_install_reuses_a_venv_it_cannot_list(open_box, closed):
+    box = _installable(open_box)
+    venv = box.tmp / "home/.local/share/lynceus/.venv"
+    (venv / "bin").mkdir(parents=True)
+    _stub(venv / "bin/pip", '[[ "$1" != show ]]\n')
+    if os.geteuid() == 0:
+        _give(box.tmp / "home", _ACCOUNT)
+    folder = venv.parent / closed
+    folder.chmod(0o311)  # can be passed through, not listed
+    try:
+        if os.geteuid() == 0:
+            r = _as_account(box, "--user")
+        else:
+            box.user(uid=os.geteuid())
+            r = box.run("--user", script=box.install_sh)
+    finally:
+        folder.chmod(0o755)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"Reusing existing venv at {venv}" in r.stdout
+    assert "Cannot see inside" not in r.stdout and "A real run" not in r.stdout
+
+
+@pytest.mark.parametrize("script", ["install.sh", "uninstall.sh"])
+def test_an_option_in_other_letters_stays_unknown(box, script):
+    box.install()
+    r = box.run("--SYSTEM", "--DRY-RUN", script=box.install_sh.parent / script,
+                env_extra={"BASHOPTS": "nocasematch"})
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "Unknown option: --SYSTEM" in r.stderr

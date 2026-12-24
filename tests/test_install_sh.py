@@ -987,33 +987,6 @@ def test_install_sh_system_dry_run_prints_new_hint_block():
     assert "docs/DEPLOYMENT.md" in out
 
 
-@_NEEDS_BASH
-@pytest.mark.parametrize("old_installed", [True, False])
-def test_install_sh_removes_the_old_lynceus_distribution_first(tmp_path, old_installed):
-    """The distribution was renamed lynceus -> lynceus-warden. Installed side
-    by side, both own the same files, and removing either deletes the other's
-    code (measured 2026-12-14: `import lynceus` failed). So an existing venv
-    holding the old name has it uninstalled before the new one goes in."""
-    sandbox_home = tmp_path / "home"
-    venv_bin = sandbox_home / ".local" / "share" / "lynceus" / ".venv" / "bin"
-    venv_bin.mkdir(parents=True)
-    fake_pip = venv_bin / "pip"
-    # `pip show -q lynceus` is the probe; everything else is a no-op.
-    fake_pip.write_text(
-        "#!/bin/sh\n"
-        f'if [ "$1" = show ]; then exit {0 if old_installed else 1}; fi\n'
-        "exit 0\n"
-    )
-    fake_pip.chmod(0o755)
-    env = {"HOME": str(sandbox_home)}
-    if "VIRTUAL_ENV" in os.environ:
-        env["VIRTUAL_ENV"] = ""
-    r = _run(["--user", "--dry-run"], env_extra=env)
-    assert r.returncode == 0, f"stderr:\n{r.stderr}\nstdout:\n{r.stdout}"
-    out = r.stdout + r.stderr
-    assert ("uninstall -y lynceus" in out) is old_installed, out
-
-
 # ---- --uninstall --system for real, in a throwaway root -------------------
 #
 # The scripts under test are copies whose absolute paths point into tmp_path,
@@ -1033,6 +1006,8 @@ _SYSTEM_PATHS = (
     "/etc",
     "/var/lib",
     "/var/log",
+    "/usr/local",
+    "/var",
 )
 _DATA_FOLDERS = ("etc/lynceus", "var/lib/lynceus", "var/log/lynceus")
 
@@ -1915,3 +1890,43 @@ def test_manual_steps_use_the_same_owner_and_mode_for_etc_lynceus_as_install_sh(
             elif words[0] == "chmod":
                 assert mode in words, shown
     assert set(created) == {folder, "/var/lib/lynceus", f"{folder}/lynceus.yaml"}
+
+
+@pytest.mark.parametrize("old_installed", [True, False])
+def test_install_sh_removes_the_old_lynceus_distribution_first(sandbox, old_installed):
+    """The distribution was renamed lynceus -> lynceus-warden. Installed side
+    by side, both own the same files, and removing either deletes the other's
+    code (measured 2026-12-14: `import lynceus` failed). So an existing venv
+    holding the old name has it uninstalled before the new one goes in."""
+    sandbox.user(uid=1000)
+    asked = sandbox.tmp / "pip-calls"
+    _stub(sandbox.bin / "python3", "exit 0\n")  # the pre-flight checks
+    pip = sandbox.tmp / "home/.local/share/lynceus/.venv/bin/pip"
+    pip.parent.mkdir(parents=True)
+    # `pip show -q lynceus` is the probe; everything else is a no-op.
+    _stub(pip, f'echo "$*" >> "{asked}"\n[[ "$1" != show ]] || exit {0 if old_installed else 1}\n')
+    r = sandbox.run("--user", script=sandbox.install_sh)
+    assert r.returncode == 0, r.stdout + r.stderr
+    calls = asked.read_text().splitlines()
+    assert ("uninstall -y lynceus" in calls) is old_installed, calls
+    if old_installed:
+        assert calls.index("uninstall -y lynceus") < len(calls) - 1  # then the install
+
+
+@pytest.mark.parametrize("scope", ["--user", "--system"])
+def test_a_dry_run_starts_no_program_from_the_venv(sandbox, scope):
+    sandbox.user(uid=1000 if scope == "--user" else 0)
+    started = sandbox.tmp / "started"
+    venv = (
+        sandbox.tmp / "home/.local/share/lynceus/.venv"
+        if scope == "--user"
+        else sandbox.root / "opt/lynceus/.venv"
+    )
+    (venv / "bin").mkdir(parents=True)
+    _stub(venv / "bin/pip", f'echo "$*" >> "{started}"\n')
+    r = sandbox.run(scope, "--dry-run", script=sandbox.install_sh)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not started.exists()
+    assert "A real run removes an old 'lynceus' distribution from this venv if there is one." in (
+        r.stdout
+    )

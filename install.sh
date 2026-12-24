@@ -42,10 +42,11 @@ fi
 set -euo pipefail
 # A start file named by BASH_ENV may have changed it.
 IFS=$' \t\n'
-# Inherited, these would change where cd goes and how deep functions may call.
-# Every variable read here is set here first, except HOME and PATH, which are
-# the caller's.
+# Inherited, these would change where cd goes, how deep functions may call and,
+# from BASHOPTS, whether == ignores case. Every variable read here is set here
+# first, except HOME and PATH, which are the caller's.
 unset CDPATH FUNCNEST
+shopt -u nocasematch
 
 # $0, not BASH_SOURCE: a BASH_SOURCE in the environment replaces bash's own.
 SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
@@ -462,7 +463,8 @@ prefix_unseen() { cannot_reach /opt || cannot_see_into "$SYSTEM_PREFIX"; }
 # A dry run by an ordinary user: name the folders it cannot look into.
 note_unseen() {
     local folder
-    for folder in /opt /etc /etc/systemd/system /usr/local/bin /var/lib /var/log; do
+    for folder in /opt /etc /etc/systemd /etc/systemd/system /usr/local /usr/local/bin \
+                  /var /var/lib /var/log; do
         if cannot_reach "$folder"; then
             log "Cannot see inside $folder, so this plan may leave out what is there."
         fi
@@ -484,8 +486,9 @@ create_or_update_venv() {
     if [[ "$SCOPE" == user ]]; then
         top="$HOME"
     fi
-    if cannot_reach "${venv%/*/*}" || cannot_see_into "${venv%/*}" \
-       || cannot_see_into "$venv" || cannot_see_into "$venv/bin"; then
+    # Only a dry run guesses. A real run does what it finds.
+    if [[ "$DRY_RUN" -eq 1 ]] && { cannot_reach "${venv%/*/*}" || cannot_see_into "${venv%/*}" \
+       || cannot_see_into "$venv" || cannot_see_into "$venv/bin"; }; then
         log "Cannot see inside $venv or a folder above it. A real run reuses a venv that is there if it has bin/pip, and removes an old 'lynceus' distribution from it. Otherwise it rebuilds the venv:"
         run python3 -m venv "$venv"
     elif [[ -d "$venv" && -x "$venv/bin/pip" ]]; then
@@ -520,7 +523,12 @@ create_or_update_venv() {
     # Installed side by side, both would own the same lynceus/ files and
     # removing either later would delete the other's code, so an existing
     # install under the old name goes first. Config and data are untouched.
-    if [[ -x "$venv/bin/pip" ]] && "$venv/bin/pip" show -q lynceus >/dev/null 2>&1; then
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        # A dry run starts nothing from the venv, so it cannot ask.
+        if [[ -e "$venv/bin/pip" ]]; then
+            log "A real run removes an old 'lynceus' distribution from this venv if there is one."
+        fi
+    elif [[ -x "$venv/bin/pip" ]] && "$venv/bin/pip" show -q lynceus >/dev/null 2>&1; then
         log "Removing the old 'lynceus' distribution (now 'lynceus-warden')"
         run "$venv/bin/pip" uninstall -y lynceus
     fi
