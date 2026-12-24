@@ -52,8 +52,8 @@ def test_taken_record_id_skips_only_that_entry_twice_in_a_row(tmp_path, caplog):
         holder = _query(tmp_path, f"SELECT id FROM watchlist WHERE pattern = '{_FIRST}'")[0][0]
         warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
         assert warnings == [
-            f"skipping entry mac/{_CLASH}: argus_record_id 'rec-made-up' already belongs to "
-            f"watchlist row {holder} (mac/{_FIRST}); nothing from this entry was saved"
+            f"skipping entry mac/{_CLASH!r}: argus_record_id 'rec-made-up' already belongs to "
+            f"watchlist row {holder} (mac/{_FIRST!r}); nothing from this entry was saved"
         ]
         assert "Seed complete" not in caplog.text
         assert "upserted metadata for mac/" + _CLASH not in caplog.text
@@ -95,3 +95,26 @@ def test_entry_skipped_for_another_reason_keeps_exit_zero(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     assert _run(tmp_path, [_entry(_FIRST, severity="made-up"), _entry(_LAST)]) == 0
     assert caplog.records[-1].getMessage() == "Seed complete: 1 inserted, 1 skipped"
+
+
+def test_warning_names_the_holder_among_rows_with_metadata(tmp_path, caplog):
+    before, after = "02:00:5e:00:00:04", "02:00:5e:00:00:05"
+    entries = [
+        _entry(before, "rec-before"),
+        _entry(_FIRST, "rec-made-up"),
+        _entry(after, "rec-after"),
+        _entry(_CLASH, "rec-made-up"),
+    ]
+    assert _run(tmp_path, entries) == 1
+    holder = _query(tmp_path, f"SELECT id FROM watchlist WHERE pattern = '{_FIRST}'")[0][0]
+    assert f"watchlist row {holder} (mac/{_FIRST!r})" in caplog.text
+
+
+def test_line_breaks_in_patterns_stay_on_one_line(tmp_path, caplog):
+    def ssid(name):
+        return {**_entry(name, "rec-made-up"), "pattern_type": "ssid"}
+
+    assert _run(tmp_path, [ssid("made\nup"), ssid("other\nname")]) == 1
+    [message] = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert "\n" not in message
+    assert repr("made\nup") in message and repr("other\nname") in message

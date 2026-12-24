@@ -933,7 +933,7 @@ def _warn_operator_preserved(candidate: _Candidate, operator_wl: dict) -> None:
 
 
 def _other_record(md: dict | sqlite3.Row | None, argus_id: str) -> str | None:
-    """The other Argus record a row's metadata ``md`` names, or None.
+    """The other argus_record_id a row's metadata ``md`` holds, or None.
 
     None also for the operator's rows: no metadata, or the seeder's made-up
     ``yaml-`` id.
@@ -941,15 +941,16 @@ def _other_record(md: dict | sqlite3.Row | None, argus_id: str) -> str | None:
     if md is None:
         return None
     stored = md["argus_record_id"]
-    if stored == argus_id or stored.startswith("yaml-"):
+    # str(): a YAML seed file can store an id that is not text.
+    if stored == argus_id or str(stored).startswith("yaml-"):
         return None
     return stored
 
 
 def _warn_pattern_taken(candidate: _Candidate, stored_wl: dict, stored_id: str) -> None:
     logger.warning(
-        "argus import: %s %s: another Argus record has this pattern (stored "
-        "argus_record_id=%s, severity %r). This record (argus_record_id=%s, "
+        "argus import: %s %r: a row with another argus_record_id has this pattern "
+        "(stored argus_record_id=%r, severity %r). This record (argus_record_id=%r, "
         "severity %r) was not stored; the stored row is unchanged.",
         stored_wl["pattern_type"],
         stored_wl["pattern"],

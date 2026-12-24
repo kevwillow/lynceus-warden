@@ -40,9 +40,9 @@ def _stored(db):
 
 def _expected(kept, declined):
     return (
-        f"argus import: mac {_MAC}: another Argus record has this pattern "
-        f"(stored argus_record_id=rec-old, severity {kept!r}). This record "
-        f"(argus_record_id=rec-new, severity {declined!r}) was not stored; "
+        f"argus import: mac {_MAC!r}: a row with another argus_record_id has this "
+        f"pattern (stored argus_record_id='rec-old', severity {kept!r}). This record "
+        f"(argus_record_id='rec-new', severity {declined!r}) was not stored; "
         "the stored row is unchanged."
     )
 
@@ -92,3 +92,33 @@ def test_operators_entry_keeps_the_operator_text(tmp_path, db, caplog, record_id
         "are preserved and no Argus metadata is attached. This re-reports "
         "every import until the operator resolves the disagreement."
     ]
+
+
+def test_stored_id_that_is_not_text_does_not_fail_the_row(tmp_path, db, caplog):
+    db.add_watchlist(
+        pattern=_MAC,
+        pattern_type="mac",
+        severity="med",
+        metadata={"argus_record_id": b"made-up", "device_category": "tracker"},
+    )
+    report = import_csv(db, _csv(tmp_path, "rec-new", "alpr"), OverrideConfig())
+    assert (report.errors, report.dropped_peer_collision) == (0, 1)
+    assert "stored argus_record_id=b'made-up'" in _warnings(caplog)[0]
+
+
+def test_line_breaks_in_values_stay_on_one_line(tmp_path, db, caplog):
+    pattern = "made\nup"
+
+    def csv_for(record_id):
+        return _write_csv(
+            tmp_path / "wl.csv",
+            [_row(argus_record_id=record_id, identifier=pattern, identifier_type="ssid_exact")],
+        )
+
+    import_csv(db, csv_for("old\nid"), OverrideConfig())
+    caplog.clear()
+    import_csv(db, csv_for("new\nid"), OverrideConfig())
+    [message] = _warnings(caplog)
+    assert "\n" not in message
+    for value in (pattern, "old\nid", "new\nid"):
+        assert repr(value) in message

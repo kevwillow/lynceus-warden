@@ -159,3 +159,35 @@ def test_fields_that_match_but_lack_a_required_one_are_still_refused(tmp_path, m
     with pytest.raises(ValueError, match=missing):
         db.upsert_metadata(watchlist_id, fields)
     db.close()
+
+
+def test_unchanged_call_returns_the_metadata_id(tmp_path):
+    db = Database(str(tmp_path / "t.db"))
+    db.add_watchlist(pattern=_MAC, pattern_type="mac", severity="low")
+    watchlist_id, _ = db.add_watchlist(
+        pattern="02:00:5e:00:00:0b", pattern_type="mac", severity="low"
+    )
+    metadata_id = db.upsert_metadata(watchlist_id, _fields(1))
+    assert metadata_id != watchlist_id
+    assert db.upsert_metadata(watchlist_id, _fields(1)) == metadata_id
+    db.close()
+
+
+def test_another_threads_unfinished_write_is_not_taken_as_stored(tmp_path):
+    db = Database(str(tmp_path / "t.db"))
+    watchlist_id, _ = db.add_watchlist(pattern=_MAC, pattern_type="mac", severity="low")
+    writer = threading.Thread(target=db.upsert_metadata, args=(watchlist_id, _fields(1)))
+    with pytest.raises(RuntimeError, match="made-up failure"):
+        with db.unit() as conn:
+            conn.execute(
+                "INSERT INTO watchlist_metadata(watchlist_id, argus_record_id, device_category) "
+                "VALUES (?, ?, ?)",
+                (watchlist_id, "rec-1", "tracker"),
+            )
+            writer.start()
+            writer.join(timeout=0.5)
+            raise RuntimeError("made-up failure")
+    writer.join(timeout=30)
+    # The unit rolled back, so only the other thread's own write can be here.
+    assert db.get_metadata_by_watchlist_id(watchlist_id)["argus_record_id"] == "rec-1"
+    db.close()

@@ -273,8 +273,8 @@ def seed_from_yaml(
             if holder is None:
                 raise
             logger.warning(
-                "skipping entry %s/%s: argus_record_id %r already belongs to "
-                "watchlist row %d (%s/%s); nothing from this entry was saved",
+                "skipping entry %s/%r: argus_record_id %r already belongs to "
+                "watchlist row %d (%s/%r); nothing from this entry was saved",
                 pattern_type,
                 pattern,
                 record_id,

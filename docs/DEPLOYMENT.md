@@ -241,8 +241,9 @@ rework). The report's `dropped_peer_collision` and
 shapes the importer gates at per-row dispatch; see
 [`ARGUS_DEDUP_SHAPES.md`](ARGUS_DEDUP_SHAPES.md) for the bucket
 inventory. `dropped_peer_collision` also counts a record whose pattern is
-already stored under a different `argus_record_id`: it is not stored, the
-stored row is left as it is, and a WARNING names both ids.
+already stored under a different `argus_record_id` (not the seeder's own
+`yaml-` ids): it is not stored, the stored row is left as it is, and a WARNING
+names both ids.
 
 **Explanation:** The bundled watchlist that `lynceus-setup` imported
 is a point-in-time snapshot. `--from-github` pulls the latest tagged
