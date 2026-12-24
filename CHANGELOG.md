@@ -132,8 +132,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   most, however often systemd starts Lynceus again. It says whether Kismet was
   unreachable or refused the API key, and a later start says when Kismet is back.
   If Kismet needs long to start after a boot, you can get both.
-- **`lynceus-setup --reconfigure` keeps what you have.** Each question, in the
-  terminal and with `--web`, starts from your current config, so Enter keeps it.
+- **`lynceus-setup --reconfigure` keeps what you have.** Each question
+  about `lynceus.yaml`, in the terminal and with `--web`, starts from what the
+  file holds, so Enter keeps it.
   Before, it offered the defaults, which replaced the Kismet address and dropped
   ntfy, and the terminal setup turned the heartbeat off. Type `off` at the ntfy
   address to turn ntfy off. A new Kismet address does not get the stored API key,
