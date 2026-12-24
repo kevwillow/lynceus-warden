@@ -70,10 +70,10 @@ def _server(reply):
         listener.close()
 
 
-def _endless(head: bytes):
+def _endless(head: bytes, pause: float = 0):
     def reply(conn, stop):
         conn.sendall(head)
-        while not stop.is_set():
+        while not stop.wait(pause):
             conn.sendall(b" " * 65536)
 
     return reply
@@ -125,11 +125,15 @@ def short_deadlines(monkeypatch):
     monkeypatch.setattr(kismet, "KISMET_SMALL_DEADLINE_SECONDS", 1.0, raising=False)
 
 
+# The pause keeps the body small enough to fail, not run out of memory, without a deadline.
+ENDLESS = _endless(_head(), pause=0.001)
+
+
 @pytest.mark.parametrize("name", CALLS)
 @pytest.mark.parametrize(
     "reply",
     [
-        _endless(_head()),
+        ENDLESS,
         _one_byte_at_a_time(_head(), 0.03),
         _one_byte_at_a_time(b"HTTP/1.1 200 OK\r\nX-Slow: ", 0.03),
     ],
@@ -140,9 +144,17 @@ def test_a_reply_that_never_ends_is_given_up(name, reply, short_deadlines, monke
     monkeypatch.setattr(kismet, "KISMET_REPLY_MAX_BYTES", 10**12)
     monkeypatch.setattr(kismet, "KISMET_SMALL_REPLY_MAX_BYTES", 10**12, raising=False)
     with _server(reply) as (url, _):
-        outcome, took = _finish(lambda: CALLS[name](KismetClient(url, timeout=0.15)))
+        client = KismetClient(url, timeout=0.15)
+        if reply is ENDLESS:
+            # On a busy machine the server can pause for longer than 0.15 s. A higher
+            # ``timeout`` would raise the deadline too, so only the wait is changed.
+            get = client._session.get
+            monkeypatch.setattr(
+                client._session, "get", lambda url, **kw: get(url, **{**kw, "timeout": HUNG_AFTER})
+            )
+        outcome, took = _finish(lambda: CALLS[name](client))
     assert "total deadline" in _error_text(name, outcome)
-    assert took < 6  # the endless body takes over 3 s to give up on a busy machine
+    assert took < 6  # not a tight limit: a busy machine can hold the test up
 
 
 def test_giving_up_shuts_the_body_read_down(short_deadlines):
