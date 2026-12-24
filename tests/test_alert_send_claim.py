@@ -14,6 +14,7 @@ import subprocess
 import sys
 import textwrap
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -27,6 +28,7 @@ from lynceus.poller import (
     NOTIFY_MAX_ATTEMPTS,
     RACE_INTERCEPT_LOG_PREFIX,
     _deliver_watchful_escalation,
+    _retry_watchful_escalation,
     process_observation,
     retry_undelivered_alerts,
     send_undelivered_summary,
@@ -201,6 +203,81 @@ def test_a_watchful_escalation_being_sent_is_not_sent_again(path, db):
     assert _rows(db) == [(True, 1)]
 
 
+@pytest.mark.parametrize("site", ["sweep", "escalation"])
+def test_a_row_read_before_the_other_thread_finished_is_not_sent_again(
+    path, db, monkeypatch, site
+):
+    """The alert is free again by then, so only the attempt counter stops it."""
+    if site == "sweep":
+        _failed_alert(db)
+        read, work = "list_retryable_alerts", _sweep
+    else:
+        _escalation(db, attempts=1)
+        read = "get_recent_alert_for_rule_and_mac"
+        entry = SimpleNamespace(escalated_at=T0, mac=MAC)
+
+        def work(d, n):
+            _retry_watchful_escalation(d, n, entry, T0 + 7200)
+
+    mine, other = Ntfy(hold=True), Ntfy()
+    mine.release.set()  # the first thread does not wait, it only reports its send
+    real = getattr(db, read)
+
+    def read_then_let_the_other_thread_finish(*args, **kwargs):
+        found = real(*args, **kwargs)
+        with _Sending(path, work, mine):
+            pass
+        return found
+
+    monkeypatch.setattr(db, read, read_then_let_the_other_thread_finish)
+    work(db, other)
+    assert (len(mine.sent), len(other.sent)) == (1, 0)
+    assert _rows(db) == [(True, 2)]
+
+
+def test_who_finds_it_taken_leaves_it_taken_and_goes_on_to_the_next_row(path, db):
+    _failed_alert(db)
+    _failed_alert(db)
+    mine, second, third = Ntfy(hold=True), Ntfy(), Ntfy()
+    with _Sending(path, _sweep, mine):
+        _sweep(db, second)
+        assert len(second.sent) == 1, "it stopped instead of going on to the next row"
+        _sweep(db, third)
+        assert third.sent == [], "the second thread gave back the first one's alert"
+
+
+def test_who_finds_it_taken_goes_on_to_the_next_hit(path, db, monkeypatch):
+    two = Ruleset(
+        rules=[
+            Rule(name=name, rule_type="watchlist_mac", severity="high")
+            for name in ("watchlisted mac", "also watched")
+        ]
+    )
+    monkeypatch.setitem(globals(), "RULESET", two)
+    _failed_alert(db)
+    mine, other = Ntfy(hold=True), Ntfy()
+    with _Sending(path, _observe, mine):
+        _observe(db, other, T0 + 1)
+        assert len(other.sent) == 1
+
+
+def test_an_alert_is_still_taken_while_it_is_being_marked(path, db, monkeypatch):
+    mine, other = Ntfy(), Ntfy()
+    real = db.mark_alert_notified
+
+    def mark_after_the_other_thread_has_looked(*args, **kwargs):
+        second = Database(path)
+        try:
+            _observe(second, other, T0 + 1)
+        finally:
+            second.close()
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(db, "mark_alert_notified", mark_after_the_other_thread_has_looked)
+    _observe(db, mine)
+    assert (len(mine.sent), len(other.sent)) == (1, 0)
+
+
 def test_a_send_that_fails_is_tried_again_as_before(path, db):
     """The same attempts, and 4 in all."""
     mine, other = Ntfy(ok=False, hold=True), Ntfy(ok=False)
@@ -236,6 +313,20 @@ def test_two_spellings_of_one_file_are_one_database(path, db, tmp_path):
     with _Sending(str(tmp_path / "link.db"), _sweep, mine):
         _sweep(db, other)
     assert other.sent == []
+
+
+def test_a_working_folder_deleted_later_does_not_stop_a_send(path, tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    relative = Database("../t.db")
+    try:
+        work.rmdir()
+        n = Ntfy()
+        _observe(relative, n)
+        assert len(n.sent) == 1
+    finally:
+        relative.close()
 
 
 # --- it is always given back ---------------------------------------------------
@@ -338,7 +429,21 @@ def test_a_send_that_ends_during_the_summary_query_is_not_counted(path, db, monk
         sending.thread.join(0.5)
         return found
 
+    lock = poller._SENDING_LOCK
+
+    class LetTheSendEndOnRelease:
+        """When the summary lets go of the lock, the send ends before it goes on."""
+
+        def __enter__(self):
+            lock.acquire()
+
+        def __exit__(self, *exc):
+            lock.release()
+            if threading.current_thread() is threading.main_thread():
+                sending.thread.join(10)
+
     monkeypatch.setattr(db, "summarise_unpushed_alerts", query_then_let_the_send_end)
+    monkeypatch.setattr(poller, "_SENDING_LOCK", LetTheSendEndOnRelease())
     with sending:
         _summarise(db, ntfy, now)
     assert ntfy.calls == []

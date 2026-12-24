@@ -792,6 +792,9 @@ class Database:
         # admin-time, before traffic, and deliberately out of scope here.
         # Between processes, both take `_upgrade_lock`.
         self._path = path
+        #: The same for every ``Database`` this process has open on one file.
+        #: Worked out once: later it can fail, on a deleted working folder.
+        self.file_key = f":memory:{id(self)}" if path == ":memory:" else os.path.realpath(path)
         self._lock = threading.RLock()
         self._txn_depth = 0
         self._conn = sqlite3.connect(
@@ -2872,13 +2875,6 @@ class Database:
                 "UPDATE alerts SET notified_at = ? WHERE id = ?",
                 (int(now_ts), int(alert_id)),
             )
-
-    @property
-    def file_key(self) -> str:
-        """The same for every ``Database`` this process has open on one file."""
-        if self._path == ":memory:":
-            return f":memory:{id(self)}"
-        return os.path.realpath(self._path)
 
     def record_alert_notify_attempt(
         self, alert_id: int, *, expected_attempts: int | None = None
