@@ -11,9 +11,38 @@
 # Like install.sh, this is intentionally self-contained and OFFLINE,
 # no network access of any kind.
 
-set -euo pipefail
+# Functions exported by the calling shell would stand in for the programs and
+# builtins used here, so all are dropped before anything else runs. In POSIX
+# mode bash finds unset before a function of that name, and an assignment
+# cannot be replaced by a function.
+POSIXLY_CORRECT=1
+unset -f unset builtin declare read
+unset POSIXLY_CORRECT
+# Read without < <( ) or <<<, which need /dev/fd or a file in /tmp.
+list="$(declare -F)"
+while [[ -n "$list" ]]; do
+    line="${list%%$'\n'*}"
+    list="${list#"$line"}"
+    list="${list#$'\n'}"
+    builtin unset -f -- "${line#declare -f* }"
+done
+unset list line
+if [[ -n "$(declare -F)" ]]; then
+    echo "Could not drop the functions defined in this shell. Nothing was changed." >&2
+    exit 1
+fi
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+set -euo pipefail
+# A start file named by BASH_ENV may have changed it.
+IFS=$' \t\n'
+# Inherited, these would change where cd goes, how deep functions may call and,
+# from BASHOPTS, whether == ignores case. Every variable read here is set here
+# first, except HOME and PATH, which are the caller's.
+unset CDPATH FUNCNEST
+shopt -u nocasematch
+
+# $0, not BASH_SOURCE: a BASH_SOURCE in the environment replaces bash's own.
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
 INSTALL_SH="$SCRIPT_DIR/install.sh"
 
 USER_VENV_MARKER="$HOME/.local/share/lynceus/.venv"
@@ -41,6 +70,9 @@ If both markers are present, refuses to guess and asks the operator
 to pass --user or --system explicitly. If neither is present, prints
 where it looked and points at `./install.sh --uninstall --user|--system`
 for non-standard installs.
+
+Root removes a --user install from its own home only. With another HOME it
+stops, removes nothing and says how to run it as that account.
 
 Options:
   --user        Force the per-user uninstall path.
@@ -98,6 +130,24 @@ if [[ -z "$SCOPE" ]]; then
     [[ -d "$SYSTEM_VENV_MARKER" ]] && system_present=1
     system_found="$SYSTEM_VENV_MARKER"
 
+    # Without root a closed /opt or /opt/lynceus hides the venv. Say so.
+    hidden=""
+    if [[ -d /opt && ! -x /opt ]]; then
+        hidden=/opt
+    elif [[ -d /opt/lynceus && ! -x /opt/lynceus ]]; then
+        hidden=/opt/lynceus
+    fi
+    if [[ -n "$hidden" ]]; then
+        err "Cannot see inside $hidden, so it was not checked for a system install."
+        if [[ "$user_present" -eq 1 ]]; then
+            err "Run as root, this looks inside, and asks which one when both are there."
+        else
+            err "Nothing was removed. Run with sudo, which looks inside, or pass --system"
+            err "(with --dry-run for a preview)."
+            exit 2
+        fi
+    fi
+
     # As root, what an uninstall left behind counts too: the venv goes first,
     # and without this the next run would take the user install instead. The
     # data folders may have been kept on purpose, so they never choose
@@ -134,8 +184,8 @@ if [[ -z "$SCOPE" ]]; then
             err "  $path"
         done
         err ""
-        err "Nothing was removed. Re-run with --system to work on them. For a user"
-        err "install in another account's home, use --user with HOME set to it."
+        err "Nothing was removed. Re-run with --system to work on them. For another"
+        err "account's user install, run uninstall.sh --user as that account."
         exit 2
     fi
 

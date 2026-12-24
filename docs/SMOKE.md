@@ -111,7 +111,7 @@ sudo -u lynceus sqlite3 /var/lib/lynceus/lynceus.db \
 **Expected:** at least one row for `pattern_type = 'oui'` (from `--threat-ouis`). If you ran `--ble-uuids` you'll also see a row for `pattern_type = 'uuid'`.
 
 **Troubleshoot:**
-- Seed step skipped during install. Re-run `lynceus-seed-watchlist --db /var/lib/lynceus/lynceus.db --threat-ouis --ble-uuids`.
+- Seed step skipped during install. Re-run `sudo -u lynceus lynceus-seed-watchlist --db /var/lib/lynceus/lynceus.db --threat-ouis --ble-uuids`.
 - Wrong DB path. Confirm the seed CLI and the lynceus service point at the same file (`grep db_path /etc/lynceus/lynceus.yaml`).
 
 ## 6. Test rule fires

@@ -45,6 +45,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `install.sh` and `uninstall.sh` no longer use functions defined in the calling
+  shell, or `EUID`, `BASH_SOURCE`, `CDPATH`, `FUNCNEST` and the `nocasematch`
+  option from its environment, and need no `/dev/fd`.
+- A venv left without `bin/pip` by a stopped install is rebuilt by the next one;
+  other files in the folder stay, and modules added by hand have to be installed
+  again. Behind a link, the message names the folder to remove.
+- A dry run without root says which folders it cannot see into, and when `/proc`
+  hides other accounts' processes. A dry run no longer starts `pip` from the
+  venv.
+- `deploy/README.md` and `deploy/lynceus-ui.service` no longer call the web page
+  read-only.
 - **Settings on a phone with larger text.** The page no longer scrolls sideways at 150% and 200% text.
 - **`lynceus-bootstrap-kismet` no longer waits on gpg for ever.** gpg is stopped after 60 seconds with a message, and its temporary folder is also removed on SIGTERM and Ctrl+C.
 - **Docs.** Corrected what is said about web UI passwords, Kismet failure notices and retries, and what the daemon's memory limit holds.
@@ -196,6 +207,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- `install.sh --system` gives `/var/lib/lynceus` mode 0750, on an update too; a
+  stricter mode stays. Accounts outside the `lynceus` group can no longer read
+  what is in it.
+- Only one install or uninstall of a scope runs at a time; a second one says so,
+  changes nothing and exits non-zero. An uninstall that cannot make its lock
+  says so and goes on.
+- Run as root, a `--user` uninstall works in root's own home only. Root can no
+  longer uninstall for another account by setting `HOME`: it says to run it as
+  that account, with the command where it can tell which.
+- A system install no longer takes the caller's umask for `/opt/lynceus` and
+  `/var/log/lynceus`.
 - **CI installs Python packages only from hash-pinned lock files**
   (`.github/requirements/`), so a tampered package on PyPI fails the CI
   install instead of running in it. The weekly drift check still resolves

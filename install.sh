@@ -18,9 +18,46 @@
 # We do not ship a curl|bash one-liner, that contradicts the project's
 # threat model.
 
-set -euo pipefail
+# Functions exported by the calling shell would stand in for the programs and
+# builtins used here, so all are dropped before anything else runs. In POSIX
+# mode bash finds unset before a function of that name, and an assignment
+# cannot be replaced by a function.
+POSIXLY_CORRECT=1
+unset -f unset builtin declare read
+unset POSIXLY_CORRECT
+# Read without < <( ) or <<<, which need /dev/fd or a file in /tmp.
+list="$(declare -F)"
+while [[ -n "$list" ]]; do
+    line="${list%%$'\n'*}"
+    list="${list#"$line"}"
+    list="${list#$'\n'}"
+    builtin unset -f -- "${line#declare -f* }"
+done
+unset list line
+if [[ -n "$(declare -F)" ]]; then
+    echo "Could not drop the functions defined in this shell. Nothing was changed." >&2
+    exit 1
+fi
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+set -euo pipefail
+# A start file named by BASH_ENV may have changed it.
+IFS=$' \t\n'
+# Inherited, these would change where cd goes, how deep functions may call and,
+# from BASHOPTS, whether == ignores case. Every variable read here is set here
+# first, except HOME and PATH, which are the caller's.
+unset CDPATH FUNCNEST
+shopt -u nocasematch
+
+# $0, not BASH_SOURCE: a BASH_SOURCE in the environment replaces bash's own.
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+
+# Root's own home, from the account list: neither HOME nor the environment.
+ROOT_HOME=~root
+# Root in its own home goes by that name from here on: a link in HOME could
+# change between the check and a removal.
+if [[ "$(id -u)" -eq 0 && "$HOME" -ef "$ROOT_HOME" ]]; then
+    HOME="$ROOT_HOME"
+fi
 SYSTEMD_SRC_DIR="$SCRIPT_DIR/systemd"
 SYSTEMD_DEST_DIR="/etc/systemd/system"
 
@@ -32,6 +69,10 @@ USER_STATE_DIR="$HOME/.local/state/lynceus"
 SYSTEM_PREFIX="/opt/lynceus"
 SYSTEM_VENV="$SYSTEM_PREFIX/.venv"
 SYSTEM_BIN_DIR="/usr/local/bin"
+# One install or uninstall at a time. Neither file is in a folder --purge
+# removes, and both are readable by their owner only.
+SYSTEM_LOCK="/run/lynceus-install.lock"
+USER_LOCK="$HOME/.local/state/lynceus-install.lock"
 
 # Mirrors [project.scripts] in pyproject.toml. Any new entry point added
 # there must be appended here so the symlink layer keeps it on PATH.
@@ -90,6 +131,13 @@ Scopes (apply to BOTH install and uninstall):
                 /var/log/lynceus, copies the systemd units into
                 /etc/systemd/system, and runs daemon-reload. Does NOT
                 auto-enable the units. Requires systemd.
+
+Only one install or uninstall of a scope runs at a time. A second one says
+so, changes nothing and exits non-zero. A dry run is not held up. An uninstall
+that cannot make its lock says so and goes on.
+
+Root removes a --user install from its own home only. With another HOME it
+stops, removes nothing and says how to run it as that account.
 
 Options:
   --dry-run     Print every command that would have run, without
@@ -272,7 +320,156 @@ preflight() {
     fi
 }
 
+# --- one run at a time -----------------------------------------------------
+#
+# A $( ) is a copy of this shell and has the lock too. So each program in one,
+# from here on, is started with exec: it then ends the copy, lock and all.
+
+cannot_lock() {
+    if [[ "$ACTION" == uninstall ]]; then
+        # An uninstall must work on a full disk, so it goes on.
+        log "$1, so it was not checked whether another install or uninstall is running."
+        return 0
+    fi
+    err "$1. Nothing was changed."
+    exit 1
+}
+
+# Runs "$@" while holding the lock of the scope. The kernel drops the lock when
+# the script ends, however it ends.
+with_lock() {
+    # A dry run changes nothing, and a --system run without root is refused.
+    if [[ "$DRY_RUN" -eq 1 ]] || [[ "$SCOPE" == system && "$(id -u)" -ne 0 ]]; then
+        "$@"
+        return
+    fi
+    if ! command -v flock >/dev/null 2>&1; then
+        log "flock is not installed, so it was not checked whether another install or uninstall is running."
+        "$@"
+        return
+    fi
+    local lock="$SYSTEM_LOCK" status=0
+    if [[ "$SCOPE" == user ]]; then
+        lock="$USER_LOCK"
+        mkdir -p -- "${lock%/*}" 2>/dev/null || true
+    fi
+    if [[ ! -e "$lock" && ! -L "$lock" ]]; then
+        # noclobber creates the file only if it is new, and follows no link.
+        # Another run may create it first, which is fine.
+        ( umask 077; set -C; : > "$lock" ) 2>/dev/null || true
+    fi
+    if [[ -L "$lock" || ( -e "$lock" && ! -f "$lock" ) ]]; then
+        cannot_lock "$lock is not a plain file"
+        "$@"
+        return
+    fi
+    # For reading and writing: NFS locks only a file that is open for writing.
+    # umask 077 in case the file has gone since and is made again here.
+    local mask
+    mask="$(umask)"
+    umask 077
+    if ! { { :; } 9<>"$lock"; } 2>/dev/null; then
+        umask "$mask"
+        cannot_lock "Could not make or open the lock file $lock"
+        "$@"
+        return
+    fi
+    {
+        umask "$mask"
+        # No -E: BusyBox flock does not have it. 1 is a held lock.
+        flock -n 9 2>/dev/null || status=$?
+        if [[ "$status" -eq 1 ]]; then
+            err "Another Lynceus install or uninstall is running. Nothing was changed."
+            exit 1
+        elif [[ "$status" -ne 0 ]]; then
+            cannot_lock "Could not lock $lock"
+        fi
+        # So that no program started from here keeps the lock. Not followed
+        # by || or if: that would turn set -e off in all of "$@".
+        "$@" 9>&-
+    } 9<>"$lock"
+}
+
+# Only root can remove what the account that asked for it could not, so root
+# removes a --user install from its own home alone. Other accounts are not
+# checked: what they may remove is what they may remove by hand.
+refuse_another_home() {
+    # Not $EUID: bash keeps one that the environment already has.
+    if [[ "$(id -u)" -ne 0 || "$HOME" == "$ROOT_HOME" ]]; then
+        return 0
+    fi
+    local uid name again
+    uid="$(stat -L -c %u -- "$HOME" 2>/dev/null)" || uid=0
+    if [[ "$uid" -eq 0 ]]; then
+        err "Nothing was removed: $(quoted "$HOME") is not root's own home. Run this as the account that installed it."
+        exit 2
+    fi
+    name="$(stat -L -c %U -- "$HOME")"
+    if [[ "$name" == UNKNOWN ]]; then
+        # A number with no account. sudo -u refuses those.
+        again=(sudo setpriv --reuid="$uid" --regid="$(stat -L -c %g -- "$HOME")" --clear-groups)
+    else
+        again=(sudo -u "$name" -H)
+    fi
+    again+=(env "HOME=$HOME" "$SCRIPT_DIR/install.sh" --uninstall --user)
+    [[ "$PURGE" -eq 0 ]] || again+=(--purge)
+    [[ "$DRY_RUN" -eq 0 ]] || again+=(--dry-run)
+    err "Nothing was removed: $(quoted "$HOME") belongs to another account. Run this as that account:"
+    printf ' ' >&2
+    printf ' %q' "${again[@]}" >&2
+    printf '\n' >&2
+    exit 2
+}
+
+# True if a --user install, or anything it left, is there.
+user_install_found() {
+    [[ -d "$USER_VENV" || -d "$USER_CONFIG_DIR" || -d "$USER_DATA_DIR" \
+       || -d "$USER_STATE_DIR" || -L "$USER_BIN_DIR/lynceus" ]]
+}
+
+report_no_user_install() {
+    log "Uninstalling Lynceus (--user)"
+    log "No --user install found. Checked:"
+    log "  $USER_VENV"
+    log "  $USER_CONFIG_DIR"
+    log "  $USER_DATA_DIR"
+    log "  $USER_STATE_DIR"
+    log "  $USER_BIN_DIR/lynceus (symlink)"
+    log ""
+    log "If you installed system-wide, try: sudo $0 --uninstall --system"
+}
+
 # --- venv + symlink helpers -----------------------------------------------
+
+# True if $1, or a folder above it up to but not including $2, is a link.
+link_on_the_way() {
+    local path="$1"
+    while [[ -n "$path" && "$path" != "$2" ]]; do
+        if [[ -L "$path" ]]; then
+            return 0
+        fi
+        path="${path%/*}"
+    done
+    return 1
+}
+
+# True for a folder this user cannot list, so nothing can be said about what is
+# in it. Never true for root, so only a dry run can meet it in a --system plan.
+cannot_see_into() { [[ -d "$1" && ! ( -r "$1" && -x "$1" ) ]]; }
+# The same for a folder whose files are only looked up by name.
+cannot_reach() { [[ -d "$1" && ! -x "$1" ]]; }
+prefix_unseen() { cannot_reach /opt || cannot_see_into "$SYSTEM_PREFIX"; }
+
+# A dry run by an ordinary user: name the folders it cannot look into.
+note_unseen() {
+    local folder
+    for folder in /opt /etc /etc/systemd /etc/systemd/system /usr/local /usr/local/bin \
+                  /var /var/lib /var/log; do
+        if cannot_reach "$folder"; then
+            log "Cannot see inside $folder, so this plan may leave out what is there."
+        fi
+    done
+}
 
 create_or_update_venv() {
     local venv="$1"
@@ -284,8 +481,39 @@ create_or_update_venv() {
     # as User=lynceus crashes at import every start. A non-editable
     # install makes /opt/lynceus self-contained and independent of $HOME.
     local editable="${2:-0}"
-    if [[ -d "$venv" && -x "$venv/bin/pip" ]]; then
+    # Links above this folder are the machine's or the account's home itself.
+    local top=""
+    if [[ "$SCOPE" == user ]]; then
+        top="$HOME"
+    fi
+    # Only a dry run guesses. A real run does what it finds.
+    if [[ "$DRY_RUN" -eq 1 ]] && { cannot_reach "${venv%/*/*}" || cannot_see_into "${venv%/*}" \
+       || cannot_see_into "$venv" || cannot_see_into "$venv/bin"; }; then
+        log "Cannot see inside $venv or a folder above it. A real run reuses a venv that is there if it has bin/pip, and removes an old 'lynceus' distribution from it. Otherwise it rebuilds the venv:"
+        run python3 -m venv "$venv"
+    elif [[ -d "$venv" && -x "$venv/bin/pip" ]]; then
         log "Reusing existing venv at $venv"
+    elif [[ "$DRY_RUN" -eq 1 && ( -L "$venv/bin/pip" || ( -e "$venv/bin/pip" && ! -O "$venv/bin/pip" ) ) ]]; then
+        # There, but not for this account to run. Root may well be able to.
+        log "Cannot tell whether $venv/bin/pip can be run. A real run reuses a venv that has it, and otherwise rebuilds it."
+        run python3 -m venv "$venv"
+    elif [[ -d "$venv" ]] && link_on_the_way "$venv" "$top" \
+         && [[ -e "$venv/bin" || -e "$venv/lib" || -e "$venv/pyvenv.cfg" ]]; then
+        local why="$venv has no bin/pip and is reached through a link, so nothing in it is removed. Remove the folder $venv by hand, then run this again."
+        if [[ "$DRY_RUN" -eq 0 ]]; then
+            err "$why"
+            exit 1
+        fi
+        log "$why A real run stops here."
+    elif [[ -d "$venv" ]] && ! link_on_the_way "$venv" "$top"; then
+        # An install that was stopped halfway. pip is only put back into a venv
+        # that is not there, so its parts go first. The rest of the folder stays.
+        log "Rebuilding the venv at $venv, it has no bin/pip. Modules you added to it by hand have to be installed again."
+        local part
+        for part in bin include lib lib64 pyvenv.cfg; do
+            run rm -rf --one-file-system -- "$venv/$part"
+        done
+        run python3 -m venv "$venv"
     else
         log "Creating venv at $venv"
         run python3 -m venv "$venv"
@@ -295,7 +523,12 @@ create_or_update_venv() {
     # Installed side by side, both would own the same lynceus/ files and
     # removing either later would delete the other's code, so an existing
     # install under the old name goes first. Config and data are untouched.
-    if [[ -x "$venv/bin/pip" ]] && "$venv/bin/pip" show -q lynceus >/dev/null 2>&1; then
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        # A dry run starts nothing from the venv, so it cannot ask.
+        if [[ -e "$venv/bin/pip" ]]; then
+            log "A real run removes an old 'lynceus' distribution from this venv if there is one."
+        fi
+    elif [[ -x "$venv/bin/pip" ]] && "$venv/bin/pip" show -q lynceus >/dev/null 2>&1; then
         log "Removing the old 'lynceus' distribution (now 'lynceus-warden')"
         run "$venv/bin/pip" uninstall -y lynceus
     fi
@@ -359,14 +592,15 @@ quoted() { printf '%q' "$1"; }
 # Removes a command only when it is our link into the venv.
 remove_system_symlinks() {
     log "Removing $SYSTEM_BIN_DIR symlinks for: ${CONSOLE_SCRIPTS[*]}"
-    local script path
+    local script path target
     for script in "${CONSOLE_SCRIPTS[@]}"; do
         path="$SYSTEM_BIN_DIR/$script"
         if [[ -L "$path" ]]; then
-            if [[ "$(readlink -- "$path")" == "$SYSTEM_VENV/bin/$script" ]]; then
+            target="$(exec readlink -- "$path")" || target="?"
+            if [[ "$target" == "$SYSTEM_VENV/bin/$script" ]]; then
                 try_remove rm -f "$path"
             else
-                log "Leaving $path, a link to $(quoted "$(readlink -- "$path")"), not to the venv."
+                log "Leaving $path, a link to $(quoted "$target"), not to the venv."
             fi
         elif [[ -f "$path" ]]; then
             log "Leaving $path, it is not our link. If pip put it there, 'pip uninstall lynceus-warden' may be what you need."
@@ -417,6 +651,10 @@ live_processes() {
 # while a process of its account is left.
 require_stopped() {
     id -u lynceus >/dev/null 2>&1 || return 0
+    # With hidepid, pgrep finds no process of another account. Root sees all.
+    if [[ "$DRY_RUN" -eq 1 && -e /proc/self ]] && ! { read -r _ < /proc/1/status; } 2>/dev/null; then
+        log "/proc hides the processes of other accounts, so this dry run cannot tell whether Lynceus is running. A real run as root checks."
+    fi
     local unchecked=""
     if ! command -v pgrep >/dev/null 2>&1; then
         unchecked="pgrep is not installed"
@@ -428,7 +666,7 @@ require_stopped() {
         return 0
     fi
     local pids status=0 live="" found
-    pids="$(pgrep -u lynceus)" || status=$?
+    pids="$(exec pgrep -u lynceus)" || status=$?
     case "$status" in
         0)
             # shellcheck disable=SC2086  # one argument for each PID
@@ -453,7 +691,9 @@ require_stopped() {
 }
 
 remove_link() {
-    log "$1 is a link to $(quoted "$(readlink -- "$1")"). Removing the link, not what it points at."
+    local target
+    target="$(exec readlink -- "$1")" || target="?"
+    log "$1 is a link to $(quoted "$target"). Removing the link, not what it points at."
     try_remove rm -f "$1"
 }
 
@@ -474,6 +714,10 @@ remove_tree() {
 remove_prefix_if_empty() {
     if [[ -L "$SYSTEM_PREFIX" || ! -d "$SYSTEM_PREFIX" ]]; then
         remove_tree "$SYSTEM_PREFIX"  # a link, a file or nothing: no rm -rf
+        return 0
+    fi
+    if prefix_unseen; then
+        log "Cannot see inside $SYSTEM_PREFIX. A real run removes it only if it is empty once the venv is gone."
         return 0
     fi
     local entry found=()
@@ -609,15 +853,22 @@ install_user() {
 }
 
 install_system() {
-    if [[ "$DRY_RUN" -eq 0 && "$(id -u)" -ne 0 ]]; then
+    if [[ "$DRY_RUN" -eq 0 && "$(exec id -u)" -ne 0 ]]; then
         err "Use sudo for --system."
         exit 1
     fi
 
     log "Installing Lynceus (--system) from $SCRIPT_DIR"
+    # What is made here has the same modes whatever the caller's umask is.
+    umask 022
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        note_unseen
+    fi
 
     if [[ -d /etc/lynceus || -d /var/lib/lynceus || -d "$SYSTEM_VENV" ]]; then
         log "Already installed; updating."
+    elif prefix_unseen || cannot_reach /var/lib; then
+        log "Cannot see inside $SYSTEM_PREFIX or /var/lib, so it is not known whether this is an update."
     else
         log "Installing fresh."
     fi
@@ -640,7 +891,15 @@ install_system() {
 
     create_symlinks "$SYSTEM_VENV" "$SYSTEM_BIN_DIR"
 
-    run mkdir -p /etc/lynceus /var/lib/lynceus /var/log/lynceus
+    local data_is_new=0
+    [[ -e /var/lib/lynceus || -L /var/lib/lynceus ]] || data_is_new=1
+    run mkdir -p /etc/lynceus /var/log/lynceus
+    # Closed from the moment it is there.
+    local mask
+    mask="$(umask)"
+    umask 027
+    run mkdir -p /var/lib/lynceus
+    umask "$mask"
     # /etc/lynceus is root-owned but lynceus-group readable so the
     # daemon (User=lynceus) can traverse the directory to reach
     # lynceus.yaml. Without this 0750 grant, file-level perms on
@@ -649,6 +908,21 @@ install_system() {
     run chown root:lynceus /etc/lynceus
     run chmod 0750 /etc/lynceus
     run chown -R lynceus:lynceus /var/lib/lynceus /var/log/lynceus
+    # The data folder is closed to other users. On an update bits are only
+    # taken away, so a stricter mode the operator set stays.
+    if [[ -L /var/lib/lynceus ]]; then
+        local target mode
+        target="$(exec readlink -- /var/lib/lynceus)" || target="?"
+        mode="$(exec stat -L -c %a -- /var/lib/lynceus 2>/dev/null)" || mode="not known"
+        log "/var/lib/lynceus is a link to $(quoted "$target"). The mode of that folder is $mode and is not changed."
+        log "To close it to other users: sudo chmod g-w,o-rwx /var/lib/lynceus"
+    elif cannot_reach /var/lib; then
+        log "A real run gives a new data folder mode 0750, and takes group write and others' bits from an old one."
+    elif [[ "$data_is_new" -eq 1 ]]; then
+        run chmod 0750 /var/lib/lynceus
+    else
+        run chmod g-w,o-rwx /var/lib/lynceus
+    fi
 
     run install -m 0644 "$SYSTEMD_SRC_DIR/lynceus.service"         "$SYSTEMD_DEST_DIR/lynceus.service"
     run install -m 0644 "$SYSTEMD_SRC_DIR/lynceus-ui.service"      "$SYSTEMD_DEST_DIR/lynceus-ui.service"
@@ -668,23 +942,14 @@ install_system() {
 }
 
 uninstall_user() {
-    log "Uninstalling Lynceus (--user)"
-
     # If nothing's there at all, tell the operator clearly and exit 0
     # rather than silently doing a bunch of no-op rms. Most likely the
     # operator picked the wrong scope.
-    if [[ ! -d "$USER_VENV" && ! -d "$USER_CONFIG_DIR" && ! -d "$USER_DATA_DIR" \
-          && ! -d "$USER_STATE_DIR" && ! -L "$USER_BIN_DIR/lynceus" ]]; then
-        log "No --user install found. Checked:"
-        log "  $USER_VENV"
-        log "  $USER_CONFIG_DIR"
-        log "  $USER_DATA_DIR"
-        log "  $USER_STATE_DIR"
-        log "  $USER_BIN_DIR/lynceus (symlink)"
-        log ""
-        log "If you installed system-wide, try: sudo $0 --uninstall --system"
+    if ! user_install_found; then
+        report_no_user_install
         return 0
     fi
+    log "Uninstalling Lynceus (--user)"
 
     remove_symlinks "$USER_BIN_DIR"
 
@@ -713,12 +978,15 @@ uninstall_user() {
 }
 
 uninstall_system() {
-    if [[ "$DRY_RUN" -eq 0 && "$(id -u)" -ne 0 ]]; then
+    if [[ "$DRY_RUN" -eq 0 && "$(exec id -u)" -ne 0 ]]; then
         err "Use sudo for --uninstall --system."
         exit 1
     fi
 
     log "Uninstalling Lynceus systemd integration"
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        note_unseen
+    fi
 
     local unit state
     local units=(lynceus.service lynceus-ui.service lynceus-refresh.timer lynceus-refresh.service)
@@ -727,7 +995,7 @@ uninstall_system() {
             try_systemctl disable "$unit"
         fi
         # "activating" is a unit waiting to restart: stop that too.
-        state="$(systemctl is-active "$unit" 2>/dev/null)" || true
+        state="$(exec systemctl is-active "$unit" 2>/dev/null)" || true
         if [[ "$state" == active || "$state" == reloading || "$state" == activating ]]; then
             try_systemctl stop "$unit"
         fi
@@ -751,7 +1019,11 @@ uninstall_system() {
     log "Removing venv at $SYSTEM_VENV (if present)."
     if [[ -L "$SYSTEM_PREFIX" ]]; then
         # The path to the venv goes through the link, so leave it there.
-        log "$SYSTEM_PREFIX is a link to $(quoted "$(readlink -- "$SYSTEM_PREFIX")"). The venv there is not removed."
+        local target
+        target="$(exec readlink -- "$SYSTEM_PREFIX")" || target="?"
+        log "$SYSTEM_PREFIX is a link to $(quoted "$target"). The venv there is not removed."
+    elif prefix_unseen; then
+        log "Cannot see inside $SYSTEM_PREFIX. A real run removes $SYSTEM_VENV if it is there."
     else
         remove_tree "$SYSTEM_VENV"
     fi
@@ -783,10 +1055,19 @@ uninstall_system() {
 preflight
 
 case "$ACTION:$SCOPE" in
-    install:user)     install_user ;;
-    install:system)   install_system ;;
-    uninstall:user)   uninstall_user ;;
-    uninstall:system) uninstall_system ;;
+    install:user)     with_lock install_user ;;
+    install:system)   with_lock install_system ;;
+    uninstall:user)
+        refuse_another_home
+        # With nothing to remove, and no lock file that another run could hold,
+        # no folder and no file is made.
+        if user_install_found || [[ -e "$USER_LOCK" ]]; then
+            with_lock uninstall_user
+        else
+            report_no_user_install
+        fi
+        ;;
+    uninstall:system) with_lock uninstall_system ;;
     *)
         err "Internal error: unknown ACTION:SCOPE '$ACTION:$SCOPE'"
         exit 2

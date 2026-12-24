@@ -452,7 +452,7 @@ end-to-end verification flow.
 
 **Cause:** the install left a file with the wrong ownership.
 `install.sh --system` sets `root:lynceus 0640` on the config and
-`lynceus:lynceus 0750` on data dirs; a re-install on top of a
+`lynceus:lynceus 0750` on the data folder; a re-install on top of a
 prior user-install can leave residual `0600 root:root` bits.
 
 **Fix:**
