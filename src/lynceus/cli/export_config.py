@@ -555,13 +555,14 @@ def _build_readme(plan: ExportPlan, manifest: dict) -> str:
             f"  2. Search bundled YAML for ``{REDACTED_PLACEHOLDER}`` and replace"
         )
         lines.append(
-            "     each occurrence with the real credential before the next"
+            "     each occurrence with the real value before the next daemon"
         )
         lines.append(
-            "     daemon restart. Redacted fields are listed in manifest.json"
+            "     restart: a key, topic or token, or a value that could hold one."
         )
-        lines.append("     under ``redacted_fields``. Comments in lynceus.yaml were left")
-        lines.append("     out, and so were logins in addresses.")
+        lines.append("     The settings are listed in manifest.json under ``redacted_fields``.")
+        lines.append("     Comments in lynceus.yaml were left out, and so were logins in")
+        lines.append("     addresses.")
     if plan.include_state:
         lines.append("")
         idx = 3 if not plan.include_secrets else 2

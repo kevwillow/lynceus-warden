@@ -419,7 +419,7 @@ def test_no_yaml_spelling_of_a_credential_survives_the_export(label, content):
     "label,content",
     [
         ("no secrets at all", "db_path: /var/lib/lynceus/lynceus.db\n"),
-        ("a URL with nothing to strip", "ntfy_url: https://ntfy.sh/mytopic\n"),
+        ("a URL with nothing to strip", "ntfy_url: https://ntfy.sh/\n"),
         ("an explicitly cleared field", "kismet_api_key: null\n"),
     ],
 )
@@ -560,6 +560,9 @@ _PW = "madeup-password"
         f"ntfy_topic: [{_PW}]\nlocation_label: my {_PW}\n",
         f"ntfy_topic: \"{_PW}'\\\"x\"\nlocation_label: \"my {_PW}'\\\"x\"\n",
         f"kismet_url: http//bob:{_PW}\n",
+        f"ntfy_url: {_PW}\n",
+        f"kismet_sources: [{{name: wlan0, password: {_PW}}}]\n",
+        f"poll_interval_seconds: {_PW}\n",
         f"location_label: !!binary {base64.b64encode(f'bob:{_PW}@h'.encode()).decode()}\n",
     ],
 )
@@ -587,8 +590,8 @@ def test_a_setting_lynceus_does_not_know_keeps_its_name_only():
         "http://127.0.0.1:2501",
         "127.0.0.1:2501",
         "http://[::1]:2501/",
-        "https://kismet.example/sub/path",
-        "https://ntfy.sh/mytopic",
+        "https://ntfy.example",
+        "localhost",
     ],
 )
 def test_an_address_without_a_login_stays_readable(url):
@@ -596,6 +599,19 @@ def test_an_address_without_a_login_stays_readable(url):
         redacted, fields = redact_yaml_config("lynceus.yaml", f"{name}: '{url}'\n")
         assert yaml.safe_load(redacted) == {name: url}
         assert fields == []
+
+
+@pytest.mark.parametrize("path", ["/alerts-9f3kq2", "//alerts-9f3kq2/", "/a/alerts-9f3kq2?x=1"])
+def test_a_topic_pasted_into_the_ntfy_address_is_hidden(path):
+    # Lynceus refuses this without ntfy_topic, so it is what people ask about.
+    redacted, fields = redact_yaml_config("lynceus.yaml", f"ntfy_url: https://ntfy.sh{path}\n")
+    assert yaml.safe_load(redacted) == {"ntfy_url": f"https://ntfy.sh/{REDACTED_PLACEHOLDER}"}
+    assert fields == ["ntfy_url"]
+
+
+def test_the_path_of_a_kismet_address_stays():
+    body = "kismet_url: https://kismet.example/sub/path\n"
+    assert redact_yaml_config("lynceus.yaml", body) == (body, [])
 
 
 def test_the_host_stays_when_the_login_goes():
@@ -608,15 +624,21 @@ def test_the_host_stays_when_the_login_goes():
     assert fields == ["kismet_url:userinfo", "ntfy_url:userinfo"]
 
 
-def test_a_topic_named_like_a_folder_does_not_stop_the_export():
-    body = "ntfy_topic: lynceus\ndb_path: /var/lib/lynceus/lynceus.db\nlocation_id: home\n"
+def test_a_topic_named_like_a_folder_or_host_does_not_stop_the_export():
+    body = (
+        "ntfy_topic: lynceus\n"
+        "db_path: /var/lib/lynceus/lynceus.db\n"
+        "kismet_url: http://lynceus.local:2501\n"
+        "location_id: home\n"
+    )
     redacted, fields = redact_yaml_config("lynceus.yaml", body)
     assert yaml.safe_load(redacted) == {
         "ntfy_topic": REDACTED_PLACEHOLDER,
         "db_path": REDACTED_PLACEHOLDER,
+        "kismet_url": REDACTED_PLACEHOLDER,
         "location_id": "home",
     }
-    assert fields == ["ntfy_topic", "db_path"]
+    assert fields == ["ntfy_topic", "db_path", "kismet_url"]
 
 
 def test_every_other_known_setting_is_shared_as_it_is():

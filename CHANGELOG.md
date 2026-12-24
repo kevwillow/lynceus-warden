@@ -84,7 +84,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   that has since changed.
 - **Errors about `lynceus.yaml` give the line and column without showing the
   line**. A refused setting is no longer quoted back, except an address, which
-  is shown without its login.
+  is shown without its login, and a host in `ui_allowed_hosts`.
 - **An IPv6 `kismet_url` with `[` or `]` in its password no longer stops the
   daemon at start.**
 - **A database upgrade survives being stopped.** If Lynceus was killed, lost
@@ -138,7 +138,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Before, it offered the defaults, which replaced the Kismet address and dropped
   ntfy, and the terminal setup turned the heartbeat off. Type `off` at the ntfy
   address to turn ntfy off. A new Kismet address does not get the stored API key,
-  and a new ntfy server does not get the stored topic or access token.
+  and a new ntfy server does not get the stored topic or access token. A
+  `db_path` or `allowlist_path` of your own is not asked about and still goes
+  back to the default, so set it again afterwards.
 - **Web setup keeps your heartbeat setting.** Setup run again with
   `--reconfigure` could switch it off: when you declined ntfy, and on the ntfy
   test page, where the box started unticked. A config file that is not UTF-8,
@@ -260,11 +262,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   it as errored with the line and column, and exits 2. `--include-secrets` keeps
   it.
 - **`lynceus-export-config` shares less of `lynceus.yaml`.** Comments are left
-  out. A setting Lynceus doesn't know keeps its name, and its value becomes
-  `<REDACTED>`. So does an address that isn't just a server address, and any
-  other value with an `@`, or with your key, topic or token in it. The file is
-  written anew, so quotes and empty lines can differ. `--include-secrets` keeps
-  the file as it is.
+  out. These values become `<REDACTED>`: one of a setting Lynceus doesn't know,
+  one of the wrong kind, one with an `@` in it, one that holds your key, topic or
+  token (6 characters or more), and an address that still isn't a plain server
+  address without its login. A path in `ntfy_url` is hidden, because it can be
+  your topic. The file is written anew, so quotes and empty lines can differ.
+  `--include-secrets` keeps the file as it is.
 - `install.sh --system` gives `/var/lib/lynceus` mode 0750, on an update too; a
   stricter mode stays. Accounts outside the `lynceus` group can no longer read
   what is in it.

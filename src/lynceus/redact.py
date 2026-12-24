@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 import yaml
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 
 def redact_ntfy_topic(topic: str | None) -> str:
@@ -250,16 +250,20 @@ class RedactionFailure(RuntimeError):
 # capture API.
 _URL_FIELDS: tuple[str, ...] = ("ntfy_url", "kismet_url")
 
-#: What an address may look like to be shared: nothing in it can be a login.
+#: What an address may look like to be shared: nothing in it can be a login. One
+#: without its http:// is a mistake worth seeing, but a lone word can be a topic.
 _PLAIN_ADDRESS_RE = re.compile(
-    r"(?:[A-Za-z][A-Za-z0-9+.-]*://)?"  # a missing http:// is a mistake worth seeing
-    r"(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_.-]+)(?::[0-9]+)?"
-    r"(?:/[^\s@?#:]*)?"
+    r"(?P<server>[A-Za-z][A-Za-z0-9+.-]*://(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_.-]+)(?::[0-9]+)?"
+    r"|[A-Za-z0-9_.-]+(?::[0-9]+|\.[A-Za-z0-9]+)|localhost)"
+    r"(?P<path>/[^\s@?#:]*)?"
 )
 
 
-def _shareable_address(value: object) -> str:
-    """``value`` without login, query and fragment, or the placeholder."""
+def _shareable_address(name: str, value: object) -> str:
+    """``value`` without login, query and fragment, or the placeholder.
+
+    A path in ``ntfy_url`` is hidden: it is a topic pasted into the wrong place.
+    """
     if not isinstance(value, str):
         return REDACTED_PLACEHOLDER
     # An "@" that is still there means the login could not be told apart, and
@@ -267,7 +271,12 @@ def _shareable_address(value: object) -> str:
     address = url_without_password(value.strip())
     if "@" not in address:
         address = re.split(r"[?#]", address, maxsplit=1)[0]
-    return address if _PLAIN_ADDRESS_RE.fullmatch(address) else REDACTED_PLACEHOLDER
+    plain = _PLAIN_ADDRESS_RE.fullmatch(address)
+    if plain is None:
+        return REDACTED_PLACEHOLDER
+    if name == "ntfy_url" and (plain["path"] or "/") != "/":
+        return f"{plain['server']}/{REDACTED_PLACEHOLDER}"
+    return address
 
 
 def _require_settings(filename: str, content: str) -> dict | None:
@@ -316,12 +325,14 @@ def redact_yaml_config(filename: str, content: str) -> tuple[str, list[str]]:
     ``lynceus.yaml`` is read, cleaned and written again:
 
     - The value of a secret setting becomes ``<REDACTED>``.
-    - An address loses its login, query and fragment. One that does not look
-      like a plain address after that becomes ``<REDACTED>``.
-    - A setting Lynceus does not know keeps its name, not its value: it can be
-      a secret setting, spelled wrong.
-    - Any other value with an "@" or a secret of this file in it becomes
+    - An address loses its login, query and fragment, and ``ntfy_url`` its
+      path. One that does not look like a plain address after that becomes
       ``<REDACTED>``.
+    - A setting Lynceus does not know keeps its name, not its value: it can be
+      a secret setting, spelled wrong. So does one whose value is of the wrong
+      kind.
+    - Any value with an "@" or a secret of this file in it becomes
+      ``<REDACTED>``. A secret of fewer than 6 characters is not searched for.
     - Comments are left out. They can hold anything.
 
     Returns the names of the settings that were changed. For an address the
@@ -382,24 +393,30 @@ def _mask(
             key = name = REDACTED_PLACEHOLDER
         elif _is_empty(value):
             continue
-        section = field.annotation if field else None
-        is_section = isinstance(section, type) and issubclass(section, BaseModel)
-        if is_section and isinstance(value, dict):
-            _mask(value, section, secrets, changed)
-        elif field and name in _URL_FIELDS:
-            settings[key] = _shareable_address(value)
-            if settings[key] == REDACTED_PLACEHOLDER:
-                changed.append(name)
-            elif settings[key] != value:
-                changed.append(f"{name}:userinfo")
-        elif (
-            field is None
-            or is_section
-            or name in _SECRET_FIELDS
-            or any("@" in text or any(s in text for s in secrets) for text in _texts(value))
-        ):
-            settings[key] = REDACTED_PLACEHOLDER
+        kind = field.annotation if field else None
+        if isinstance(kind, type) and issubclass(kind, BaseModel) and isinstance(value, dict):
+            _mask(value, kind, secrets, changed)
+            continue
+        shared = value
+        if field is None or name in _SECRET_FIELDS or not _is_a(kind, value):
+            shared = REDACTED_PLACEHOLDER
+        elif name in _URL_FIELDS:
+            shared = _shareable_address(name, value)
+        if any("@" in text or any(s in text for s in secrets) for text in _texts(shared)):
+            shared = REDACTED_PLACEHOLDER
+        if REDACTED_PLACEHOLDER in str(shared):
             changed.append(name)
+        elif shared != value:
+            changed.append(f"{name}:userinfo")
+        settings[key] = shared
+
+
+def _is_a(kind: object, value: object) -> bool:
+    try:
+        TypeAdapter(kind).validate_python(value)
+    except ValidationError:
+        return False
+    return True
 
 
 def _texts(node: object) -> Iterator[str]:
