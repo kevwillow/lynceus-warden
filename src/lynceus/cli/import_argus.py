@@ -932,13 +932,12 @@ def _warn_operator_preserved(candidate: _Candidate, operator_wl: dict) -> None:
     )
 
 
-def _other_record_on(db: Database, watchlist_id: int, argus_id: str) -> str | None:
-    """The other Argus record the row is stored under, or None.
+def _other_record(md: dict | sqlite3.Row | None, argus_id: str) -> str | None:
+    """The other Argus record a row's metadata ``md`` names, or None.
 
     None also for the operator's rows: no metadata, or the seeder's made-up
     ``yaml-`` id.
     """
-    md = db.get_metadata_by_watchlist_id(watchlist_id)
     if md is None:
         return None
     stored = md["argus_record_id"]
@@ -1456,7 +1455,7 @@ def import_csv(
             # no severity/description overwrite, no metadata attach.
             #
             # existing_md-is-None does not by itself mean the operator's: a row
-            # stored under ANOTHER argus_record_id reads the same. _other_record_on
+            # stored under ANOTHER argus_record_id reads the same. _other_record
             # below tells those apart from the operator's rows.
             operator_wl = (
                 _watchlist_row_by_natural_key(db, c.pattern, c.pattern_type)
@@ -1469,7 +1468,7 @@ def import_csv(
                 report.unchanged += 1
                 continue
             other_id = (
-                _other_record_on(db, operator_wl["id"], c.argus_id)
+                _other_record(db.get_metadata_by_watchlist_id(operator_wl["id"]), c.argus_id)
                 if operator_wl is not None
                 else None
             )
@@ -1535,8 +1534,12 @@ def import_csv(
                     else:
                         # Added since the lookups above.
                         added_wl = _watchlist_row_for(db, watchlist_id)
-                        added_md = db.get_metadata_by_watchlist_id(watchlist_id)
-                        other_id = _other_record_on(db, watchlist_id, c.argus_id)
+                        added_md = conn.execute(
+                            "SELECT argus_record_id FROM watchlist_metadata "
+                            "WHERE watchlist_id = ?",
+                            (watchlist_id,),
+                        ).fetchone()
+                        other_id = _other_record(added_md, c.argus_id)
                 if inserted:
                     report.imported_new += 1
                 elif other_id is not None:
