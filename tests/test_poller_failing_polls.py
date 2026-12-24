@@ -95,6 +95,7 @@ def test_a_database_error_does_not_read_as_a_kismet_problem(tmp_path, monkeypatc
     ((_, title, message),) = n.calls
     assert title == STUCK_OTHER
     assert "(OperationalError) is inside Lynceus, not in the request to Kismet" in message
+    assert "may not be recorded" in message  # devices before the error can be
     assert "hunter2" not in message
 
 
@@ -190,6 +191,19 @@ def test_unreachable_then_failing(tmp_path):
     assert kismet["asked"] == asked  # nothing left to tell
     _good(p, 5)
     assert n.titles() == [DOWN, STUCK_KISMET, BACK]
+
+
+@pytest.mark.parametrize(("up", "first"), [(True, STUCK_KISMET), (False, DOWN)])
+def test_a_hiccup_in_a_long_failure_does_not_send_the_other_notice(tmp_path, up, first):
+    p, n, kismet = _setup(tmp_path)
+    for _ in range(5):
+        kismet["up"] = up
+        _fail(p, 10)
+        kismet["up"] = not up
+        _fail(p, RUNTIME_KISMET_LOSS_THRESHOLD - 1)
+        assert n.titles() == [first]
+    _fail(p)
+    assert len(n.titles()) == 2
 
 
 def test_the_two_notices_are_each_once_until_a_poll_works(tmp_path):

@@ -3494,8 +3494,8 @@ class Poller:
         self._failing_notice: _Notice | None = None
         self._failing_told = False
         #: The count of failed polls from which each of the two notices may go.
-        #: After one, the other waits, so a Kismet that comes and goes cannot
-        #: get both out any faster than one.
+        #: After one, the other waits for 3 failed polls in a row of its own
+        #: kind, so a short hiccup does not send it.
         self._down_notice_from = 0
         self._failing_notice_from = 0
         #: Set from the first too-large reply until a poll works again.
@@ -4064,7 +4064,10 @@ class Poller:
             if lost and failures >= self._failing_notice_from:
                 self._tell_polls_failing(error)
             return
-        if not lost or self._kismet_down_alerted or failures < self._down_notice_from:
+        if self._kismet_down_alerted:
+            self._failing_notice_from = failures + RUNTIME_KISMET_LOSS_THRESHOLD
+            return
+        if not lost or failures < self._down_notice_from:
             return
         down_error = health.get("error") or "no response"
         self._keep_waiting_recovery()
@@ -4161,14 +4164,14 @@ class Poller:
                 message = (
                     "Polls keep failing although Kismet answers its status request. The "
                     f"error ({name}) is inside Lynceus, not in the request to Kismet. "
-                    "Nothing from Kismet is recorded until a poll works. Lynceus's log has "
-                    "the details."
+                    "What Kismet sees may not be recorded until a poll works. Lynceus's log "
+                    "has the details."
                 )
             self._failing_notice = _Notice(title, message, "sent the polls-failing notification")
+        self._down_notice_from = self._consecutive_poll_failures + RUNTIME_KISMET_LOSS_THRESHOLD
         if self._failing_notice.done:
             return
         self._keep_waiting_recovery()
-        self._down_notice_from = self._consecutive_poll_failures + RUNTIME_KISMET_LOSS_THRESHOLD
         self._failing_notice.try_send(self.notifier)
         if self._failing_notice.delivered:
             self._failing_told = True
