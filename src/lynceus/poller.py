@@ -205,9 +205,19 @@ HEALTH_CHECK_RETRY_BACKOFF: list[float] = [2.0, 4.0, 8.0]
 # tolerance. A single transient failed poll stays below it and never pages the
 # operator; at the default 60s interval the one-shot "down" alert needs roughly
 # three minutes of sustained loss. This governs the RUNTIME path ONLY — the
-# startup check above owns the fail-fast/crash-loop behavior and never reaches
-# this alert.
+# startup check above owns the fail-fast/crash-loop behavior and has a notice of
+# its own, limited across restarts.
 RUNTIME_KISMET_LOSS_THRESHOLD = 3
+
+# The notice that Lynceus could not start. systemd starts it again every few
+# seconds, so the limits are kept in the database: one delivered notice an hour,
+# and after a send that failed, no other try for a quarter of an hour.
+STATE_KEY_START_NOTICE_SENT_TS = "kismet_start_notice_sent_ts"
+STATE_KEY_START_NOTICE_TRIED_TS = "kismet_start_notice_tried_ts"
+#: "1" while a delivered notice has had no "reachable again".
+STATE_KEY_START_NOTICE_OWED = "kismet_start_notice_owed"
+START_NOTICE_INTERVAL_SECONDS = 3600
+START_NOTICE_RETRY_SECONDS = 900
 
 # How many delivery attempts one alert gets before the poller stops retrying
 # it. Wave 5 Finding 12: an alert row used to be committed before the send was
@@ -3316,6 +3326,10 @@ class Poller:
         # Before the first tick and before the BLE bridge thread starts.
         self.db.mark_leftover_alerts()
         self.client = build_kismet_client(config)
+        # Before the health check, which may have something to tell.
+        self.notifier: Notifier = build_notifier(config)
+        #: "Reachable again" or "polls work again", while it waits to be delivered.
+        self._recovery_notice: _Notice | None = None
         if config.kismet_health_check_on_startup:
             self._startup_health_check()
         self._source_allowlist: frozenset[str] | None = (
@@ -3438,7 +3452,6 @@ class Poller:
         log_watchlist_staleness(
             self.db, config.watchlist_staleness_warn_days, now_ts=int(time.time())
         )
-        self.notifier: Notifier = build_notifier(config)
         self._allowlist_notice: _Notice | None = None
         if self._allowlist_startup_degraded is not None:
             # Deferred from the startup allowlist load above — the notifier
@@ -3461,11 +3474,10 @@ class Poller:
         self._stop_flag = False
         # Runtime Kismet-loss alert state (0.9.1). In-memory by design: the
         # alert is for a daemon that STAYS UP while Kismet disappears mid-run,
-        # so the state only needs to live as long as the loop. A restart can't
-        # strand a stale "down" — the startup health check gates re-entry to
-        # run_forever, so if Kismet is still gone the process crash-loops before
-        # the loop runs, and if it recovered the state starts fresh. The
-        # transition/de-dup logic lives in _note_kismet_poll_result.
+        # so the state only needs to live as long as the loop. After a restart
+        # with Kismet still gone, the startup health check fails before the loop
+        # runs and tells that itself. The transition/de-dup logic lives in
+        # _note_kismet_poll_result.
         self._consecutive_poll_failures = 0
         self._kismet_down_alerted = False
         #: Last BLE-bridge status written by this process. The per-tick check
@@ -3486,8 +3498,6 @@ class Poller:
         #: get both out any faster than one.
         self._down_notice_from = 0
         self._failing_notice_from = 0
-        #: "Reachable again" or "polls work again", while it waits to be delivered.
-        self._recovery_notice: _Notice | None = None
         #: Set from the first too-large reply until a poll works again.
         self._too_large_notice: _Notice | None = None
         self._too_slow_notice: _Notice | None = None
@@ -3801,8 +3811,8 @@ class Poller:
         blind against an unreachable/unauthorized Kismet is wrong). The
         failure *message* is actionable: it distinguishes an auth rejection
         (a stale/wrong-scope key) from an unreachable Kismet and names the
-        config file the key came from. When and how often it fails is
-        unchanged — only the wording is.
+        config file the key came from. A failure is also pushed, at most once
+        an hour across restarts, and a later start that finds Kismet says so.
         """
         backoff = HEALTH_CHECK_RETRY_BACKOFF
         total = len(backoff)
@@ -3811,6 +3821,7 @@ class Poller:
         for attempt in range(1, total + 1):
             health = self.client.health_check()
             if health.get("reachable"):
+                self._tell_start_worked()
                 return
             last_err = health.get("error") or "unknown error"
             last_status = health.get("status_code")
@@ -3824,7 +3835,64 @@ class Poller:
                 )
                 time.sleep(wait)
         logger.error("Kismet health check failed at startup: %s", last_err)
+        self._tell_start_failed(last_status)
         raise RuntimeError(self._build_health_check_failure_message(last_status, last_err))
+
+    def _tell_start_failed(self, status_code: int | None) -> None:
+        """Push that Lynceus could not start, within the limits above.
+
+        No record, no send: a limit that cannot be read or written is not kept.
+        The message holds no address, key or error text.
+        """
+        if status_code in (401, 403):
+            title = "Lynceus: cannot start, Kismet refused the API key"
+            message = (
+                f"Kismet refused the API key (HTTP {status_code}), so Lynceus could not "
+                "start and records nothing. Run lynceus-setup or check kismet_api_key."
+            )
+        else:
+            answer = f" (HTTP {status_code})" if status_code else ""
+            title = "Lynceus: cannot start, Kismet unreachable"
+            message = (
+                f"Kismet is unreachable{answer}, so Lynceus could not start and records "
+                "nothing. Check that Kismet is running."
+            )
+        try:
+            now = int(time.time())
+            for key, seconds in (
+                (STATE_KEY_START_NOTICE_SENT_TS, START_NOTICE_INTERVAL_SECONDS),
+                (STATE_KEY_START_NOTICE_TRIED_TS, START_NOTICE_RETRY_SECONDS),
+            ):
+                then = self.db.get_state(key)
+                # Either side of now: a clock set back must not silence it for ever.
+                if then and then.isdigit() and abs(now - int(then)) < seconds:
+                    return
+            self.db.set_state(STATE_KEY_START_NOTICE_TRIED_TS, str(now))
+            if not _send_operator_notice(self.notifier, title, message):
+                logger.warning("the notice that Lynceus could not start was not delivered")
+                return
+            logger.info("sent the notice that Lynceus could not start")
+            self.db.set_state(STATE_KEY_START_NOTICE_SENT_TS, str(now))
+            self.db.set_state(STATE_KEY_START_NOTICE_OWED, "1")
+        except Exception:  # noqa: BLE001 - the health check's own error must come out
+            logger.warning("could not tell that Lynceus could not start", exc_info=True)
+
+    def _tell_start_worked(self) -> None:
+        """Say "reachable again" after a delivered "cannot start". The poll loop retries."""
+        try:
+            if self.db.get_state(STATE_KEY_START_NOTICE_OWED) != "1":
+                return
+            # First, so that starts that fail later cannot send it again and again.
+            self.db.set_state(STATE_KEY_START_NOTICE_OWED, "")
+        except Exception:  # noqa: BLE001 - a notice must not stop the start
+            logger.warning("could not read what the last failed start told", exc_info=True)
+            return
+        self._recovery_notice = _Notice(
+            "Lynceus: Kismet reachable again",
+            "Kismet is reachable again and Lynceus has started.",
+            "Kismet reachable again; sent recovery notification",
+        )
+        self._recovery_notice.try_send(self.notifier)
 
     def _build_health_check_failure_message(self, status_code: int | None, error: str) -> str:
         """Compose the actionable startup health-check failure message.
@@ -3881,8 +3949,8 @@ class Poller:
         this state survives a restart.
 
         Called ONLY from ``run_forever``, never from ``_startup_health_check``
-        or ``run_once``, so it cannot fire on the startup / crash-loop path
-        (the 189-spam regression this whole feature is gated against).
+        or ``run_once``. The startup path has its own notice, limited across
+        restarts, as this state is not (the 189-spam regression).
 
         The ``health_check()`` confirmation on the down edge keeps this an
         INFRASTRUCTURE signal: a poll tick can fail for reasons that are not

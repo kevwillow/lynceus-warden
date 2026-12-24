@@ -12,9 +12,9 @@ the RUNTIME-only paired/de-duped alert:
   - A single transient failed poll (below threshold) never alerts.
   - A poll tick that failed for a NON-Kismet reason (health_check reports
     reachable) never alerts.
-  - The STARTUP health-check failure path NEVER fires the alert. This is the
-    central 189-spam regression guard: re-introducing startup-time alerting
-    is the bug this whole feature is gated against.
+  - The STARTUP health-check failure path NEVER fires this alert. Its own
+    notice is limited across restarts (tests/test_poller_start_notice.py):
+    the 189-spam regression guard.
 
 ⚠️ This module's docstring used to say "Tests are gitignored (OPSEC) — run
 locally, never committed". That was false: the file is tracked, and has
@@ -158,8 +158,8 @@ def test_threshold_reached_but_kismet_reachable_does_not_alert(config):
 
 def test_startup_health_check_failure_does_not_fire_alert(config, monkeypatch):
     """189-spam regression guard: the STARTUP health-check failure path must
-    NEVER emit a Kismet-loss alert, even with a live notifier present and
-    Kismet reporting unreachable. Alerting only belongs on the runtime loop."""
+    NEVER emit the runtime Kismet-loss alert, and its own notice goes out once
+    however often it runs."""
     poller = Poller(config)  # startup passes (FakeKismetClient reachable)
     rec = RecordingNotifier()
     poller.notifier = rec
@@ -175,9 +175,10 @@ def test_startup_health_check_failure_does_not_fire_alert(config, monkeypatch):
     )
     # Don't actually sleep through the backoff schedule.
     monkeypatch.setattr("lynceus.poller.HEALTH_CHECK_RETRY_BACKOFF", [0.0, 0.0, 0.0])
-    with pytest.raises(RuntimeError):
-        poller._startup_health_check()
-    assert rec.calls == []  # the startup path fired nothing
+    for _ in range(3):
+        with pytest.raises(RuntimeError):
+            poller._startup_health_check()
+    assert [c[1] for c in rec.calls] == ["Lynceus: cannot start, Kismet unreachable"]
 
 
 def test_run_forever_runtime_loss_fires_one_down_through_real_loop(config, monkeypatch):
