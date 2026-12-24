@@ -1580,13 +1580,15 @@ Six blind reviews (claude-opus, claude-sonnet, codex, gemini-cli, glm-5.4, glm-5
 Each item below was checked against main a15e503 and holds. The first batch fixed the crash,
 the leaks, the bypasses, the lost-alert retry and the other higher items; these remain.
 
-- **A second writer can send an in-flight alert again** (codex). The claim CAS increments
-  attempts before the send, so the BLE bridge and the poller can each win a claim on the same
-  row within one send window. Worst case: a duplicate push. Needs a claim lease (a column, so a
-  migration).
-  Measured 2026-12-22 with the BLE bridge on: 9 of 30 watchlist alerts were pushed twice. A
-  first-seen alert can double only when both threads start on the same new device at the same
-  instant. The one-line change that stops that can lose the alert for good, so it was left.
+- **A push can still be doubled.** Two cases arise while both threads or two processes run: two
+  separate processes on one database (`lynceus --once` beside the daemon), and a first-seen alert
+  when both threads start on the same new device at the same instant. The one-line change that stops
+  the first-seen case can lose the alert for good, so it was left. Three others: ntfy stores the
+  message but answers late, the count or the mark fails on a locked database, a kill between send and
+  mark.
+- **A send at every tick holds back the unsent summary.** The summary waits while an alert it would
+  count is being sent, so a thread that is mid-send at every single tick delays it for as long as
+  that lasts.
 - **ntfy sends are synchronous in the poll tick** (codex). With a 10 s timeout, a batch of new
   hits during an ntfy outage delays the tick by N × 10 s. The retry sweep stops at its first
   failure; the first-send path does not.
