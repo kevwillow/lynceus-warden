@@ -225,7 +225,7 @@ the browser) keeps it. The alerting questions still default to no. A
 stored login, API key or ntfy topic is not shown in full. At the ntfy
 address, `off` (or an empty box in the browser) turns ntfy off. A new
 Kismet address does not get the stored API key, and a new ntfy server
-does not get the stored `ntfy_auth_token`.
+does not get the stored topic or `ntfy_auth_token`.
 
 ## 6. Refresh the watchlist from upstream Argus (optional)
 

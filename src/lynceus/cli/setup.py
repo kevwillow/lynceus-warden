@@ -1006,7 +1006,7 @@ get Kismet ready on Debian/Ubuntu/Kali:
     )
     stored_url = stored["kismet_url"] if stored else DEFAULT_KISMET_URL
     if url_without_password(stored_url) != stored_url:
-        print("The stored address has a login, which Enter keeps.")
+        print("The stored address has a login, which Enter keeps. To remove it, edit lynceus.yaml.")
     try:
         typed_url = prompt_url(
             "Kismet API URL",
@@ -1315,7 +1315,10 @@ Two prompts follow:
 """
     )
     if url_without_password(stored_ntfy) != stored_ntfy:
-        print("The stored ntfy address has a login, which Enter keeps.")
+        print(
+            "The stored ntfy address has a login, which Enter keeps. "
+            "To remove it, edit lynceus.yaml."
+        )
     try:
         ntfy_url_input = prompt_url(
             "ntfy broker URL ('off' turns ntfy off)"
@@ -1352,6 +1355,9 @@ Two prompts follow:
         print("ntfy Topic")
         print("─" * len("ntfy Topic"))
         print()
+        if stored_topic and not same_address(answers["ntfy_url"], stored_ntfy):
+            print("The stored topic was set for another ntfy server, so a new one is suggested.")
+            stored_topic = ""
         enter_text = (
             "Press Enter at the prompt below to keep the stored topic"
             if stored_topic

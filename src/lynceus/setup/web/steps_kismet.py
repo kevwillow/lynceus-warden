@@ -614,7 +614,7 @@ async def kismet_sources_post(request: Request) -> HTMLResponse:
             probed=(sources_list is not None),
             adapter_rows=adapter_rows,
             kismet_panel_labels=kismet_panel_labels,
-            kismet_sources=session.answers.get("kismet_sources") or [],
+            kismet_sources=[],  # none was ticked
             selection_active=bool(kept),
             error="Pick at least one capture source (or enter an interface name).",
         )

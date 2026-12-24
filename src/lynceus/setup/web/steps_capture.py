@@ -41,7 +41,11 @@ from lynceus.redact import (
     submitted_url,
     url_without_password,
 )
-from lynceus.setup.core import _DEFAULT_BLE_ADAPTER, _previous_heartbeat_enabled
+from lynceus.setup.core import (
+    _DEFAULT_BLE_ADAPTER,
+    _previous_heartbeat_enabled,
+    same_address,
+)
 from lynceus.setup.prompts import _is_valid_url, _looks_like_ntfy_topic
 
 if TYPE_CHECKING:
@@ -186,6 +190,14 @@ async def ntfy_url_post(request: Request) -> HTMLResponse:
             error=error,
         )
     session.answers["ntfy_url"] = ntfy_url
+    # The stored topic goes to the stored server only.
+    kept = request.app.state.stored
+    if kept and kept["ntfy_topic"]:
+        topic = session.answers.get("ntfy_topic")
+        if same_address(ntfy_url, kept["ntfy_url"]):
+            session.answers["ntfy_topic"] = topic or kept["ntfy_topic"]
+        elif topic == kept["ntfy_topic"]:
+            session.answers["ntfy_topic"] = ""
     return _redirect(request, "/step/8")
 
 
@@ -196,9 +208,12 @@ def _suggest_topic() -> str:
     return f"lynceus-{secrets.token_hex(4)}"
 
 
-def _stored_topic(request: Request) -> str:
+def _stored_topic(request: Request, session) -> str:
+    """The stored topic, when the server is still the one it is stored for."""
     kept = request.app.state.stored
-    return kept["ntfy_topic"] if kept else ""
+    if not kept or not same_address(session.answers.get("ntfy_url", ""), kept["ntfy_url"]):
+        return ""
+    return kept["ntfy_topic"]
 
 
 async def ntfy_topic_get(request: Request) -> HTMLResponse:
@@ -212,7 +227,7 @@ async def ntfy_topic_get(request: Request) -> HTMLResponse:
     existing = session.answers.get("ntfy_topic", "")
     suggested = existing or _suggest_topic()
     kept = ""
-    if existing and existing == _stored_topic(request):
+    if existing and existing == _stored_topic(request, session):
         # The stored topic is shown masked only, and blank keeps it.
         kept, existing, suggested = redact_ntfy_topic(existing), "", ""
     return _render(
@@ -231,7 +246,7 @@ async def ntfy_topic_post(request: Request) -> HTMLResponse:
     if not session.answers.get("ntfy_url"):
         return _redirect(request, "/step/7")
     form = await request.form()
-    keep = _stored_topic(request) if "keep" in form else ""
+    keep = _stored_topic(request, session) if "keep" in form else ""
     suggested = "" if keep else (form.get("suggested") or _suggest_topic()).strip()
     entered = (form.get("ntfy_topic") or "").strip()
     if keep and not entered:

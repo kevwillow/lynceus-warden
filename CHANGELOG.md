@@ -128,7 +128,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Before, it offered the defaults, which replaced the Kismet address and dropped
   ntfy, and the terminal setup turned the heartbeat off. Type `off` at the ntfy
   address to turn ntfy off. A new Kismet address does not get the stored API key,
-  and a new ntfy server does not get the stored access token.
+  and a new ntfy server does not get the stored topic or access token.
 - **Web setup keeps your heartbeat setting.** Setup run again with
   `--reconfigure` could switch it off: when you declined ntfy, and on the ntfy
   test page, where the box started unticked. A config file that is not UTF-8,

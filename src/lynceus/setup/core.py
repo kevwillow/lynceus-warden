@@ -1562,7 +1562,10 @@ TOKEN_LEFT_BEHIND = (
 
 def _server(url: object) -> tuple[str, str]:
     """Scheme and host:port of an address, without any login."""
-    parts = urlsplit(url_without_password(str.__str__(url))) if isinstance(url, str) else None
+    try:
+        parts = urlsplit(url_without_password(str.__str__(url))) if isinstance(url, str) else None
+    except ValueError:  # a stored address that doesn't parse, about to be replaced
+        parts = None
     return (parts.scheme.lower(), parts.netloc.lower()) if parts else ("", "")
 
 

@@ -305,6 +305,7 @@ def _summarize(
     argus_mode = argus_raw.get("mode") if isinstance(argus_raw, dict) else None
     if argus_mode not in ("skip", "bundled", "github", "file"):
         argus_mode = "skip"
+    rssi = answers.get("min_rssi", "(default)")
     return {
         "kismet_url": url_without_password(answers.get("kismet_url", "")) or "(not set)",
         "kismet_api_key_preview": (
@@ -324,9 +325,7 @@ def _summarize(
         "heartbeat_enabled": bool(
             answers.get("heartbeat_enabled", previous_heartbeat)
         ),
-        "min_rssi": (
-            "(default)" if answers.get("min_rssi") is None else answers["min_rssi"]
-        ),
+        "min_rssi": "no floor" if rssi is None else rssi,
         "severity_overrides_path": (
             answers.get("severity_overrides_path") or "(default)"
         ),

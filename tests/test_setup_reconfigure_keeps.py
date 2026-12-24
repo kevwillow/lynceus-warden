@@ -178,17 +178,29 @@ def test_cli_new_addresses_get_no_stored_login_or_key(home, kismet, capsys):
     assert str.__str__(config.kismet_url) == "http://10.0.0.77:2501"
     assert config.kismet_api_key == new_key
     assert str.__str__(config.ntfy_url) == "http://10.0.0.78:8099"
-    assert config.ntfy_topic == TOPIC
+    assert config.ntfy_topic and config.ntfy_topic != TOPIC
+    assert kismet["ntfy"] == [("http://10.0.0.78:8099", config.ntfy_topic)]
     assert config.ntfy_auth_token is None
-    assert "ntfy_auth_token" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "ntfy_auth_token" in out and "topic was set for another ntfy server" in out
 
 
 def test_cli_same_address_typed_without_login_keeps_login_and_key(home, kismet):
     target = _write(home, _settings(home))
     before = _config(target)
-    rc, _ = _cli(target, {"Kismet API URL": "http://10.0.0.9:2501"})
+    typed = {"Kismet API URL": "http://10.0.0.9:2501", "ntfy broker URL": "http://10.0.0.8:8099"}
+    rc, _ = _cli(target, typed)
     assert rc == 0
     assert _config(target) == before
+
+
+def test_cli_replaces_a_stored_ntfy_address_that_does_not_parse(home, kismet):
+    target = _write(home, _settings(home, ntfy_url="http://[bad"))
+    rc, _ = _cli(target, {"ntfy broker URL": "http://10.0.0.78:8099"})
+    assert rc == 0
+    config = load_config(str(target))
+    assert str.__str__(config.ntfy_url) == "http://10.0.0.78:8099"
+    assert config.ntfy_auth_token is None and config.ntfy_topic != TOPIC
 
 
 def test_cli_does_not_pick_a_source_kismet_no_longer_lists(home, kismet, capsys):
@@ -358,6 +370,31 @@ def test_web_does_not_pick_a_source_kismet_no_longer_lists(home, kismet):
     )
     assert answer.status_code == 200
     assert "Pick at least one" in answer.text
+    form = _Form()
+    form.feed(answer.text)
+    assert "kismet_sources" not in form.data
+
+
+def test_web_new_ntfy_server_does_not_get_the_stored_topic(home, kismet):
+    target = _write(home, _settings(home))
+    web = _Web(target)
+    web.next(7, ntfy_url="http://10.0.0.78:8099")
+    session = web.app.state.session_store.get(TOKEN)
+    assert not session.answers.get("ntfy_topic")
+    assert "Current topic" not in web.client.get("/step/8").text
+    # Posting the choice anyway, as an old tab would, gets a new topic.
+    csrf = web.client.cookies.get("lynceus_csrf")
+    web.client.post("/step/8", data={"keep": "1", "_csrf": csrf})
+    assert session.answers["ntfy_topic"] not in ("", TOPIC)
+    session.answers["ntfy_topic"] = ""
+    web.next(7, ntfy_url="http://10.0.0.8:8099")
+    assert session.answers["ntfy_topic"] == TOPIC
+
+
+def test_web_review_says_when_there_is_no_rssi_floor(home, kismet):
+    web = _Web(_write(home, _settings(home, min_rssi=...)))
+    page = " ".join(web.client.get("/review").text.split())
+    assert "<dt>min_rssi</dt><dd><code>no floor</code></dd>" in page
 
 
 def test_web_says_when_the_config_cannot_be_read(home, kismet):
