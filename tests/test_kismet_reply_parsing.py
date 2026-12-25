@@ -203,8 +203,13 @@ def test_a_bad_reply_is_the_usual_error(name, body):
         assert type(outcome["error"]) is requests.JSONDecodeError
 
 
-def test_a_deeply_nested_reply_says_so():
-    outcome = _ask("devices", b"[" * 100_000)
+def test_a_deeply_nested_reply_says_so(monkeypatch):
+    # How deep is too deep depends on the Python build and the stack, so say it here.
+    def too_deep(text):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(kismet.json, "loads", too_deep)
+    outcome = _ask("devices", b"[[1]]")
     assert "nested too deeply" in str(outcome["error"])
 
 
