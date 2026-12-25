@@ -615,6 +615,27 @@ def test_a_number_too_long_for_a_port_is_hidden(url):
     assert yaml.safe_load(redacted) == {"kismet_url": REDACTED_PLACEHOLDER}
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "ntfy_topic: !!binary YWxlcnRzLTlmM2txMg==\nlocation_label: alerts-9f3kq2\n",
+        "ntfy_topic: alerts-9f3kq2\nlocation_label: !!binary YWxlcnRzLTlmM2txMg==\n",
+    ],
+)
+def test_a_topic_written_as_binary_is_found_in_another_setting(body):
+    cleaned, _ = redact_yaml_config("lynceus.yaml", body)
+    assert yaml.safe_load(cleaned) == {
+        "ntfy_topic": REDACTED_PLACEHOLDER,
+        "location_label": REDACTED_PLACEHOLDER,
+    }
+
+
+def test_the_error_for_a_file_that_does_not_parse_quotes_no_tag():
+    with pytest.raises(RedactionFailure) as caught:
+        redact_yaml_config("lynceus.yaml", "ntfy_topic: !___---___\n")
+    assert "___---___" not in str(caught.value)
+
+
 def test_the_path_of_a_kismet_address_stays():
     body = "kismet_url: https://kismet.example/sub/path\n"
     assert redact_yaml_config("lynceus.yaml", body) == (body, [])

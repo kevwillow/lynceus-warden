@@ -200,13 +200,13 @@ def load_yaml(source: object) -> object:
         ) from None
 
 
-#: One quoted part, escaped quotes and all, and those that hold no word.
+#: One quoted part, escaped quotes and all, and those that hold nothing of the file's own.
 _QUOTED_RE = re.compile(r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*\"""")
-_NO_WORD_RE = re.compile(r"'(\\t|<[a-z ]+>|[^A-Za-z0-9\\]*)'")
+_NO_WORD_RE = re.compile(r"'(\\t|<[a-z ]+>|[^A-Za-z0-9\\]?)'")
 
 
 def _unquoted(text: str | None) -> str | None:
-    """Keep quoted punctuation, a tab and "<stream end>"; drop quoted words."""
+    """Keep one quoted sign, a tab and "<stream end>"; drop everything else in quotes."""
     if text is None:
         return None
     return _QUOTED_RE.sub(lambda m: m[0] if _NO_WORD_RE.fullmatch(m[0]) else "'...'", text)
@@ -426,6 +426,8 @@ def _texts(node: object) -> Iterator[str]:
     if isinstance(node, (list, tuple, set)):
         for item in node:
             yield from _texts(item)
+    elif isinstance(node, bytes):  # what YAML's !!binary gives
+        yield node.decode("utf-8", "replace")
     elif node is not None:
         yield str(node)
 
