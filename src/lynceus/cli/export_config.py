@@ -418,7 +418,11 @@ def _read_state_entry(source: Path) -> FileEntry:
     """Copy the database for the bundle. Observational data is never redacted."""
     arcname = f"state/{source.name}"
     try:
-        if not source.exists():
+        # stat, not exists: from Python 3.14 on that says False for a folder this
+        # user cannot enter.
+        try:
+            source.stat()
+        except (FileNotFoundError, NotADirectoryError):
             return FileEntry(
                 arcname=arcname,
                 source=source,

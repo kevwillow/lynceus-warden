@@ -8,6 +8,7 @@ zip in memory; this has no cap because it streams rows straight to disk. See
 from __future__ import annotations
 
 import argparse
+import os
 import sqlite3
 import sys
 import time
@@ -79,16 +80,17 @@ def _run(argv: list[str] | None) -> int:
         except (NotImplementedError, ValueError) as exc:
             return _fail(f"cannot resolve the default database path: {exc}")
     # sqlite3 creates a missing file, which would export an empty database
-    # and exit 0. Refuse instead.
+    # and exit 0. Refuse instead. stat, not Path.exists: from Python 3.14 on that
+    # says False for a folder this user cannot enter.
     try:
-        found = Path(db_path).exists()
-    except OSError as exc:  # a folder on the way that this user cannot enter
+        os.stat(db_path)
+    except (FileNotFoundError, NotADirectoryError):
+        return _fail(f"database not found: {db_path}")
+    except OSError as exc:
         return _fail(
             f"could not read {db_path}: {exc}. Run as a user who may open that folder, "
             "or pass another --db."
         )
-    if not found:
-        return _fail(f"database not found: {db_path}")
     if args.since is not None and args.until is not None and args.since > args.until:
         return _fail("--since is after --until")
 

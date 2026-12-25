@@ -18,6 +18,7 @@ directory the operator named. No network of any kind.
 from __future__ import annotations
 
 import argparse
+import os
 import signal
 import sqlite3
 import sys
@@ -256,12 +257,14 @@ def _run(argv: list[str] | None) -> int:
     # that does not exist, so a typo would otherwise produce an empty
     # database, an empty case file and an exit code of zero: the exact
     # shape of failure this product keeps finding and refusing.
+    # stat, not Path.exists: from Python 3.14 on that says False for a folder
+    # this user cannot enter.
     try:
-        found = Path(db_path).exists()
-    except OSError as exc:  # a folder on the way that this user cannot enter
-        return _fail(f"could not read {db_path}: {exc}")
-    if not found:
+        os.stat(db_path)
+    except (FileNotFoundError, NotADirectoryError):
         return _fail(f"database not found: {db_path}")
+    except OSError as exc:
+        return _fail(f"could not read {db_path}: {exc}")
 
     if args.sighting_limit < 1 or args.sighting_limit > MAX_SIGHTINGS:
         return _fail(f"--sighting-limit must be between 1 and {MAX_SIGHTINGS}")

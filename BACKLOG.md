@@ -1743,6 +1743,23 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
 - **An update keeps the modes `/opt/lynceus` and `/var/log/lynceus` got from the umask of an earlier
   install.**
 
+## Folders you may not open (2026-12-24)
+
+- **On Python 3.14 some commands call a file in such a folder missing.** There `Path.exists()` and
+  `is_file()` say no where they raised a permission error before. Measured on 3.14.8: the allowlist,
+  `lynceus.yaml` and `rules.yaml` give "file not found", and `lynceus-reset-config` finds nothing to
+  reset. `lynceus-import-argus` then uses the built-in severities and says so only in an INFO line.
+  The three exports use `stat` instead. Tests that fake `Path.exists` don't show the difference.
+- **`lynceus-export-config` ends in a traceback** when the config or the data folder may not be opened
+  (Python 3.11 to 3.13).
+
+## Shared config export (2026-12-24)
+
+- **An `ntfy_topic` named like a setting inside a block, such as `adapter`, makes the export leave
+  `lynceus.yaml` out** when that setting is in the file too.
+- **The list of changed settings can name one that wasn't changed in a way that matters**, such as an
+  address that only lost a space at the end.
+
 ## Allowlist duplicates (2026-12-23)
 
 - **Two saved allowlist entries with the same pattern and type are both removed when one is ticked.**

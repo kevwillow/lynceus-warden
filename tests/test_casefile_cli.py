@@ -222,19 +222,19 @@ def test_an_error_that_quotes_line_breaks_stays_on_one_line(
     assert "(x y z)" in _one_line_failure(_args(seeded, tmp_path), capsys)
 
 
-def test_a_database_in_a_folder_the_user_cannot_enter_fails_cleanly(
-    seeded, tmp_path, capsys, monkeypatch
-):
-    """Root can enter any folder, so the error is raised by hand."""
-    real = Path.exists
-
-    def exists(self, **kw):
-        if self == seeded:
-            raise PermissionError(13, "Permission denied", str(self))
-        return real(self, **kw)
-
-    monkeypatch.setattr(Path, "exists", exists)
-    err = _one_line_failure(_args(seeded, tmp_path), capsys)
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions that bind"
+)
+def test_a_database_in_a_folder_the_user_cannot_enter_fails_cleanly(seeded, tmp_path, capsys):
+    """A folder that is really closed: what Path.exists says for one depends on the Python."""
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    db = seeded.rename(closed / "case.db")
+    closed.chmod(0)
+    try:
+        err = _one_line_failure(_args(db, tmp_path), capsys)
+    finally:
+        closed.chmod(0o700)
     assert "could not read" in err and "Permission denied" in err
 
 

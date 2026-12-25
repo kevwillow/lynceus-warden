@@ -144,6 +144,16 @@ def test_unreadable_wal_in_a_closed_folder_is_an_error_not_an_old_copy(layout):
 
 
 @needs_posix_user
+def test_a_folder_that_may_not_be_opened_is_an_error_not_a_missing_database(layout):
+    data = layout / "data"
+    _database(data / "lynceus.db").close()
+    os.chmod(data, 0)
+    entry = ec._read_state_entry(data / "lynceus.db")
+    assert not entry.missing
+    assert "PermissionError" in entry.error
+
+
+@needs_posix_user
 def test_a_write_during_the_lockless_copy_is_an_error(layout, monkeypatch):
     data = layout / "data"
     _database(data / "lynceus.db").close()
