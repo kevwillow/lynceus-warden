@@ -38,6 +38,7 @@ def TestOneInput(data: bytes) -> None:
             capture_probe_ssids=bool(flags & 1),
             capture_ble_name=bool(flags & 2),
             evidence_capture_enabled=bool(flags & 4),
+            log=kismet.logger.log,
         )
 
 
