@@ -96,7 +96,7 @@ def _count_commits(die_at: int) -> list[bool]:
 
 
 def _child(tmp: Path, point: str, mode: str, window: int, offset: int) -> None:
-    import lynceus.poller as poller_mod
+    from lynceus import poller as poller_mod
     from lynceus.db import Database
 
     if offset:
@@ -134,7 +134,7 @@ def _child(tmp: Path, point: str, mode: str, window: int, offset: int) -> None:
     elif point == "evidence":
         after(poller_mod, "build_type_suffix")
     elif point == "evidence_insert":
-        import lynceus.db as db_mod
+        from lynceus import db as db_mod
 
         db_mod.insert_evidence_row = lambda *args, **kwargs: fail()
     elif point == "marker":

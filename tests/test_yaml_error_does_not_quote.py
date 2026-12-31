@@ -43,6 +43,7 @@ def _load(path, capsys):
         load_config(str(path))
     except Exception:
         return traceback.format_exc()
+    return ""
 
 
 def _validate(path, capsys):
@@ -60,10 +61,12 @@ def _web_ui(path, capsys):
         server.main(["--config", str(path)])
     except Exception:
         return traceback.format_exc()
+    return ""
 
 
 def _passwd(path, capsys):
     assert ui_passwd.main(["--config", str(path)]) != 0
+    return ""
 
 
 def _wizard(path, capsys):
@@ -75,6 +78,7 @@ def _quickstart(path, capsys):
         quickstart._read_ui_port_from_config(str(path))
     except Exception:
         return traceback.format_exc()
+    return ""
 
 
 READERS = [_load, _validate, _daemon, _web_ui, _passwd, _wizard, _quickstart]

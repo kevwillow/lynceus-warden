@@ -67,7 +67,7 @@ def test_two_threads_add_first_metadata(tmp_path, monkeypatch, shared, how):
         try:
             both_read.wait()
         except threading.BrokenBarrierError:
-            pass
+            pass  # the lock holds the other thread back, so the wait times out
 
     real = Database._write_metadata
     monkeypatch.setattr(

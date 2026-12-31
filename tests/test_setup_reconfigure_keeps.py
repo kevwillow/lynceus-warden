@@ -90,7 +90,7 @@ def kismet(monkeypatch):
     for module in (wiz, steps_capture):
         monkeypatch.setattr(module, "probe_ntfy", ntfy)
     monkeypatch.setattr(steps_kismet, "enumerate_capture_adapters", lambda: [])
-    monkeypatch.setattr(steps_kismet, "_read_kismet_site_conf_sources", lambda: set())
+    monkeypatch.setattr(steps_kismet, "_read_kismet_site_conf_sources", set)
     return seen
 
 

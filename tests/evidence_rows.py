@@ -7,7 +7,8 @@ that already exists.
 
 from __future__ import annotations
 
-from lynceus.db import Database, insert_evidence_row
+from lynceus import db as db_module
+from lynceus.db import Database
 from lynceus.evidence import capture_evidence
 
 
@@ -17,4 +18,4 @@ def save_evidence(db: Database, alert_id: int, mac: str, record, **kwargs) -> in
     if row is None:
         return None
     with db.transaction() as conn:
-        return insert_evidence_row(conn, alert_id, row)
+        return db_module.insert_evidence_row(conn, alert_id, row)

@@ -350,7 +350,7 @@ def test_a_notifier_that_raises_leaves_nothing_taken(db, site, raises):
     try:
         work(bad)
     except _Abort:
-        pass
+        pass  # raised on purpose, the asserts below check what is left
     assert len(bad.sent) == 1
     assert poller._SENDING == set()
 

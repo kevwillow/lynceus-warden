@@ -725,7 +725,7 @@ class BleBridge:
                         try:
                             await asyncio.wait_for(stop.wait(), timeout=_RESTART_BACKOFF_SECONDS)
                         except TimeoutError:
-                            pass
+                            pass  # the backoff is over, so scan again
         finally:
             self._flush(int(time.time()), final=True)  # drain the buffer at shutdown
             self.db.close()  # bridge owns its connection lifecycle

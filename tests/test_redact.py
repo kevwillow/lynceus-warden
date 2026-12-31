@@ -447,7 +447,7 @@ def test_a_file_that_cannot_be_proven_clean_is_refused_not_shipped(monkeypatch):
     """`RedactionFailure` is an exception rather than a warning on purpose:
     every other outcome in that module ends with a file inside a shareable
     archive, so a failure that merely logged would be a failure that shipped."""
-    import lynceus.redact as redact
+    from lynceus import redact
 
     monkeypatch.setattr(redact, "_mask", lambda *a, **k: None)  # masks nothing
     with pytest.raises(RedactionFailure) as raised:

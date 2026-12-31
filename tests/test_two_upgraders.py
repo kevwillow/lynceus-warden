@@ -298,7 +298,7 @@ def test_a_failed_migration_releases_the_lock(tmp_path, monkeypatch):
     with pytest.raises(sqlite3.OperationalError) as caught:
         Database(str(folder / "l.db"))
     assert lock_is_free(folder)
-    del caught
+    assert "syntax error" in str(caught.value)
 
 
 def test_a_forked_child_does_not_keep_the_lock(tmp_path):
@@ -434,9 +434,9 @@ def test_two_processes_adding_one_pattern_store_one_row(tmp_path):
         other.stdin.write("go\n")
         other.stdin.flush()
         try:
-            other.wait(timeout=1.5)  # it cannot finish while we hold the write lock
+            other.wait(timeout=1.5)
         except subprocess.TimeoutExpired:
-            pass
+            pass  # expected: it cannot finish while we hold the write lock
 
     with Database(str(path)) as db:
         db._conn.set_trace_callback(let_the_other_add)
