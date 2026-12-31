@@ -187,7 +187,7 @@ def test_the_throttle_runs_BEFORE_scrypt(authed_app, monkeypatch):
     this control exists to cap is the scrypt itself. Asserted by spying on the
     verification and requiring it never runs.
     """
-    import lynceus.webui.app as app_mod
+    from lynceus.webui import app as app_mod
 
     app = authed_app[0]
     app.state.login_limiter._global_tokens = 0.0

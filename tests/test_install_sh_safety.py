@@ -120,7 +120,7 @@ def open_box():
         for folder, names, _ in os.walk(base):
             for name in names:
                 if not os.path.islink(os.path.join(folder, name)):
-                    os.chmod(os.path.join(folder, name), 0o755)
+                    os.chmod(os.path.join(folder, name), 0o700)
         shutil.rmtree(base)
 
 
@@ -265,7 +265,7 @@ def test_a_program_left_running_does_not_keep_the_lock(box):
             try:
                 os.kill(int(pid_file.read_text()), signal.SIGKILL)
             except ProcessLookupError:
-                pass
+                pass  # the process is already gone
 
 
 def test_a_killed_run_leaves_nothing_that_blocks_the_next(box):
@@ -814,10 +814,13 @@ def _without_proc(box, *args):
     that there is no /dev/fd either."""
     env = dict(os.environ, PATH=f"{box.bin}{os.pathsep}{os.environ['PATH']}",
                HOME=str(box.tmp / "home"), **_shadow("rm"))
+    script = (
+        'unset -f rm; umount -l /proc && [[ ! -e /dev/fd/0 ]] || exit 99\n'
+        'exec env "BASH_FUNC_rm%%=() {  echo SHADOWED >&2; }" bash "$@"'
+    )
     return subprocess.run(
         ["unshare", "--mount", "--propagation", "private", "bash", "-c",
-         'unset -f rm; umount -l /proc && [[ ! -e /dev/fd/0 ]] || exit 99\n'
-         'exec env "BASH_FUNC_rm%%=() {  echo SHADOWED >&2; }" bash "$@"',
+         script,
          "_", str(box.install_sh), *args],
         capture_output=True, text=True, env=env, timeout=30,
     )

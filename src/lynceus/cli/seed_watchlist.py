@@ -340,8 +340,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=args.log_level)
 
     try:
-        db = Database(args.db)
-        try:
+        with Database(args.db) as db:
             total_inserted = 0
             total_skipped = 0
             refused: list[str] = []
@@ -357,8 +356,6 @@ def main(argv: list[str] | None = None) -> int:
                 ins, skp = seed_from_yaml(db, args.yaml, refused)
                 total_inserted += ins
                 total_skipped += skp
-        finally:
-            db.close()
     except Exception:
         logger.exception("seed failed")
         return 1

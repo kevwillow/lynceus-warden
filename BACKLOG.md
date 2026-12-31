@@ -1820,6 +1820,18 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
 - **`/export.zip` and the case file route answer a bare 500 on a damaged database file.**
 - **A line break in `--out` or `--db` gives more than one error line.**
 
+## Two tests that aren't on their own (2026-12-31)
+
+- **Nine tests in `tests/test_alert_send_claim.py` fail when they run after
+  `tests/test_alert_survives_a_crash.py` in the same process.**
+  `test_second_poller_between_alert_row_and_claim_gives_one_push` swaps `poller._SENDING` in the
+  middle of a send, so the entry of that send stays in the real set. The normal order is
+  alphabetical and never hits it. Fix: give that test its own empty set before the send starts.
+- **`test_validate.py::test_orchestrator_all_valid` reads the real
+  `/var/lib/lynceus/allowlist_ui.yaml`.** It fails on a machine where Lynceus is installed and a
+  device was allowlisted in the web UI, because the tests may not read that file. Fix: point the
+  test at a data folder of its own, as `_wire_scope` does for the config folder.
+
 ## Home presence (2026-12-20): measured on hardware, not yet
 
 - **Kismet `dot11.device.last_bssid` is unconfirmed on a live capture.** Home networks on

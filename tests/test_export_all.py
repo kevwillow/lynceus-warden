@@ -487,7 +487,7 @@ def _force(tmp_path, out):
     try:
         return cli.main(["--db", str(tmp_path / "x.db"), "--out", str(out), "--force"])
     except (KeyboardInterrupt, SystemExit) as exc:  # would end the whole pytest run
-        pytest.fail(f"the command did not handle {exc!r}")
+        raise AssertionError(f"the command did not handle {exc!r}") from exc
 
 
 def _cli_day(monkeypatch):

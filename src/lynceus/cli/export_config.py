@@ -261,7 +261,7 @@ def _resolved_state_paths(scope: ResolvedScope) -> list[Path]:
                 # so we only override when the operator set something else.
                 db_path = Path(cfg.db_path)
         except Exception:
-            pass
+            pass  # unreadable or invalid config: keep the default path
 
     return [db_path]
 
