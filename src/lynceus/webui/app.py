@@ -11,14 +11,16 @@ import io
 import json
 import logging
 import math
+import re
 import sqlite3
 import time
+import unicodedata
 from pathlib import Path
 from typing import Annotated, Any
 from typing import get_args as _typing_get_args
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, Form, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
 from fastapi import Path as PathParam
 from fastapi.responses import (
     HTMLResponse,
@@ -46,7 +48,7 @@ from lynceus.allowlist import (
 )
 from lynceus.ble_bridge_checks import bridge_source_name, collect_bridge_warnings
 from lynceus.casefile.bundle import ExportTooLarge, build_zip_bytes, bundle_name
-from lynceus.casefile.query import build_case_file
+from lynceus.casefile.query import BadValue, build_case_file
 from lynceus.config import Config
 from lynceus.csv_safety import csv_safe_cell as _csv_safe_cell
 from lynceus.db import (
@@ -571,6 +573,71 @@ def _entry_status_label(entry, now_ts: int) -> str:
     return "expired"
 
 
+#: Characters a checkbox value cannot carry as they are: a browser rewrites line
+#: breaks and NUL, and a lone surrogate cannot be sent in a page. "%" is the
+#: escape itself.
+_ENTRY_KEY_UNSAFE = re.compile("[%\r\n\x00\ud800-\udfff]")
+
+
+def _encode_entry_pattern(pattern: str) -> str:
+    return _ENTRY_KEY_UNSAFE.sub(lambda m: f"%{ord(m[0]):04x}", pattern)
+
+
+def _entry_key(pattern_type: str, pattern: str) -> str:
+    """The checkbox value. A "%" after the type marks an escaped pattern."""
+    encoded = _encode_entry_pattern(pattern)
+    mark = "%" if encoded != pattern else ""
+    return f"{pattern_type}{mark}:{encoded}"
+
+
+def _parse_entry_key(value: str) -> tuple[str, str]:
+    """``(pattern_type, pattern)``, either of them empty for a malformed value.
+
+    A value without the mark is taken as written: a page loaded before patterns
+    were escaped sends it that way.
+    """
+    pattern_type, _, pattern = value.partition(":")
+    if pattern_type.endswith("%"):
+        pattern_type = pattern_type[:-1]
+        pattern = re.sub("%([0-9a-f]{4})", lambda m: chr(int(m[1], 16)), pattern)
+    return pattern_type, pattern
+
+
+def _printable(text: str) -> str:
+    """``text`` with anything a UTF-8 page cannot hold replaced by "?"."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+#: Form fields whose route answers for text that is not valid UTF-8 itself.
+_TEXT_CHECKED_BY_ROUTE = {
+    "/login": frozenset({"password", "next"}),
+    "/allowlist/add": frozenset({"pattern", "pattern_type", "note", "expires_at"}),
+}
+
+
+async def _refuse_unencodable_form(request: Request) -> None:
+    """400 for a form field that is not valid UTF-8 text.
+
+    A multipart form names its own charset, and some (utf-7) can produce a lone
+    surrogate, which fails later wherever it is written out. Runs for every
+    route, so a new one is covered without being listed.
+    """
+    if request.method != "POST":
+        return
+    checked_by_route = _TEXT_CHECKED_BY_ROUTE.get(request.scope["path"], frozenset())
+    try:
+        form = await request.form()
+        for key, value in form.multi_items():
+            if not isinstance(value, str):
+                value = value.filename or ""
+            elif key in checked_by_route:
+                continue
+            value.encode("utf-8")
+    except UnicodeError:
+        # Also raised by the parser for a charset that cannot decode the form.
+        raise HTTPException(status_code=400, detail="form text is not valid UTF-8") from None
+
+
 def _filter_allowlist_entries(
     tagged: list,
     *,
@@ -604,15 +671,15 @@ def _filter_allowlist_entries(
                 continue
         rows.append(
             {
-                "pattern": entry.pattern,
+                "pattern": _printable(entry.pattern),
                 "pattern_type": entry.pattern_type,
-                "note": entry.note or "",
+                "note": _printable(entry.note or ""),
                 "expires_at": entry.expires_at,
                 "added_at": entry.added_at,
                 "source": src,
                 "status": status_label,
                 "composite_key": (
-                    f"{entry.pattern_type}:{entry.pattern}" if src == "ui" else None
+                    _entry_key(entry.pattern_type, entry.pattern) if src == "ui" else None
                 ),
             }
         )
@@ -1008,7 +1075,9 @@ def _safe_redirect_target(request: Request, default: str) -> str:
         return "/alerts"
     if path.startswith("/alerts/"):
         suffix = path[len("/alerts/") :]
-        if suffix.isdigit() and int(suffix) >= 1:
+        # isdigit() alone passes characters int() refuses, and int() raises
+        # on very long input. 18 digits always fits SQLite's integer.
+        if suffix.isascii() and suffix.isdigit() and len(suffix) <= 18 and int(suffix) >= 1:
             return path
     return default
 
@@ -2558,6 +2627,7 @@ def create_app(
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        dependencies=[Depends(_refuse_unencodable_form)],
     )
 
     app.state.db = db
@@ -2746,6 +2816,11 @@ def create_app(
                 "back_href": back_href,
             },
         )
+
+    @app.exception_handler(BadValue)
+    async def _bad_value_handler(request: Request, exc: BadValue):
+        logger.warning("export refused: %s", exc)
+        return await _http_exception_handler(request, HTTPException(500, str(exc)))
 
     # --- Sign in / sign out -------------------------------------------------
     #
@@ -6906,9 +6981,15 @@ def create_app(
             # `load_allowlist_with_source` merges primary and UI entries, and
             # the discriminator is only valid within the UI file's own append
             # order. A merged list is not that order.
-            clock_disagreements = find_impossible_ui_entries(
-                app.state.config.resolved_ui_allowlist_path(), render_now_ts
-            )
+            clock_disagreements = [
+                d._replace(
+                    pattern=_printable(d.pattern),
+                    preceded_by_pattern=_printable(d.preceded_by_pattern),
+                )
+                for d in find_impossible_ui_entries(
+                    app.state.config.resolved_ui_allowlist_path(), render_now_ts
+                )
+            ]
 
         # Pagination is applied in Python on the already-filtered list
         # rather than via SQL because the allowlist sits in YAML on
@@ -7016,12 +7097,14 @@ def create_app(
                 status_code=400,
                 detail="allowlist_path is not configured; nothing to write to",
             )
-        echo = {
+        submitted = {
             "pattern": pattern,
             "pattern_type": pattern_type,
             "note": note or "",
             "expires_at": expires_at or "",
         }
+        # The error page is sent as UTF-8, which has no lone surrogates.
+        echo = {k: v.encode("utf-8", "replace").decode("utf-8") for k, v in submitted.items()}
         pattern_stripped = pattern.strip()
         if not pattern_stripped:
             return _render_allowlist(
@@ -7037,6 +7120,30 @@ def create_app(
                 q=None, source="all", status="all", type_="all",
                 add_form=echo,
                 add_error=f"invalid pattern_type: {pattern_type!r}.",
+                http_status=400,
+            )
+        # Checked here and not in AllowlistEntry: the model also loads saved
+        # files, where one refused entry would fail the whole load.
+        pattern_error = None
+        # Not isprintable(): it refuses some valid emoji names.
+        if any(unicodedata.category(ch) in ("Cc", "Cs", "Zl", "Zp") for ch in pattern_stripped):
+            pattern_error = (
+                "pattern must not contain control characters, line breaks "
+                "or invalid characters."
+            )
+        elif pattern_type == "ssid":
+            # An SSID is 32 bytes at most. The matcher compares with Kismet's
+            # display name, which we believe can be longer when bytes are
+            # escaped with a backslash, so those get four times the room.
+            max_bytes = 128 if "\\" in pattern_stripped else 32
+            if len(pattern_stripped.encode("utf-8")) > max_bytes:
+                pattern_error = f"ssid pattern must be {max_bytes} bytes or fewer."
+        if pattern_error:
+            return _render_allowlist(
+                request,
+                q=None, source="all", status="all", type_="all",
+                add_form=echo,
+                add_error=pattern_error,
                 http_status=400,
             )
         try:
@@ -7056,6 +7163,15 @@ def create_app(
                 q=None, source="all", status="all", type_="all",
                 add_form=echo,
                 add_error="note must be 500 characters or fewer.",
+                http_status=400,
+            )
+        # Surrogates only: a line break in a note is fine.
+        if any(unicodedata.category(ch) == "Cs" for ch in note_clean or ""):
+            return _render_allowlist(
+                request,
+                q=None, source="all", status="all", type_="all",
+                add_form=echo,
+                add_error="note must not contain invalid characters.",
                 http_status=400,
             )
         try:
@@ -7078,7 +7194,7 @@ def create_app(
         add_ui_entry(ui_path, entry, app.state.config.legacy_ui_allowlist_path())
         actor = request.client.host if request.client else "unknown"
         logger.info(
-            "allowlist UI add: actor=%s pattern_type=%s pattern=%s expires_at=%s",
+            "allowlist UI add: actor=%s pattern_type=%s pattern=%r expires_at=%s",
             actor, entry.pattern_type, entry.pattern, entry.expires_at,
         )
         return RedirectResponse("/allowlist?success=add", status_code=303)
@@ -7104,8 +7220,8 @@ def create_app(
             )
         keys: list[tuple[str, str]] = []
         for ek in entry_keys:
-            ptype, sep, pat = ek.partition(":")
-            if not sep or not ptype or not pat:
+            ptype, pat = _parse_entry_key(ek)
+            if not ptype or not pat:
                 raise HTTPException(
                     status_code=400,
                     detail=f"malformed entry_key: {ek!r}",

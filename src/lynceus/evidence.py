@@ -1,8 +1,9 @@
 """Evidence snapshot capture and retention.
 
-When an alert fires, capture_evidence persists the full Kismet device
-record at that moment, the recent RSSI history pulled from Kismet's
-signal RRD, and (when present) the GPS fix. The captured row is the
+When an alert fires, capture_evidence builds the row that keeps the full
+Kismet device record at that moment, the recent RSSI history pulled from Kismet's
+signal RRD, and (when present) the GPS fix. ``Database.add_alert`` saves it with
+the alert. The captured row is the
 foundational artefact for transparency reporting, FOIA requests,
 journalism use cases, and v0.4.1 movement-aware alerting.
 
@@ -221,19 +222,18 @@ def _extract_gps(kismet_record: dict) -> dict[str, Any]:
 
 
 def capture_evidence(
-    db: Database,
-    alert_id: int,
     mac: str,
     kismet_record: Any,
     *,
     now_ts: int | None = None,
     capture: CaptureConfig | None = None,
     store_gps: bool = False,
-) -> int | None:
-    """Persist an evidence snapshot for the given alert.
+) -> tuple | None:
+    """Build the evidence row for an alert that is about to be written.
 
-    Returns the new row id on success, or None on capture failure (in
-    which case a WARNING is logged). Never raises — the alert path is
+    Nothing is written here: ``Database.add_alert(evidence=...)`` saves the
+    row with the alert, in one transaction. Returns None on capture failure
+    (in which case a WARNING is logged). Never raises — the alert path is
     too important to derail on a malformed Kismet record.
 
     ``capture`` gates which sensitive fields are persisted into
@@ -278,25 +278,17 @@ def capture_evidence(
         rssi_history_json = (
             json.dumps(_sanitize_floats(rssi_history)) if rssi_history is not None else None
         )
-        with db.transaction() as conn:
-            cur = conn.execute(
-                "INSERT INTO evidence_snapshots("
-                "alert_id, mac, captured_at, kismet_record_json, "
-                "rssi_history_json, gps_lat, gps_lon, gps_alt, gps_captured_at"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    alert_id,
-                    mac,
-                    now_ts,
-                    kismet_record_json,
-                    rssi_history_json,
-                    gps["lat"],
-                    gps["lon"],
-                    gps["alt"],
-                    gps["captured_at"],
-                ),
-            )
-            return int(cur.lastrowid)
+        row = (
+            mac,
+            now_ts,
+            kismet_record_json,
+            rssi_history_json,
+            gps["lat"],
+            gps["lon"],
+            gps["alt"],
+            gps["captured_at"],
+        )
+        return row
     except Exception as exc:
         # Only the exception type name is safe to log unconditionally:
         # the formatted exception body can contain field values from
@@ -306,8 +298,7 @@ def capture_evidence(
         # explicitly raise the log level to DEBUG accept the leakage
         # in exchange for full diagnostic context.
         logger.warning(
-            "Failed to capture evidence for alert %s (mac %s): %s",
-            alert_id,
+            "Failed to capture evidence for alert (new) (mac %s): %s",
             mac,
             type(exc).__name__,
         )

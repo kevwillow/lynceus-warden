@@ -161,7 +161,7 @@ def test_one_failing_advert_does_not_stop_the_others(bridge):
 
     def flaky(mac, *a, **kw):
         if mac == _MAC:
-            raise RuntimeError("database is locked")
+            raise RuntimeError("this advert cannot be stored")
         return real(mac, *a, **kw)
 
     import unittest.mock

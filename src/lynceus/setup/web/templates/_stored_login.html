@@ -1,0 +1,10 @@
+<input type="hidden" name="shown_url" value="{{ stored_shown }}">
+{% if login_note %}
+<p><small>A login is stored and not shown. Leave the address as it is to keep it, or type the full address to change it.</small></p>
+{% endif %}
+{% if retype_login %}
+<p><small>The login you typed must be typed again.</small></p>
+{% endif %}
+{% if stored_login %}
+<label><input type="checkbox" name="remove_login"{% if remove_ticked %} checked{% endif %}> Remove the stored login</label>
+{% endif %}

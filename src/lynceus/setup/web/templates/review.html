@@ -67,7 +67,7 @@
     <header><strong>Capture threshold</strong>
       &middot; <a href="/step/10">edit</a></header>
     <dl>
-      <dt>min_rssi</dt><dd><code>{{ summary.min_rssi }}</code> dBm</dd>
+      <dt>min_rssi</dt><dd><code>{{ summary.min_rssi }}</code>{% if summary.min_rssi is number %} dBm{% endif %}</dd>
     </dl>
   </article>
 

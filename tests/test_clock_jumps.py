@@ -35,10 +35,10 @@ import pytest
 from lynceus.db import Database
 from lynceus.evidence import (
     STATE_KEY_LAST_EVIDENCE_PRUNE,
-    capture_evidence,
     maybe_prune_evidence,
 )
 from lynceus.retention import STATE_KEY_LAST_SIGHTINGS_PRUNE, maybe_prune_sightings
+from tests.evidence_rows import save_evidence
 
 NOW = 1_700_000_000
 DAY = 86_400
@@ -70,13 +70,7 @@ def seed_evidence(db, mac="aa:1", days=(0, 200, 400)):
         ts=NOW, rule_name="r", mac=mac, message="m", severity="high"
     )
     for d in days:
-        capture_evidence(
-            db,
-            alert_id=alert_id,
-            mac=mac,
-            kismet_record={"d": d},
-            now_ts=NOW - d * DAY,
-        )
+        save_evidence(db, alert_id, mac, {"d": d}, now_ts=NOW - d * DAY)
 
 
 def sighting_rows(db):

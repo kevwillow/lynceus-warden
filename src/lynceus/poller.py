@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import datetime as _dt
+import functools
 import json
 import logging
 import signal
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
+from weakref import WeakKeyDictionary
 
 from . import __version__, gps_setting, paths, presence
 from .allowlist import (
@@ -22,9 +26,17 @@ from .allowlist import (
     repair_future_dated_ui_entries,
 )
 from .config import Config, load_config
-from .db import Database, WatchfulRecurrence
+from .db import FIRST_SEEN_OWED_PREFIX, Database, WatchfulRecurrence
 from .evidence import capture_evidence, maybe_prune_evidence
-from .kismet import FakeKismetClient, KismetClient
+from .kismet import (
+    KISMET_REPLY_MAX_BYTES,
+    FakeKismetClient,
+    KismetClient,
+    KismetDeadlinePassed,
+    KismetReadTimeout,
+    KismetReplyTooLarge,
+    _cut,
+)
 from .notify import (
     Notifier,
     NullNotifier,
@@ -64,6 +76,11 @@ STATE_KEY_LAST_POLL = "last_poll_ts"
 #: a locked DB or a full disk being cleared. A failure that outlives it is not
 #: transient, so the watermark advances and the loss is logged at ERROR.
 POLL_WATERMARK_MAX_HOLDS = 3
+
+#: Device replies in a row that were too large or too slow before a poll asks
+#: only for the last interval. Such a reply does not move the watermark, so the
+#: next one is asked for the same list and more, and never gets smaller.
+OVERSIZE_POLLS_BEFORE_SKIP = 3
 
 #: How far the wall clock may drift from elapsed monotonic time within one
 #: process before this tick's clock is treated as untrustworthy.
@@ -188,9 +205,19 @@ HEALTH_CHECK_RETRY_BACKOFF: list[float] = [2.0, 4.0, 8.0]
 # tolerance. A single transient failed poll stays below it and never pages the
 # operator; at the default 60s interval the one-shot "down" alert needs roughly
 # three minutes of sustained loss. This governs the RUNTIME path ONLY — the
-# startup check above owns the fail-fast/crash-loop behavior and never reaches
-# this alert.
+# startup check above owns the fail-fast/crash-loop behavior and has a notice of
+# its own, limited across restarts.
 RUNTIME_KISMET_LOSS_THRESHOLD = 3
+
+# The notice that Lynceus could not start. systemd starts it again every few
+# seconds, so the limits are kept in the database: one delivered notice an hour,
+# and after a send that failed, no other try for a quarter of an hour.
+STATE_KEY_START_NOTICE_SENT_TS = "kismet_start_notice_sent_ts"
+STATE_KEY_START_NOTICE_TRIED_TS = "kismet_start_notice_tried_ts"
+#: "1" while a delivered notice has had no "reachable again".
+STATE_KEY_START_NOTICE_OWED = "kismet_start_notice_owed"
+START_NOTICE_INTERVAL_SECONDS = 3600
+START_NOTICE_RETRY_SECONDS = 900
 
 # How many delivery attempts one alert gets before the poller stops retrying
 # it. Wave 5 Finding 12: an alert row used to be committed before the send was
@@ -215,9 +242,10 @@ NOTIFY_MAX_ATTEMPTS = 4
 WATCHFUL_RETRY_BASE_SECONDS = 300
 
 # How long run_forever waits for the BLE bridge thread to drain its buffer and
-# close its own Database after stop() before logging that it overran. Generous
-# relative to a flush tick so a mid-flush shutdown completes cleanly.
-BLE_BRIDGE_JOIN_TIMEOUT_SECONDS = 10.0
+# close its own Database after stop() before logging that it overran. The bridge
+# starts no send later than 3 s after stop() and one send takes at most 10 s, so
+# the last one ends by about 13 s. The rest is database writes.
+BLE_BRIDGE_JOIN_TIMEOUT_SECONDS = 20.0
 
 logger = logging.getLogger(__name__)
 
@@ -228,6 +256,33 @@ logger = logging.getLogger(__name__)
 # the ledger -- stranding an already-pending alert behind the retry's
 # `ts >= escalated_at` filter, permanently. Measured in f44_coldread_probe.py.
 _LEDGER_UNREADABLE = object()
+
+
+#: Alerts this process is sending right now, as (database file, alert id). The
+#: attempt counter cannot show this: until the send returns, the row reads like
+#: one whose send failed. In memory on purpose, so a crash frees them all. Two
+#: processes on one database are not covered.
+_SENDING: set[tuple[str, int]] = set()
+_SENDING_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _taken_for_send(db: Database, alert_id: int):
+    """Take an alert for one send. Yields False if another thread has it.
+
+    Every send of an alert row goes through here: take it, count the attempt,
+    send, write the result down, and only then is it given back.
+    """
+    key = (db.file_key, alert_id)
+    with _SENDING_LOCK:
+        free = key not in _SENDING
+        _SENDING.add(key)
+    try:
+        yield free
+    finally:
+        if free:
+            with _SENDING_LOCK:
+                _SENDING.discard(key)
 
 
 def _watchful_generation_escalated_at(
@@ -470,76 +525,78 @@ def _deliver_watchful_escalation(
     # alert path: losing the counter costs at worst one extra retry, losing the
     # send means the operator is never told.
     #
-    # ⛔ The attempt is also the CLAIM -- same mechanism as the main alert
-    # path. `_retry_watchful_escalation` decides to re-send from a READ of the
+    # ⛔ Taken and counted before sending, as on the main alert path.
+    # `_retry_watchful_escalation` decides to re-send from a READ of the
     # row (`notified_at IS NULL`, attempts left) and two writers can pass that
     # read together. The first-crossing race is closed by migration 026's
     # UNIQUE(entry_id, generation) reservation, but that is taken when the row
     # is WRITTEN and says nothing about how many times an existing row is
     # DELIVERED. Measured: two writers, one escalation row, TWO "this device
     # appears to be following you" notifications.
-    claim_lost = False
-    try:
-        attempts = db.record_alert_notify_attempt(
-            alert_id, expected_attempts=expected_attempts
-        )
-        if attempts is None:
-            claim_lost = True
-    except Exception as e:
-        logger.warning(
-            "Failed to record notify attempt for watchful escalation %s "
-            "(sending anyway): %s",
-            alert_id,
-            e,
-        )
-        attempts = 0
-    if claim_lost:
-        # A definite loss, not an error: another writer is delivering this
-        # escalation, or it already arrived. Returning False is honest -- THIS
-        # call did not deliver it -- and no caller treats that as a reason to
-        # re-emit a row.
-        logger.info(
-            "%s site=escalation-claim alert=%s mac=%s -- a concurrent writer "
-            "claimed this delivery, so the operator is not told twice",
-            RACE_INTERCEPT_LOG_PREFIX,
-            alert_id,
-            mac,
-        )
-        return False
-    try:
-        ok = notifier.send(
-            severity="high",
-            title="lynceus: watchful escalation",
-            message=body,
-            priority_override=4,
-        )
-    except Exception as e:
-        logger.warning(
-            "Notifier raised for watchful escalation %s: %s", mac, e
-        )
-        return False
-    if not ok:
-        logger.warning(
-            "Watchful escalation for %s NOT delivered (attempt %d/%d)%s",
-            mac,
-            attempts,
-            NOTIFY_MAX_ATTEMPTS,
-            ""
-            if attempts < NOTIFY_MAX_ATTEMPTS
-            else " -- giving up; the operator has NOT been told this device "
-            "keeps recurring",
-        )
-        return False
-    try:
-        db.mark_alert_notified(alert_id, now_ts=now_ts)
-    except Exception as e:
-        logger.warning(
-            "Delivered watchful escalation %s but failed to stamp it "
-            "(it may be re-sent once): %s",
-            alert_id,
-            e,
-        )
-    return True
+    with _taken_for_send(db, alert_id) as free:
+        claim_lost = not free
+        if free:
+            try:
+                attempts = db.record_alert_notify_attempt(
+                    alert_id, expected_attempts=expected_attempts
+                )
+                if attempts is None:
+                    claim_lost = True
+            except Exception as e:
+                logger.warning(
+                    "Failed to record notify attempt for watchful escalation %s "
+                    "(sending anyway): %s",
+                    alert_id,
+                    e,
+                )
+                attempts = 0
+        if claim_lost:
+            # A definite loss, not an error: another writer is delivering this
+            # escalation, or it already arrived. Returning False is honest -- THIS
+            # call did not deliver it -- and no caller treats that as a reason to
+            # re-emit a row.
+            logger.info(
+                "%s site=escalation-claim alert=%s mac=%s -- a concurrent writer "
+                "claimed this delivery, so the operator is not told twice",
+                RACE_INTERCEPT_LOG_PREFIX,
+                alert_id,
+                mac,
+            )
+            return False
+        try:
+            ok = notifier.send(
+                severity="high",
+                title="lynceus: watchful escalation",
+                message=body,
+                priority_override=4,
+            )
+        except Exception as e:
+            logger.warning(
+                "Notifier raised for watchful escalation %s: %s", mac, e
+            )
+            return False
+        if not ok:
+            logger.warning(
+                "Watchful escalation for %s NOT delivered (attempt %d/%d)%s",
+                mac,
+                attempts,
+                NOTIFY_MAX_ATTEMPTS,
+                ""
+                if attempts < NOTIFY_MAX_ATTEMPTS
+                else " -- giving up; the operator has NOT been told this device "
+                "keeps recurring",
+            )
+            return False
+        try:
+            db.mark_alert_notified(alert_id, now_ts=now_ts)
+        except Exception as e:
+            logger.warning(
+                "Delivered watchful escalation %s but failed to stamp it "
+                "(it may be re-sent once): %s",
+                alert_id,
+                e,
+            )
+        return True
 
 
 def _retry_watchful_escalation(
@@ -653,8 +710,8 @@ def _retry_watchful_escalation(
         mac=entry.mac,
         body=str(row["message"]),
         now_ts=now_ts,
-        # The claim must be keyed on the value THIS retry decided from, so a
-        # second writer that read the same row loses it.
+        # Keyed on the value THIS retry decided from, so a second writer that
+        # read the same row loses, also after the first one has finished.
         expected_attempts=attempts,
     )
 
@@ -678,6 +735,27 @@ _RULE_TYPES_WITHOUT_A_ROW = frozenset(
 )
 
 
+#: Addresses a pass of process_observation in this process is handling as new,
+#: with the thread doing it. An owed marker on one of them is not abandoned: the
+#: poll loop or the BLE bridge is still working on it.
+_NEW_IN_FLIGHT: dict[str, int] = {}
+
+
+def _releases_new_address(func):
+    """Free the address when the pass that took it ends, however it ends."""
+
+    @functools.wraps(func)
+    def wrapper(obs, *args, **kwargs):
+        try:
+            return func(obs, *args, **kwargs)
+        finally:
+            if _NEW_IN_FLIGHT.get(obs.mac) == threading.get_ident():
+                del _NEW_IN_FLIGHT[obs.mac]
+
+    return wrapper
+
+
+@_releases_new_address
 def process_observation(
     obs,
     db,
@@ -707,7 +785,15 @@ def process_observation(
     ``now_ts`` required for retention and evidence pruning.
     """
     existing_device = db.get_device(obs.mac)
-    is_new = existing_device is None
+    # Also new while still owed: an earlier pass stored the device and then
+    # died or raised before its alerts were written. A pass still running in
+    # another thread is not that.
+    owed_key = FIRST_SEEN_OWED_PREFIX + obs.mac
+    is_new = existing_device is None or db.get_state(owed_key) is not None
+    if is_new:
+        # Taken before the device row is written. setdefault is atomic.
+        me = threading.get_ident()
+        is_new = _NEW_IN_FLIGHT.setdefault(obs.mac, me) == me or existing_device is None
     if effective_location_id not in ensured_locations:
         db.ensure_location(effective_location_id, effective_location_label)
         ensured_locations.add(effective_location_id)
@@ -763,18 +849,13 @@ def process_observation(
             now_ts,
         )
         observed_at = now_ts
-    gps = (obs.gps_lat, obs.gps_lon, obs.gps_alt)
-    # Asked again here: this fetch may have started before the operator turned
-    # GPS off and deleted the stored positions.
-    if obs.gps_lat is not None and not gps_setting.is_enabled(db):
-        gps = (None, None, None)
     db.insert_sighting(
         mac=obs.mac,
         ts=observed_at,
         rssi=obs.rssi,
         ssid=obs.ssid,
         location_id=effective_location_id,
-        gps=gps,
+        gps=(obs.gps_lat, obs.gps_lon, obs.gps_alt),
     )
     processed_counter[0] += 1
     admitted_counter[0] += 1
@@ -860,6 +941,8 @@ def process_observation(
                     sh.severity,
                     expires_suffix,
                 )
+            if is_new:
+                db.delete_state(owed_key)
             return
     # Watchful tracking gate (migration 018). Per the locked
     # gate-ordering decision -- allowlist -> watchful tracking
@@ -1181,6 +1264,8 @@ def process_observation(
                     "watchful snooze suppressing original alerts: mac=%s",
                     obs.mac,
                 )
+                if is_new:
+                    db.delete_state(owed_key)
                 return
     # ⛔ `shadow_hits` never reaches the alert path below. `evaluate` returns
     # only alertable hits; a shadow rule's hits arrive here and nowhere else.
@@ -1227,7 +1312,18 @@ def process_observation(
             drone_id_prefix=obs.drone_id_prefix,
             ble_local_name=obs.ble_local_name,
         )
+    # How far back an existing alert counts. None means no dedup.
+    window_since = None
+    if config.alert_dedup_window_seconds > 0:
+        window_since = now_ts - config.alert_dedup_window_seconds
     for hit in hits:
+        # A first-seen hit also looks back to the device's first_seen: an
+        # earlier, interrupted pass may have written its alert longer ago than
+        # the window. Every other rule keeps the window, so it can alert again.
+        dedup_since = window_since
+        if is_new and hit.rule_type == "new_non_randomized_device":
+            first_seen = existing_device["first_seen"] if existing_device else now_ts
+            dedup_since = first_seen if dedup_since is None else min(dedup_since, first_seen)
         # Rule_type snooze gate. Sequenced BEFORE dedup because
         # snooze is the wider / stronger statement: "no emits
         # from this rule_type at all". Skipping dedup avoids
@@ -1269,9 +1365,8 @@ def process_observation(
         #                                 notified_at NULL so /settings can
         #                                 still report it as undelivered.
         retry_alert: dict | None = None
-        if config.alert_dedup_window_seconds > 0:
-            since = now_ts - config.alert_dedup_window_seconds
-            recent = db.get_recent_alert_for_rule_and_mac(hit.rule_name, hit.mac, since)
+        if dedup_since is not None:
+            recent = db.get_recent_alert_for_rule_and_mac(hit.rule_name, hit.mac, dedup_since)
             if recent is not None:
                 if recent.get("notified_at") is not None:
                     logger.debug("dedup-skip %s/%s", hit.rule_name, hit.mac)
@@ -1299,10 +1394,21 @@ def process_observation(
         else:
             hit_match_id = matched_watchlist_id
         if retry_alert is not None:
-            # Reuse the row; do NOT re-capture evidence, which is keyed to the
-            # original alert id and already stored.
+            # Reuse the row; do NOT re-capture evidence, which was saved with
+            # the original alert.
             new_alert_id = int(retry_alert["id"])
         else:
+            # Built first, saved in the alert's own transaction, so a crash
+            # cannot leave the alert without it.
+            evidence = None
+            if config.evidence_capture_enabled and obs.raw_record is not None:
+                evidence = capture_evidence(
+                    hit.mac,
+                    obs.raw_record,
+                    now_ts=now_ts,
+                    capture=config.capture,
+                    store_gps=config.evidence_store_gps,
+                )
             try:
                 if hit.rule_type == "home_presence" and presence_cooldown:
                     # One alert per cooldown for the whole rule, so a crowd
@@ -1310,7 +1416,6 @@ def process_observation(
                     # Checked INSIDE the insert: as a separate read, the poll
                     # loop and the BLE thread could both pass it. Fresh alerts
                     # only; the retry arm above never comes here.
-                    dedup = config.alert_dedup_window_seconds
                     new_alert_id = db.add_alert_if_none_since(
                         ts=now_ts,
                         rule_name=hit.rule_name,
@@ -1319,13 +1424,14 @@ def process_observation(
                         severity=hit.severity,
                         matched_watchlist_id=hit_match_id,
                         rule_type=hit.rule_type,
-                        since_ts=now_ts - dedup if dedup > 0 else now_ts + 1,
+                        since_ts=dedup_since if dedup_since is not None else now_ts + 1,
                         rule_quiet_since=now_ts - presence_cooldown,
+                        evidence=evidence,
                     )
                     if new_alert_id is None:
                         logger.debug("home presence cooldown-skip %s", hit.mac)
                         continue
-                elif config.alert_dedup_window_seconds > 0:
+                elif dedup_since is not None:
                     # ⛔ Finding 58. The dedup above is a READ; this is the
                     # WRITE, and the read is not true any more by the time we
                     # get here if another writer inserted in between.
@@ -1349,7 +1455,8 @@ def process_observation(
                         severity=hit.severity,
                         matched_watchlist_id=hit_match_id,
                         rule_type=hit.rule_type,
-                        since_ts=now_ts - config.alert_dedup_window_seconds,
+                        since_ts=dedup_since,
+                        evidence=evidence,
                     )
                     if new_alert_id is None:
                         # Another writer alerted for this rule+mac inside the
@@ -1371,6 +1478,7 @@ def process_observation(
                         severity=hit.severity,
                         matched_watchlist_id=hit_match_id,
                         rule_type=hit.rule_type,
+                        evidence=evidence,
                     )
             except Exception as e:
                 # ⛔ Do NOT swallow this. The rule has already MATCHED: a
@@ -1407,20 +1515,6 @@ def process_observation(
                 raise RuntimeError(
                     f"failed to write alert {hit.rule_name} for {hit.mac}: {e}"
                 ) from e
-        if (
-            retry_alert is None
-            and config.evidence_capture_enabled
-            and obs.raw_record is not None
-        ):
-            capture_evidence(
-                db,
-                new_alert_id,
-                hit.mac,
-                obs.raw_record,
-                now_ts=now_ts,
-                capture=config.capture,
-                store_gps=config.evidence_store_gps,
-            )
         title = f"lynceus: {hit.severity.upper()} alert"
         suffix = ""
         device_category = None
@@ -1449,15 +1543,16 @@ def process_observation(
         # losing the send means the operator is never told, which is the exact
         # failure Finding 12 exists to close.
         #
-        # ⛔ And the attempt is a CLAIM, which is what makes it safe to send.
-        # The dedup decision above is a READ; on the retry arm nothing
+        # ⛔ Before sending, the alert is taken, which is what makes it safe to
+        # send. The dedup decision above is a READ; on the retry arm nothing
         # re-asserted it at the send, so both writers could read one
         # undelivered row and both notify. Finding 58 closed that shape on the
         # INSERT arm only -- deliberately, since a conditional insert would
-        # turn a re-send into a silent skip (Wave 5 Finding 12). The CAS is
-        # the other half: the loser skips this instant, the WINNER is sending
-        # right now, and a failed send leaves `notified_at` NULL so the next
-        # tick retries. Nothing is swallowed for the window.
+        # turn a re-send into a silent skip (Wave 5 Finding 12). Two checks
+        # cover the rest: `_taken_for_send` while the other thread is still
+        # sending, and the compare-and-swap on the counter when this row was
+        # read before it finished. The loser skips this instant only; a failed
+        # send leaves `notified_at` NULL so the next tick retries.
         #
         # `expected_attempts` is what the dedup read saw -- 0 on the fresh arm,
         # where `add_alert_if_none_since` has already made us the only writer
@@ -1467,77 +1562,95 @@ def process_observation(
             if retry_alert is not None
             else 0
         )
-        claim_lost = False
-        try:
-            attempts = db.record_alert_notify_attempt(
-                new_alert_id, expected_attempts=expected_attempts
-            )
-            if attempts is None:
-                claim_lost = True
-        except Exception as e:
-            logger.warning(
-                "Failed to record notify attempt for alert %s (sending anyway): %s",
-                new_alert_id,
-                e,
-            )
-            attempts = 0
-        if claim_lost:
-            # ⚠️ A LOST CLAIM, never an error -- the two are deliberately
-            # distinguishable, because a raise must still send.
-            logger.info(
-                "%s site=alert-claim rule=%s mac=%s alert=%s -- a concurrent "
-                "writer claimed this delivery, so the operator is not told twice",
-                RACE_INTERCEPT_LOG_PREFIX,
-                hit.rule_name,
-                hit.mac,
-                new_alert_id,
-            )
-            continue
-        try:
-            ok = notifier.send(
-                severity=hit.severity,
-                title=title,
-                message=hit.message + suffix + type_suffix,
-            )
-            if ok:
-                # ⭐ Only NOW is this alert deduplicatable. Until this row is
-                # stamped, the next poll retries it rather than assuming the
-                # operator was told (Wave 5 Finding 12).
-                #
-                # Guarded for the same reason as the counter above: this runs
-                # inside poll_once's per-observation try/except. If the stamp
-                # fails the delivery still happened, and the worst case is one
-                # duplicate notification on the next poll -- strictly better
-                # than abandoning the rest of this observation's hits.
+        with _taken_for_send(db, new_alert_id) as free:
+            claim_lost = not free
+            uncounted = False
+            if free:
                 try:
-                    db.mark_alert_notified(new_alert_id, now_ts=now_ts)
+                    attempts = db.record_alert_notify_attempt(
+                        new_alert_id, expected_attempts=expected_attempts
+                    )
+                    if attempts is None:
+                        claim_lost = True
                 except Exception as e:
                     logger.warning(
-                        "Delivered alert %s but failed to stamp it as notified "
-                        "(it may be re-sent once): %s",
+                        "Failed to record notify attempt for alert %s (sending anyway): %s",
                         new_alert_id,
                         e,
                     )
-            else:
+                    attempts = 0
+                    uncounted = True
+            if claim_lost:
+                # ⚠️ A LOST CLAIM, never an error -- the two are deliberately
+                # distinguishable, because a raise must still send.
+                logger.info(
+                    "%s site=alert-claim rule=%s mac=%s alert=%s -- a concurrent "
+                    "writer claimed this delivery, so the operator is not told twice",
+                    RACE_INTERCEPT_LOG_PREFIX,
+                    hit.rule_name,
+                    hit.mac,
+                    new_alert_id,
+                )
+                continue
+            ok = False
+            try:
+                ok = notifier.send(
+                    severity=hit.severity,
+                    title=title,
+                    message=hit.message + suffix + type_suffix,
+                )
+                if ok:
+                    # ⭐ Only NOW is this alert deduplicatable. Until this row is
+                    # stamped, the next poll retries it rather than assuming the
+                    # operator was told (Wave 5 Finding 12).
+                    #
+                    # Guarded for the same reason as the counter above: this runs
+                    # inside poll_once's per-observation try/except. If the stamp
+                    # fails the delivery still happened, and the worst case is one
+                    # duplicate notification on the next poll -- strictly better
+                    # than abandoning the rest of this observation's hits.
+                    try:
+                        db.mark_alert_notified(new_alert_id, now_ts=now_ts)
+                    except Exception as e:
+                        logger.warning(
+                            "Delivered alert %s but failed to stamp it as notified "
+                            "(it may be re-sent once): %s",
+                            new_alert_id,
+                            e,
+                        )
+                else:
+                    logger.warning(
+                        "Notifier returned False for %s/%s (alert %s, attempt %d/%d)%s",
+                        hit.rule_name,
+                        hit.mac,
+                        new_alert_id,
+                        attempts,
+                        NOTIFY_MAX_ATTEMPTS,
+                        ""
+                        if attempts < NOTIFY_MAX_ATTEMPTS
+                        else " -- giving up, alert UNDELIVERED",
+                    )
+            except Exception as e:
                 logger.warning(
-                    "Notifier returned False for %s/%s (alert %s, attempt %d/%d)%s",
+                    "Notifier raised for %s/%s (alert %s, attempt %d/%d): %s",
                     hit.rule_name,
                     hit.mac,
                     new_alert_id,
                     attempts,
                     NOTIFY_MAX_ATTEMPTS,
-                    "" if attempts < NOTIFY_MAX_ATTEMPTS else " -- giving up, alert UNDELIVERED",
+                    e,
                 )
-        except Exception as e:
-            logger.warning(
-                "Notifier raised for %s/%s (alert %s, attempt %d/%d): %s",
-                hit.rule_name,
-                hit.mac,
-                new_alert_id,
-                attempts,
-                NOTIFY_MAX_ATTEMPTS,
-                e,
-            )
+            if uncounted and not ok:
+                # A row left at 0 attempts is invisible to the retry sweep until
+                # the next restart.
+                try:
+                    db.record_alert_notify_attempt(new_alert_id)
+                except Exception as e:
+                    logger.warning(
+                        "Failed to record notify attempt for alert %s: %s", new_alert_id, e
+                    )
+    if is_new:
+        db.delete_state(owed_key)
 
 
 def effective_ble_flush_interval(config: Config) -> int:
@@ -1740,8 +1853,9 @@ def retry_undelivered_alerts(db: Database, notifier: Notifier, *, now_ts: int) -
 
     The retry inside ``process_observation`` rides on the same hit firing
     again, which a device seen once, or a first-seen rule, never does. This
-    sweep covers those. It claims each row through the same compare-and-swap
-    as that path, so the two never send one alert twice, and it stops at the
+    sweep covers those, and alerts saved but never tried before the poller
+    last stopped. It takes each row the same way as that path, so in one
+    process the two never send one alert twice, and it stops at the
     first failure: if ntfy is still down, one bounded attempt per tick is
     enough, rather than one timeout per pending row.
     """
@@ -1758,44 +1872,140 @@ def retry_undelivered_alerts(db: Database, notifier: Notifier, *, now_ts: int) -
     delivered = 0
     for row in rows:
         alert_id = int(row["id"])
-        try:
-            if db.record_alert_notify_attempt(
-                alert_id, expected_attempts=int(row["notify_attempts"])
-            ) is None:
-                continue  # another writer claimed it
-        except Exception as e:
-            logger.warning("retry claim failed for alert %s: %s", alert_id, e)
-            continue
-        suffix = ""
-        if row.get("matched_watchlist_id") is not None:
+        with _taken_for_send(db, alert_id) as free:
+            if not free:
+                logger.info(
+                    "%s site=retry-claim alert=%s -- a concurrent writer claimed "
+                    "this delivery, so the operator is not told twice",
+                    RACE_INTERCEPT_LOG_PREFIX,
+                    alert_id,
+                )
+                continue
             try:
-                md = db.get_metadata_by_watchlist_id(int(row["matched_watchlist_id"]))
-                suffix = build_metadata_suffix(md)
-            except Exception:
-                suffix = ""
-        detected = time.strftime("%Y-%m-%d %H:%M", time.localtime(int(row["ts"])))
-        try:
-            ok = notifier.send(
-                severity=row["severity"],
-                title=f"lynceus: {str(row['severity']).upper()} alert",
-                message=f"{row['message']}{suffix} (delayed: detected {detected})",
-            )
-        except Exception as e:
-            logger.warning("retry send raised for alert %s: %s", alert_id, e)
-            ok = False
-        if not ok:
-            logger.warning(
-                "retry of undelivered alert %s failed; leaving the rest for the next tick",
-                alert_id,
-            )
-            break
-        try:
-            db.mark_alert_notified(alert_id, now_ts=now_ts)
-        except Exception as e:
-            logger.warning("Delivered alert %s but failed to stamp it: %s", alert_id, e)
-        delivered += 1
-        logger.info("delivered previously undelivered alert %s", alert_id)
+                if db.record_alert_notify_attempt(
+                    alert_id, expected_attempts=int(row["notify_attempts"])
+                ) is None:
+                    continue  # another writer claimed it
+            except Exception as e:
+                logger.warning("retry claim failed for alert %s: %s", alert_id, e)
+                continue
+            suffix = ""
+            if row.get("matched_watchlist_id") is not None:
+                try:
+                    md = db.get_metadata_by_watchlist_id(int(row["matched_watchlist_id"]))
+                    suffix = build_metadata_suffix(md)
+                except Exception:
+                    suffix = ""
+            detected = time.strftime("%Y-%m-%d %H:%M", time.localtime(int(row["ts"])))
+            try:
+                ok = notifier.send(
+                    severity=row["severity"],
+                    title=f"lynceus: {str(row['severity']).upper()} alert",
+                    message=f"{row['message']}{suffix} (delayed: detected {detected})",
+                )
+            except Exception as e:
+                logger.warning("retry send raised for alert %s: %s", alert_id, e)
+                ok = False
+            if not ok:
+                logger.warning(
+                    "retry of undelivered alert %s failed; leaving the rest for the next tick",
+                    alert_id,
+                )
+                break
+            try:
+                db.mark_alert_notified(alert_id, now_ts=now_ts)
+            except Exception as e:
+                logger.warning("Delivered alert %s but failed to stamp it: %s", alert_id, e)
+            delivered += 1
+            logger.info("delivered previously undelivered alert %s", alert_id)
     return delivered
+
+
+#: Every alert up to this id has been summarised, or predates the summary.
+STATE_KEY_UNPUSHED_SUMMARY_AFTER_ID = "unpushed_summary_after_id"
+#: On the first run, alerts older than this are left out of the summary.
+_SUMMARY_FIRST_RUN_AGE_SECONDS = 86400
+#: Once the oldest alert to report is this old, a pending one no longer holds
+#: the summary back.
+_SUMMARY_MAX_WAIT_SECONDS = 86400
+#: After NOTIFY_MAX_ATTEMPTS failed tries, the summary is tried this often.
+_SUMMARY_SLOW_RETRY_SECONDS = 3600
+#: (tries, time of the last) since the last summary that got through. In memory,
+#: so a restart starts again.
+_SUMMARY_TRIES: WeakKeyDictionary[Database, tuple[int, int]] = WeakKeyDictionary()
+
+
+def send_undelivered_summary(
+    db: Database,
+    config: Config,
+    notifier: Notifier,
+    *,
+    now_ts: int,
+    clock_trusted: bool = True,
+) -> None:
+    """Send one notice for the alerts that will never be pushed. Never raises.
+
+    Held back while any candidate is under an hour old, so one outage gives one
+    notice, or while a repeat of its hit can still retry it (the dedup window),
+    but not once the oldest is a day old. A failed send is tried again without
+    limit: each tick at first, then hourly, because an ntfy that answers too
+    late shows every try. The rows stay undelivered; only the id reached is
+    stored, after the send, so a stop in between repeats the notice rather than
+    losing it. It waits a tick while an alert it would count is being sent.
+    """
+    if not clock_trusted or isinstance(notifier, NullNotifier):
+        return
+    try:
+        stored = db.get_state(STATE_KEY_UNPUSHED_SUMMARY_AFTER_ID)
+        hold = max(_RETRY_SWEEP_MAX_AGE_SECONDS, config.alert_dedup_window_seconds)
+        # Under the lock no send can start, or be given back, while the rows
+        # are read, so one that the query saw unsent is still listed after it.
+        with _SENDING_LOCK:
+            found = db.summarise_unpushed_alerts(
+                after_id=None if stored is None else int(stored),
+                floor_ts=now_ts - _SUMMARY_FIRST_RUN_AGE_SECONDS,
+                recent_since_ts=now_ts - _RETRY_SWEEP_MAX_AGE_SECONDS,
+                retry_since_ts=now_ts - hold,
+                # Another thread's alert can be stamped a little after this tick.
+                # A row further ahead comes from a wrong clock and must not hold
+                # the notice back until that time comes.
+                until_ts=now_ts + _RETRY_SWEEP_MAX_AGE_SECONDS,
+                max_attempts=NOTIFY_MAX_ATTEMPTS,
+            )
+            sending = [i for file, i in _SENDING if file == db.file_key]
+        if found is None:
+            return  # first run on a clock that is behind
+        if stored is None:
+            db.set_state(STATE_KEY_UNPUSHED_SUMMARY_AFTER_ID, str(found["after_id"]))
+        count = found["count"]
+        if not count:
+            return
+        # kiss: a thread that never stops sending would hold the notice; exclude
+        # the rows being sent in the query if that is ever seen.
+        if any(i > found["after_id"] for i in sending):
+            return
+        if found["pending"] and found["first_ts"] > now_ts - _SUMMARY_MAX_WAIT_SECONDS:
+            return
+        tries, tried_at = _SUMMARY_TRIES.get(db, (0, 0))
+        # A clock set back must not stop the tries, so only 0 <= elapsed waits.
+        if tries >= NOTIFY_MAX_ATTEMPTS and 0 <= now_ts - tried_at < _SUMMARY_SLOW_RETRY_SECONDS:
+            return
+        _SUMMARY_TRIES[db] = (tries + 1, now_ts)
+        last = time.strftime(
+            "%Y-%m-%d %H:%M", time.localtime(min(int(found["last_ts"]), now_ts))
+        )
+        if not _send_operator_notice(
+            notifier,
+            "lynceus: alerts not sent",
+            f"{count} alert{'' if count == 1 else 's'} could not be sent while "
+            f"notifications were down, the last at {last}. See the alerts page.",
+        ):
+            return
+        db.set_state(STATE_KEY_UNPUSHED_SUMMARY_AFTER_ID, str(found["max_id"]))
+        del _SUMMARY_TRIES[db]
+        logger.info("sent one notice for %d alert(s) that will not be pushed", count)
+    except Exception as e:
+        logger.warning("summary of unpushed alerts failed: %s", e)
 
 
 def maybe_emit_heartbeat(
@@ -2117,12 +2327,7 @@ def _record_shadow_field_presence(db, obs, now_ts: int) -> None:
             # broken-plumbing case this exists to expose.
             if value is None or value == () or value == "":
                 continue
-            key = f"shadow_seen:{field}"
-            try:
-                current = int(db.get_state(key) or 0)
-            except ValueError:
-                current = 0
-            db.set_state(key, str(current + 1))
+            db.increment_state(f"shadow_seen:{field}")
     except Exception as exc:  # noqa: BLE001
         logger.warning("shadow field-presence accounting failed: %s", exc)
 
@@ -2200,17 +2405,13 @@ def _record_shadow_hits(db, shadow_hits: list, now_ts: int) -> None:
             per_rule[hit.rule_name] = per_rule.get(hit.rule_name, 0) + 1
         for rule_name, n in per_rule.items():
             key = f"shadow:{rule_name}"
-            try:
-                current = int(db.get_state(key) or 0)
-            except ValueError:
-                current = 0
-            db.set_state(key, str(current + n))
+            db.increment_state(key, n)
             logger.info(
                 "shadow rule %s would have alerted %d time(s) this tick "
-                "(cumulative %d since %s); no alert was sent",
+                "(cumulative %s since %s); no alert was sent",
                 rule_name,
                 n,
-                current + n,
+                db.get_state(key),
                 db.get_state("shadow_since"),
             )
     except Exception as exc:  # noqa: BLE001
@@ -2231,6 +2432,8 @@ def poll_once(
     severity_overrides: RuntimeSeverityOverride | None = None,
     rule_type_suppression_counter: dict[str, int] | None = None,
     clock_trusted: bool = True,
+    not_before: int | None = None,
+    on_answered: Callable[[int], None] | None = None,
 ) -> int:
     """Run one poll tick: fetch from Kismet, persist sightings, evaluate rules.
 
@@ -2261,6 +2464,11 @@ def poll_once(
     empty dict to inspect accumulation directly. ``None`` (the
     default, used by ad-hoc callers) means no accumulation — the
     gate still suppresses correctly; only the breakdown is dropped.
+
+    ``not_before`` skips what Kismet saw up to then, unless the watermark is
+    already later or the clock is untrusted. ``on_answered`` is called with the
+    watermark the tick started from, once the reply is handled and the new
+    watermark is written.
     """
     if ruleset is None:
         ruleset = Ruleset()
@@ -2284,15 +2492,26 @@ def poll_once(
     # so the poller never sees the dropped raw record. Pass a mutable
     # single-element list so the count survives the call boundary.
     unparseable_counter: list[int] = [0]
-    observations = client.get_devices_since(
-        last_poll_ts,
-        capture_probe_ssids=config.capture.probe_ssids,
-        capture_ble_name=config.capture.ble_friendly_names,
-        evidence_capture_enabled=config.evidence_capture_enabled,
-        capture_gps=gps_setting.is_enabled(db),
-        capture_associated_bssid=presence.wants_associated_bssid(db),
-        unparseable_counter=unparseable_counter,
-    )
+    since_ts = last_poll_ts
+    if not_before is not None and clock_trusted:
+        # Never earlier than the watermark: a device fetched twice counts twice.
+        since_ts = max(last_poll_ts, not_before)
+    capture_gps = gps_setting.is_enabled(db)
+    capture_associated_bssid = presence.wants_associated_bssid(db)
+    try:
+        observations = client.get_devices_since(
+            since_ts,
+            capture_probe_ssids=config.capture.probe_ssids,
+            capture_ble_name=config.capture.ble_friendly_names,
+            evidence_capture_enabled=config.evidence_capture_enabled,
+            capture_gps=capture_gps,
+            capture_associated_bssid=capture_associated_bssid,
+            unparseable_counter=unparseable_counter,
+        )
+    except Exception as exc:
+        # Lets the notice about failing polls name Kismet only for its own errors.
+        exc.from_kismet = True
+        raise
     processed = [0]
     admitted = [0]
     # last_seen of every observation that failed to persist this tick. Drives
@@ -2392,7 +2611,7 @@ def poll_once(
             "source_allowlist mismatch on tick: %d records seen by sources=%s "
             "not in allowlist=%s",
             dropped_source_allowlist,
-            sorted(dropped_sources_seen),
+            _cut(repr(sorted(dropped_sources_seen))),
             allowlist_repr,
         )
     # Heartbeat: emitted every tick regardless of values so a silent
@@ -2464,8 +2683,8 @@ def poll_once(
         # because the poisoned value is already in the database.
         #
         # So: leave the stored watermark exactly where it is. The cost is
-        # re-querying a window we may already have processed, which is an
-        # idempotent re-upsert of devices already stored -- the same trade the
+        # re-querying a window we may already have processed, where devices
+        # already stored get a second sighting and count -- the same trade the
         # `- 1` below makes deliberately.
         #
         # ⚠️ This deliberately skips the WATERMARK_HOLDS bookkeeping too. That
@@ -2484,11 +2703,10 @@ def poll_once(
             db.get_state(STATE_KEY_LAST_POLL),
         )
     elif failed_last_seen and holds < POLL_WATERMARK_MAX_HOLDS:
-        # ``- 1`` so the retry window is inclusive of the failed device
-        # regardless of whether Kismet's /devices/last-time boundary is
-        # strictly-greater or greater-or-equal. That is not settled here, and
-        # a one-second overlap costs an idempotent re-upsert of devices already
-        # stored, while getting it wrong the other way loses the device.
+        # ``- 1`` because Kismet's /devices/last-time is strictly greater: it
+        # leaves out a device last seen at the asked second (devicetracker.cc,
+        # ``if (dev_ts <= ts) return false``). Devices already stored that come
+        # back get a second sighting and count; losing the failed one is worse.
         watermark = min(now_ts, min(failed_last_seen) - 1)
         db.set_state(STATE_KEY_WATERMARK_HOLDS, str(holds + 1))
         logger.warning(
@@ -2516,6 +2734,9 @@ def poll_once(
             db.set_state(STATE_KEY_WATERMARK_HOLDS, "0")
     if watermark is not None:
         db.set_state(STATE_KEY_LAST_POLL, str(watermark))
+    # Here, not on return: the housekeeping below can still raise.
+    if on_answered is not None:
+        on_answered(last_poll_ts)
     # Per-poll housekeeping for the rule_type_snoozes table: physically
     # delete rows whose expires_at has passed. Cheap (table is tiny;
     # indexed on expires_at) and defensive — the gate's
@@ -2800,6 +3021,10 @@ def poll_once(
     # Alerts whose send failed and whose hit will not recur (a device seen
     # once, a first-seen rule) get their retry here. Self-guarding.
     retry_undelivered_alerts(db, notifier, now_ts=now_ts)
+    # And one notice for those that neither retry will push any more.
+    send_undelivered_summary(
+        db, config, notifier, now_ts=now_ts, clock_trusted=clock_trusted
+    )
     # Same daily cadence for sightings, and a no-op unless the operator has
     # opted in -- sightings_retention_days defaults to None, meaning never
     # prune, which is what every install has always done. Wrapped defensively
@@ -3034,6 +3259,53 @@ class ClockAnchor:
         return False
 
 
+def _utc(ts: int) -> str:
+    return _dt.datetime.fromtimestamp(ts, tz=_dt.UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def _send_operator_notice(notifier: Notifier, title: str, message: str) -> bool:
+    """Send a notice about Lynceus itself. A send that raises counts as failed."""
+    try:
+        return notifier.send("high", title, message, priority_override=4)
+    except Exception:  # noqa: BLE001
+        logger.warning("sending %r raised", title, exc_info=True)
+        return False
+
+
+class _Notice:
+    """One operator notice: one send per ``try_send``, NOTIFY_MAX_ATTEMPTS in all."""
+
+    def __init__(self, title: str, message: str, sent_log: str) -> None:
+        self.title = title
+        self.message = message
+        self.sent_log = sent_log
+        self.attempts = 0
+        self.done = False  # delivered, or given up
+        self.delivered = False
+
+    def try_send(self, notifier: Notifier) -> None:
+        if self.done:
+            return
+        self.attempts += 1
+        if _send_operator_notice(notifier, self.title, self.message):
+            self.done = self.delivered = True
+            logger.info(self.sent_log)
+        elif self.attempts >= NOTIFY_MAX_ATTEMPTS:
+            self.done = True
+            logger.error(
+                "%r FAILED all %d delivery attempts — the operator may not have been told",
+                self.title,
+                self.attempts,
+            )
+        else:
+            logger.warning(
+                "%r delivery failed (attempt %d of %d) — will retry next tick",
+                self.title,
+                self.attempts,
+                NOTIFY_MAX_ATTEMPTS,
+            )
+
+
 class Poller:
     def __init__(self, config: Config, config_path: str | None = None) -> None:
         self.config = config
@@ -3051,7 +3323,13 @@ class Poller:
         # flagged (a new process takes a new anchor).
         self._clock = ClockAnchor()
         self.db = Database(config.db_path)
+        # Before the first tick and before the BLE bridge thread starts.
+        self.db.mark_leftover_alerts()
         self.client = build_kismet_client(config)
+        # Before the health check, which may have something to tell.
+        self.notifier: Notifier = build_notifier(config)
+        #: "Reachable again" or "polls work again", while it waits to be delivered.
+        self._recovery_notice: _Notice | None = None
         if config.kismet_health_check_on_startup:
             self._startup_health_check()
         self._source_allowlist: frozenset[str] | None = (
@@ -3174,7 +3452,7 @@ class Poller:
         log_watchlist_staleness(
             self.db, config.watchlist_staleness_warn_days, now_ts=int(time.time())
         )
-        self.notifier: Notifier = build_notifier(config)
+        self._allowlist_notice: _Notice | None = None
         if self._allowlist_startup_degraded is not None:
             # Deferred from the startup allowlist load above — the notifier
             # did not yet exist there. NullNotifier (no ntfy configured) makes
@@ -3182,23 +3460,24 @@ class Poller:
             # signal — the accepted fallback. priority_override=4 mirrors the
             # Kismet-loss operator alerts (below the 5 reserved for watchlist
             # hits), so it does not pose as an opted-in device alert.
-            self.notifier.send(
-                "high",
+            # run_forever retries it once per tick until it is delivered,
+            # given up, or the file loads.
+            self._allowlist_notice = _Notice(
                 "Lynceus: allowlist failed to load — suppression DISABLED",
                 f"The primary allowlist {self._allowlist_primary_path} could "
                 f"not be parsed at startup; Lynceus started with ZERO "
                 f"suppression. Every previously allowlisted device can raise "
                 f"alerts until the file is fixed and the daemon reloads it.",
-                priority_override=4,
+                "sent the allowlist failure notification",
             )
+            self._allowlist_notice.try_send(self.notifier)
         self._stop_flag = False
         # Runtime Kismet-loss alert state (0.9.1). In-memory by design: the
         # alert is for a daemon that STAYS UP while Kismet disappears mid-run,
-        # so the state only needs to live as long as the loop. A restart can't
-        # strand a stale "down" — the startup health check gates re-entry to
-        # run_forever, so if Kismet is still gone the process crash-loops before
-        # the loop runs, and if it recovered the state starts fresh. The
-        # transition/de-dup logic lives in _note_kismet_poll_result.
+        # so the state only needs to live as long as the loop. After a restart
+        # with Kismet still gone, the startup health check fails before the loop
+        # runs and tells that itself. The transition/de-dup logic lives in
+        # _note_kismet_poll_result.
         self._consecutive_poll_failures = 0
         self._kismet_down_alerted = False
         #: Last BLE-bridge status written by this process. The per-tick check
@@ -3211,6 +3490,24 @@ class Poller:
         #: cannot announce the end of an outage the operator never heard about.
         self._kismet_down_delivered = False
         self._kismet_down_attempts = 0
+        #: Polls that fail although Kismet answers its status request.
+        self._failing_notice: _Notice | None = None
+        self._failing_told = False
+        #: The count of failed polls from which each of the two notices may go.
+        #: After one, the other waits for 3 failed polls in a row of its own
+        #: kind, so a short hiccup does not send it.
+        self._down_notice_from = 0
+        self._failing_notice_from = 0
+        #: Set from the first too-large reply until a poll works again.
+        self._too_large_notice: _Notice | None = None
+        self._too_slow_notice: _Notice | None = None
+        #: Too-large, too-slow and unanswered device requests since a reply was
+        #: last handled, and when the latest of them was asked for (None if the
+        #: clock moved since).
+        self._oversize_polls = 0
+        self._oversize_asked_at: int | None = None
+        #: A later gap needs more polls than this has tries, so one slot is enough.
+        self._gap_notice: _Notice | None = None
         # Rule_type snooze suppression accumulator. Cumulative across
         # poll cycles; flushed to an INFO summary every
         # SUPPRESSION_LOG_INTERVAL_SECONDS. Initialized to "log on the
@@ -3495,6 +3792,8 @@ class Poller:
             return
         self.allowlist = merged
         self._allowlist_mtimes = current
+        # The file loads now, so a notice still waiting would be false.
+        self._allowlist_notice = None
         logger.info(
             "allowlist reloaded: %d operator entries + %d UI entries",
             primary_count,
@@ -3512,8 +3811,8 @@ class Poller:
         blind against an unreachable/unauthorized Kismet is wrong). The
         failure *message* is actionable: it distinguishes an auth rejection
         (a stale/wrong-scope key) from an unreachable Kismet and names the
-        config file the key came from. When and how often it fails is
-        unchanged — only the wording is.
+        config file the key came from. A failure is also pushed, at most once
+        an hour across restarts, and a later start that finds Kismet says so.
         """
         backoff = HEALTH_CHECK_RETRY_BACKOFF
         total = len(backoff)
@@ -3522,6 +3821,7 @@ class Poller:
         for attempt in range(1, total + 1):
             health = self.client.health_check()
             if health.get("reachable"):
+                self._tell_start_worked()
                 return
             last_err = health.get("error") or "unknown error"
             last_status = health.get("status_code")
@@ -3535,7 +3835,66 @@ class Poller:
                 )
                 time.sleep(wait)
         logger.error("Kismet health check failed at startup: %s", last_err)
+        self._tell_start_failed(last_status)
         raise RuntimeError(self._build_health_check_failure_message(last_status, last_err))
+
+    def _tell_start_failed(self, status_code: int | None) -> None:
+        """Push that Lynceus could not start, within the limits above.
+
+        No record, no send: a limit that cannot be read or written is not kept.
+        The message holds no address, key or error text.
+        """
+        if isinstance(self.notifier, NullNotifier):
+            return  # it takes everything, and nobody is told
+        if status_code in (401, 403):
+            title = "Lynceus: cannot start, Kismet refused the API key"
+            message = (
+                f"Kismet refused the API key (HTTP {status_code}), so Lynceus could not "
+                "start and records nothing. Run lynceus-setup or check kismet_api_key."
+            )
+        else:
+            answer = f" (HTTP {status_code})" if status_code else ""
+            title = "Lynceus: cannot start, Kismet unreachable"
+            message = (
+                f"Kismet is unreachable{answer}, so Lynceus could not start and records "
+                "nothing. Check that Kismet is running."
+            )
+        try:
+            now = int(time.time())
+            for key, seconds in (
+                (STATE_KEY_START_NOTICE_SENT_TS, START_NOTICE_INTERVAL_SECONDS),
+                (STATE_KEY_START_NOTICE_TRIED_TS, START_NOTICE_RETRY_SECONDS),
+            ):
+                then = self.db.get_state(key)
+                # Either side of now: a clock set back must not silence it for ever.
+                if then and then.isdigit() and abs(now - int(then)) < seconds:
+                    return
+            self.db.set_state(STATE_KEY_START_NOTICE_TRIED_TS, str(now))
+            if not _send_operator_notice(self.notifier, title, message):
+                logger.warning("the notice that Lynceus could not start was not delivered")
+                return
+            logger.info("sent the notice that Lynceus could not start")
+            self.db.set_state(STATE_KEY_START_NOTICE_SENT_TS, str(now))
+            self.db.set_state(STATE_KEY_START_NOTICE_OWED, "1")
+        except Exception:  # noqa: BLE001 - the health check's own error must come out
+            logger.warning("could not tell that Lynceus could not start", exc_info=True)
+
+    def _tell_start_worked(self) -> None:
+        """Say "reachable again" after a delivered "cannot start". The poll loop retries."""
+        try:
+            if self.db.get_state(STATE_KEY_START_NOTICE_OWED) != "1":
+                return
+            # First, so that starts that fail later cannot send it again and again.
+            self.db.set_state(STATE_KEY_START_NOTICE_OWED, "")
+        except Exception:  # noqa: BLE001 - a notice must not stop the start
+            logger.warning("could not read what the last failed start told", exc_info=True)
+            return
+        self._recovery_notice = _Notice(
+            "Lynceus: Kismet reachable again",
+            "Kismet is reachable again, so Lynceus can start.",
+            "Kismet reachable again; sent recovery notification",
+        )
+        self._recovery_notice.try_send(self.notifier)
 
     def _build_health_check_failure_message(self, status_code: int | None, error: str) -> str:
         """Compose the actionable startup health-check failure message.
@@ -3569,29 +3928,46 @@ class Poller:
                 return
             time.sleep(1)
 
-    def _note_kismet_poll_result(self, poll_failed: bool) -> None:
+    def _note_kismet_poll_result(
+        self,
+        poll_failed: bool,
+        *,
+        reply_too_large: bool = False,
+        reply_deadline: float | None = None,
+        error: Exception | None = None,
+        asked_at: int | None = None,
+    ) -> None:
         """Drive the runtime Kismet-loss paired alert state machine for one tick.
 
         Paired + de-duped: exactly one "Kismet unreachable" infra alert once
         ``RUNTIME_KISMET_LOSS_THRESHOLD`` consecutive failed ticks confirm
         Kismet is genuinely gone, and exactly one paired "reachable again"
         alert on the next good tick — but only if a "down" was sent. Never
-        repeats while down.
+        repeats while down. A reply over the size limit, and a device reply that
+        passes its total time, each get their own notice, once until a poll
+        works again. So do polls that keep failing for any other reason while
+        Kismet answers its status request, followed by "polls work again". Each
+        notice gets one attempt per tick and NOTIFY_MAX_ATTEMPTS in all. None of
+        this state survives a restart.
 
         Called ONLY from ``run_forever``, never from ``_startup_health_check``
-        or ``run_once``, so it cannot fire on the startup / crash-loop path
-        (the 189-spam regression this whole feature is gated against).
+        or ``run_once``. The startup path has its own notice, limited across
+        restarts, as this state is not (the 189-spam regression).
 
         The ``health_check()`` confirmation on the down edge keeps this an
         INFRASTRUCTURE signal: a poll tick can fail for reasons that are not
-        Kismet being unreachable (a DB write error, a malformed-device
-        ValidationError), and those must not masquerade as a Kismet-down page.
+        Kismet being unreachable (a DB write error, a refused device request),
+        and those must not masquerade as a Kismet-down page. A device request
+        that gets no answer while the status request does counts towards the
+        skip to a shorter window, asked at ``asked_at``.
         A successful poll is itself proof of reachability, so the recovery edge
         needs no probe. It is fired straight through the notifier, bypassing
         the device-alert pipeline (allowlist / rules / snooze / severity
         overrides) entirely, and carries ``priority_override=4`` so it stays
         out of the priority-5 reserved for opted-in watchlist hits.
         """
+        if self._gap_notice is not None:
+            self._gap_notice.try_send(self.notifier)
         if not poll_failed:
             # ⛔ Pair the recovery with a down the operator ACTUALLY received.
             # Keyed on `_kismet_down_delivered`, not `_kismet_down_alerted`:
@@ -3600,27 +3976,104 @@ class Poller:
             # the operator there was a gap in capture they were never warned
             # about, and gives them no way to learn how long it lasted.
             if self._kismet_down_delivered:
-                self.notifier.send(
-                    "high",
+                self._recovery_notice = _Notice(
                     "Lynceus: Kismet reachable again",
                     "Kismet is reachable again — RF capture resumed.",
-                    priority_override=4,
+                    "Kismet reachable again; sent recovery notification",
                 )
-                logger.info("Kismet reachable again; sent recovery notification")
+            elif self._failing_told:
+                self._recovery_notice = _Notice(
+                    "Lynceus: polls work again",
+                    "A poll worked again, so what Kismet sees is being recorded.",
+                    "polls work again; sent recovery notification",
+                )
+            self._failing_notice = None
+            self._failing_told = False
+            self._down_notice_from = 0
+            self._failing_notice_from = 0
             self._kismet_down_alerted = False
             self._kismet_down_delivered = False
             self._kismet_down_attempts = 0
             self._consecutive_poll_failures = 0
+            self._too_large_notice = None
+            self._too_slow_notice = None
+            if self._recovery_notice is not None:
+                self._recovery_notice.try_send(self.notifier)
+            return
+        if reply_too_large:
+            # Kismet answered, but nothing was read: not a recovery. The count
+            # of failed ticks stays as it is, or a Kismet that is down between
+            # such replies might never be called unreachable.
+            if self._too_large_notice is None:
+                self._too_large_notice = _Notice(
+                    "Lynceus: Kismet reply too large",
+                    "Kismet's device list is too large to read (over "
+                    f"{KISMET_REPLY_MAX_BYTES // (1024 * 1024)} MiB, or too many values), "
+                    f"so the poll fails. After {OVERSIZE_POLLS_BEFORE_SKIP} polls like this "
+                    "in a row, Lynceus asks only for the time since shortly before the last "
+                    "such poll, and devices seen only in the time it skips are not "
+                    "recorded. If that fails too, "
+                    "Lynceus records no devices from Kismet until a poll works: restart "
+                    "Kismet. The Bluetooth bridge is not affected.",
+                    "sent the reply-too-large notification",
+                )
+            self._too_large_notice.try_send(self.notifier)
+            return
+        if reply_deadline is not None:
+            # As above: not a recovery, and not counted as unreachable.
+            if self._too_slow_notice is None:
+                # The deadline is six times the timeout, and config stops that at 120.
+                timeout = reply_deadline / 6
+                advice = "restart Kismet"
+                if timeout < 120:
+                    advice += (
+                        f", or to allow more time set kismet_timeout_seconds higher than "
+                        f"{timeout:g} (up to 120)"
+                    )
+                self._too_slow_notice = _Notice(
+                    "Lynceus: Kismet reply too slow",
+                    "Kismet's device list did not arrive within "
+                    f"{reply_deadline:g} seconds, so the poll fails. After "
+                    f"{OVERSIZE_POLLS_BEFORE_SKIP} polls like this in a row, Lynceus asks "
+                    "only for the time since shortly before the last such poll, and devices "
+                    "seen only in the time it skips are not recorded. If that fails too, "
+                    "Lynceus records no devices "
+                    f"from Kismet until a poll works: {advice}. "
+                    "The Bluetooth bridge is not affected.",
+                    "sent the reply-too-slow notification",
+                )
+            self._too_slow_notice.try_send(self.notifier)
             return
         self._consecutive_poll_failures += 1
-        if self._kismet_down_alerted:
-            return
-        if self._consecutive_poll_failures < RUNTIME_KISMET_LOSS_THRESHOLD:
+        failures = self._consecutive_poll_failures
+        lost = failures >= RUNTIME_KISMET_LOSS_THRESHOLD
+        told_both = (
+            self._kismet_down_alerted
+            and self._failing_notice is not None
+            and self._failing_notice.done
+        )
+        no_answer = isinstance(error, KismetReadTimeout)
+        if not no_answer and (told_both or not lost):
             return
         health = self.client.health_check()
         if health.get("reachable"):
+            # Kismet is up, so a list it did not answer with may be too long to
+            # build in time. A shorter one is asked for, as for a slow reply.
+            if no_answer:
+                self._oversize_polls += 1
+                if asked_at is not None:
+                    self._oversize_asked_at = asked_at
+            if lost and failures >= self._failing_notice_from:
+                self._tell_polls_failing(error)
             return
-        error = health.get("error") or "no response"
+        if self._kismet_down_alerted:
+            self._failing_notice_from = failures + RUNTIME_KISMET_LOSS_THRESHOLD
+            return
+        if not lost or failures < self._down_notice_from:
+            return
+        down_error = health.get("error") or "no response"
+        self._keep_waiting_recovery()
+        self._failing_notice_from = failures + RUNTIME_KISMET_LOSS_THRESHOLD
         # ⛔ The send's result IS the state transition. It used to be discarded,
         # so a False return still logged "sent down notification" and latched
         # `_kismet_down_alerted = True`, which the guard above then used to
@@ -3633,12 +4086,11 @@ class Poller:
         # inherited that fix. It is the worse of the two instances: a missed
         # device alert loses one sighting; a missed "Kismet unreachable" means
         # every subsequent sighting is lost and nothing says so.
-        delivered = self.notifier.send(
-            "high",
+        delivered = _send_operator_notice(
+            self.notifier,
             "Lynceus: Kismet unreachable",
             f"Kismet at {self.config.kismet_url} is unreachable — "
-            f"RF capture stopped. Last error: {error}",
-            priority_override=4,
+            f"RF capture stopped. Last error: {down_error}",
         )
         self._kismet_down_attempts += 1
         if delivered:
@@ -3654,7 +4106,7 @@ class Poller:
         # notifier every tick for the length of the outage would slow the
         # capture loop exactly when it matters. Retry while attempts remain,
         # then latch to stop retrying -- but leave `_kismet_down_delivered`
-        # False, so the recovery edge stays honest about what was actually said.
+        # as it was, so the recovery edge stays honest about what was actually said.
         if self._kismet_down_attempts >= NOTIFY_MAX_ATTEMPTS:
             logger.error(
                 "Kismet unreachable for %d consecutive polls and the down "
@@ -3671,6 +4123,81 @@ class Poller:
             self._consecutive_poll_failures,
             self._kismet_down_attempts,
             NOTIFY_MAX_ATTEMPTS,
+        )
+
+    def _keep_waiting_recovery(self) -> None:
+        """A new notice goes out while a "works again" one still waits.
+
+        The operator still believes the old notice, so the end of this spell must
+        be told even if the new notice fails. Its "works again" replaces the old.
+        """
+        waiting = self._recovery_notice
+        if waiting is None or waiting.done:
+            return
+        if waiting.title == "Lynceus: polls work again":
+            self._failing_told = True
+        else:
+            self._kismet_down_delivered = True
+
+    def _tell_polls_failing(self, error: Exception | None) -> None:
+        """Polls fail although Kismet answers. Only the error's class is named:
+        its text can hold an address."""
+        if self._failing_notice is None:
+            name = type(error).__name__
+            status = getattr(getattr(error, "response", None), "status_code", None)
+            if status is not None:
+                name += f", HTTP {status}"
+            if getattr(error, "from_kismet", False):
+                title = "Lynceus: Kismet polls keep failing"
+                message = (
+                    "Polls keep failing although Kismet answers its status request. The "
+                    f"request for Kismet's device list fails ({name}), so nothing from "
+                    "Kismet is recorded until a poll works. Lynceus's log has the details. "
+                    "The Bluetooth bridge is not affected."
+                )
+                if isinstance(error, KismetReadTimeout):
+                    message += (
+                        f" After {OVERSIZE_POLLS_BEFORE_SKIP} polls with no answer, Lynceus "
+                        "asks only for the time since shortly before the last one, and "
+                        "devices seen only in the time it skips are not recorded."
+                    )
+            else:
+                title = "Lynceus: polls keep failing"
+                message = (
+                    "Polls keep failing although Kismet answers its status request. The "
+                    f"error ({name}) is inside Lynceus, not in the request to Kismet. "
+                    "What Kismet sees may not be recorded until a poll works. Lynceus's log "
+                    "has the details."
+                )
+            self._failing_notice = _Notice(title, message, "sent the polls-failing notification")
+        self._down_notice_from = self._consecutive_poll_failures + RUNTIME_KISMET_LOSS_THRESHOLD
+        if self._failing_notice.done:
+            return
+        self._keep_waiting_recovery()
+        self._failing_notice.try_send(self.notifier)
+        if self._failing_notice.delivered:
+            self._failing_told = True
+
+    def _poll_answered(self, floor: int | None, watermark: int) -> None:
+        """A reply was handled. If it was asked from ``floor``, tell what that left out."""
+        self._oversize_polls = 0
+        self._oversize_asked_at = None
+        if floor is None or floor <= watermark:
+            return
+        span = f"between {_utc(watermark)} and {_utc(floor)}" if watermark else (
+            f"before {_utc(floor)}"
+        )
+        gap = f"Devices that only Kismet saw, and only {span}, were not recorded"
+        logger.error(
+            "skipped part of Kismet's device list, which was too large or too slow to read. "
+            "%s",
+            gap,
+        )
+        self._gap_notice = _Notice(
+            "Lynceus: some Kismet devices were not recorded",
+            "Kismet's device list was too large or too slow to read, so Lynceus "
+            f"skipped part of it. {gap}. Polls worked again after that.",
+            "sent the skipped-devices notification",
         )
 
     def clock_is_trusted(self, now_ts: int) -> bool:
@@ -3765,6 +4292,10 @@ class Poller:
                 # work cleanly — the outer ``finally`` still runs and closes
                 # the DB before the signal is re-raised.
                 poll_failed = False
+                reply_too_large = False
+                reply_deadline = None
+                failure = None
+                asked_at = None
                 try:
                     self._maybe_reload_allowlist()
                     now_ts = int(time.time())
@@ -3777,6 +4308,18 @@ class Poller:
                     self._observe_ble_bridge(bridge_thread)
                     # Exactly once per tick: it advances the hold counter.
                     clock_trusted = self.clock_is_trusted(now_ts)
+                    if not clock_trusted:
+                        # A time read from the old clock can be in the new one's future.
+                        self._oversize_asked_at = None
+                    floor = None
+                    if (
+                        self._oversize_polls >= OVERSIZE_POLLS_BEFORE_SKIP
+                        and self._oversize_asked_at is not None
+                    ):
+                        # min(): the clock may step back a little and stay trusted.
+                        floor = min(self._oversize_asked_at, now_ts) - (
+                            self.config.poll_interval_seconds
+                        )
                     poll_once(
                         self.client,
                         self.db,
@@ -3790,22 +4333,47 @@ class Poller:
                         source_locations=self.config.kismet_source_locations,
                         severity_overrides=self.severity_overrides,
                         rule_type_suppression_counter=self._rule_type_suppression_counter,
+                        not_before=floor,
+                        on_answered=functools.partial(self._poll_answered, floor),
                     )
                     self._maybe_clear_source_alias_map_on_drops()
                     self._maybe_flush_suppression_summary(now_ts=now_ts)
-                except Exception:
+                except Exception as exc:
                     logger.error("poll_once raised; continuing", exc_info=True)
                     poll_failed = True
+                    failure = exc
+                    if isinstance(exc, KismetReadTimeout) and clock_trusted:
+                        asked_at = now_ts
+                    reply_too_large = isinstance(exc, KismetReplyTooLarge)
+                    if isinstance(exc, KismetDeadlinePassed):
+                        reply_deadline = exc.seconds
+                    # Other failures neither count nor reset the count: a Kismet that
+                    # also drops out between such replies would otherwise never skip.
+                    if reply_too_large or reply_deadline is not None:
+                        self._oversize_polls += 1
+                        if clock_trusted:
+                            self._oversize_asked_at = now_ts
                 # Runtime Kismet-loss paired alert (0.9.1). Guarded separately
                 # so a misbehaving notifier can't kill the poll loop — the same
                 # loop-survival invariant the poll_once boundary above protects.
                 try:
-                    self._note_kismet_poll_result(poll_failed)
+                    self._note_kismet_poll_result(
+                        poll_failed,
+                        reply_too_large=reply_too_large,
+                        reply_deadline=reply_deadline,
+                        error=failure,
+                        asked_at=asked_at,
+                    )
                 except Exception:
                     logger.error(
                         "Kismet-loss alert handling raised; continuing",
                         exc_info=True,
                     )
+                # Its traceback can hold a whole reply.
+                failure = None
+                # Not while stopping: a send can take 10 seconds.
+                if self._allowlist_notice is not None and not self._stop_flag:
+                    self._allowlist_notice.try_send(self.notifier)
                 self._interruptible_sleep(self.config.poll_interval_seconds)
         finally:
             if bridge is not None:

@@ -25,6 +25,12 @@
       step="1"
       id="min_rssi_slider"
     >
+    {% if offer_no_floor %}
+      <label>
+        <input type="checkbox" name="no_floor" value="1"{% if no_floor %} checked{% endif %}>
+        No floor: keep every signal, as set now (the slider is then ignored)
+      </label>
+    {% endif %}
     <div style="display: flex; justify-content: space-between; gap: 1em;">
       <small>&larr; Catches more (including weak / distant devices) &mdash; more permissive: more alerts, more false positives</small>
       <small>Catches fewer (only strong / nearby devices) &mdash; stricter: fewer alerts, higher confidence &rarr;</small>

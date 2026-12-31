@@ -163,8 +163,24 @@ If notifications aren't arriving:
   failed send is retried when the same device trips the same rule again, and
   otherwise once per poll tick, for up to an hour, at most 4 attempts in all.
   A late push says "delayed" and when the alert was first detected. An alert
-  that is acknowledged first is not pushed. Whatever is still undelivered is
-  counted on `/settings` and in the heartbeat.
+  saved just before lynceus stopped or crashed is pushed after the restart,
+  within the same hour. When lynceus stops, the Bluetooth bridge starts no push
+  more than 3 seconds after it is told to stop. It saves the remaining alerts
+  unsent, and that counts as one attempt. A watchful escalation held back this way is sent
+  when the device is next seen, not by the per-tick retry. An alert that is
+  acknowledged first is not pushed.
+  Whatever is still undelivered is counted on `/settings` and in the heartbeat.
+- **One summary for what will never be pushed.** Alerts that are past those
+  limits get one push between them once ntfy works again, saying how many there
+  were and when the last one was. It waits until the newest of them is an hour
+  old, or longer (at most a day) while `alert_dedup_window_seconds` still lets a
+  repeat of the hit retry one; once the oldest is a day old it is sent anyway.
+  Even then it waits while one of them is being sent.
+  Acknowledged alerts are not counted, nor are alerts older than a day when this
+  is first run. A summary that fails is tried 4 times, then once an hour. An
+  alert in a summary can still arrive on its own if it is a watchful escalation,
+  or if it could still be retried when the summary was sent because the oldest
+  was a day old.
 
 ## Recommended setup for first deployment
 

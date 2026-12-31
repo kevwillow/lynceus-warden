@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import logging
+import sqlite3
 import sys
 
 import yaml
@@ -45,6 +46,10 @@ METADATA_OPTIONAL_FIELDS = frozenset(
     }
 )
 METADATA_ALLOWED_FIELDS = METADATA_REQUIRED_FIELDS | METADATA_OPTIONAL_FIELDS
+
+# SQLite's whole message when another row has the id. Any other broken rule of
+# the database ends the run.
+_TAKEN_RECORD_ID = "UNIQUE constraint failed: watchlist_metadata.argus_record_id"
 
 logger = logging.getLogger(__name__)
 
@@ -116,8 +121,11 @@ def _get_or_insert_watchlist_id(
     pattern_type: str,
     severity: str,
     description: str | None,
+    metadata: dict | None,
 ) -> tuple[int, bool]:
     """Return (watchlist_id, was_inserted). Inserts only when row absent.
+
+    ``metadata`` is saved with the row, or neither is.
 
     Delegates to ``Database.add_watchlist`` rather than issuing its own INSERT.
     This was a byte-for-byte duplicate of that method's SQL, and the two had
@@ -133,6 +141,7 @@ def _get_or_insert_watchlist_id(
         pattern_type=pattern_type,
         severity=severity,
         description=description,
+        metadata=metadata,
     )
 
 
@@ -168,12 +177,17 @@ def seed_ble_uuids(db: Database) -> tuple[int, int]:
     return inserted, skipped
 
 
-def seed_from_yaml(db: Database, yaml_path: str) -> tuple[int, int]:
+def seed_from_yaml(
+    db: Database, yaml_path: str, refused: list[str] | None = None
+) -> tuple[int, int]:
     """Load a YAML file and seed entries.
 
     Top-level shape: ``{entries: [{pattern, pattern_type, severity, description,
     metadata?}]}``. The optional ``metadata`` block routes to the
     ``watchlist_metadata`` side table; entries without it remain v0.2-shaped.
+
+    An entry whose ``argus_record_id`` another row has is not saved. It is
+    logged, added to ``refused`` and left out of both counts.
     """
     with open(yaml_path, encoding="utf-8") as f:
         data = yaml.safe_load(f) or {}
@@ -229,9 +243,15 @@ def seed_from_yaml(db: Database, yaml_path: str) -> tuple[int, int]:
                 skipped += 1
                 continue
 
+        md_fields = None
+        if metadata is not None:
+            md_fields = {k: v for k, v in metadata.items() if k in METADATA_ALLOWED_FIELDS}
+            if not md_fields.get("argus_record_id"):
+                md_fields["argus_record_id"] = _synthetic_argus_record_id(pattern, pattern_type)
+
         try:
-            watchlist_id, was_inserted = _get_or_insert_watchlist_id(
-                db, pattern, pattern_type, severity, description
+            _, was_inserted = _get_or_insert_watchlist_id(
+                db, pattern, pattern_type, severity, description, md_fields
             )
         except ValueError as exc:
             # add_watchlist now refuses a mac_range pattern it cannot derive
@@ -241,6 +261,30 @@ def seed_from_yaml(db: Database, yaml_path: str) -> tuple[int, int]:
             logger.warning("skipping entry %s/%s: %s", pattern_type, pattern, exc)
             skipped += 1
             continue
+        except sqlite3.IntegrityError as exc:
+            if str(exc) != _TAKEN_RECORD_ID:
+                raise
+            record_id = md_fields["argus_record_id"]
+            holder = db._conn.execute(
+                "SELECT w.id, w.pattern_type, w.pattern FROM watchlist_metadata m "
+                "JOIN watchlist w ON w.id = m.watchlist_id WHERE m.argus_record_id = ?",
+                (record_id,),
+            ).fetchone()
+            if holder is None:
+                raise
+            logger.warning(
+                "skipping entry %s/%r: argus_record_id %r already belongs to "
+                "watchlist row %d (%s/%r); nothing from this entry was saved",
+                pattern_type,
+                pattern,
+                record_id,
+                holder["id"],
+                holder["pattern_type"],
+                holder["pattern"],
+            )
+            if refused is not None:
+                refused.append(f"{pattern_type}/{pattern}")
+            continue
         if was_inserted:
             logger.info("inserted %s/%s (%s)", pattern_type, pattern, severity)
             inserted += 1
@@ -248,11 +292,7 @@ def seed_from_yaml(db: Database, yaml_path: str) -> tuple[int, int]:
             logger.debug("skipping existing entry %s/%s", pattern_type, pattern)
             skipped += 1
 
-        if metadata is not None:
-            md_fields = {k: v for k, v in metadata.items() if k in METADATA_ALLOWED_FIELDS}
-            if not md_fields.get("argus_record_id"):
-                md_fields["argus_record_id"] = _synthetic_argus_record_id(pattern, pattern_type)
-            db.upsert_metadata(watchlist_id, md_fields)
+        if md_fields is not None:
             logger.info(
                 "upserted metadata for %s/%s (argus_record_id=%s)",
                 pattern_type,
@@ -304,6 +344,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             total_inserted = 0
             total_skipped = 0
+            refused: list[str] = []
             if args.threat_ouis:
                 ins, skp = seed_threat_ouis(db)
                 total_inserted += ins
@@ -313,7 +354,7 @@ def main(argv: list[str] | None = None) -> int:
                 total_inserted += ins
                 total_skipped += skp
             if args.yaml:
-                ins, skp = seed_from_yaml(db, args.yaml)
+                ins, skp = seed_from_yaml(db, args.yaml, refused)
                 total_inserted += ins
                 total_skipped += skp
         finally:
@@ -322,5 +363,14 @@ def main(argv: list[str] | None = None) -> int:
         logger.exception("seed failed")
         return 1
 
+    if refused:
+        logger.error(
+            "Seed INCOMPLETE: %d inserted, %d skipped, %d refused "
+            "(argus_record_id taken; see the WARNING lines above)",
+            total_inserted,
+            total_skipped,
+            len(refused),
+        )
+        return 1
     logger.info("Seed complete: %d inserted, %d skipped", total_inserted, total_skipped)
     return 0

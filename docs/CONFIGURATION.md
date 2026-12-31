@@ -8,7 +8,7 @@ The schema is defined in [src/lynceus/config.py](../src/lynceus/config.py) and r
 
 | Field | Type | Default | Description | Example |
 | --- | --- | --- | --- | --- |
-| `kismet_url` | string | `http://127.0.0.1:2501` | Base URL of the Kismet REST API. Must include scheme (`http://` or `https://`); scheme-less values like `127.0.0.1:2501` are rejected at load. | `http://192.168.1.10:2501` |
+| `kismet_url` | string | `http://127.0.0.1:2501` | Base URL of the Kismet REST API. Must include scheme (`http://` or `https://`); scheme-less values like `127.0.0.1:2501` are rejected at load. No `@` after the host part, no tab and no line break. In a name or password, write `/` as `%2F` and `@` as `%40`. | `http://192.168.1.10:2501` |
 | `kismet_api_key` | string \| null | `null` | Kismet API key (sent as the `KISMET` cookie). Required for any Kismet instance with auth enabled. | `abc123def456...` |
 | `kismet_fixture_path` | string \| null | `null` | Path to a JSON fixture matching the Kismet device-list shape. When set, lynceus uses `FakeKismetClient` and never makes HTTP calls. Useful for offline development and tests. | `tests/fixtures/kismet_devices.json` |
 | `kismet_fixture_shift_to_now` | boolean | `false` | Development and demo flag. When true, shifts every timestamp in the loaded `kismet_fixture_path` fixture by one constant offset so the newest record reads as about an hour old, keeping the fixture's relative spread but making an old capture look current. It has no effect unless `kismet_fixture_path` is also set, and it is not something a real deployment turns on. | `true` |
@@ -23,7 +23,7 @@ The schema is defined in [src/lynceus/config.py](../src/lynceus/config.py) and r
 | `alert_dedup_window_seconds` | integer | `3600` | Suppress repeated alerts for the same `(rule_name, mac)` pair within this many seconds. Set to `0` to disable dedup (every hit becomes an alert). Minimum `0`. | `1800` |
 | `heartbeat_enabled` | boolean | `false` | Periodic "still watching" push, so that silence becomes meaningful. Without it, a dead daemon and a quiet environment look identical to the operator. Requires ntfy. | `true` |
 | `heartbeat_interval_hours` | integer | `24` | How often the heartbeat is delivered. The clock runs from the last *delivered* heartbeat, not the last attempted one. Minimum `1`. | `12` |
-| `ntfy_url` | string \| null | `null` | Base URL of the ntfy server. When set, `ntfy_topic` is required. For end-to-end setup including phone app installation, see [NTFY_SETUP.md](NTFY_SETUP.md). | `https://ntfy.sh` |
+| `ntfy_url` | string \| null | `null` | Base URL of the ntfy server. When set, `ntfy_topic` is required. No `@` after the host part, no tab and no line break. In a name or password, write `/` as `%2F` and `@` as `%40`. For end-to-end setup including phone app installation, see [NTFY_SETUP.md](NTFY_SETUP.md). | `https://ntfy.sh` |
 | `ntfy_topic` | string \| null | `null` | ntfy topic to publish alerts to. When set, `ntfy_url` is required. | `my-lynceus-alerts` |
 | `ntfy_auth_token` | string \| null | `null` | Optional bearer token for protected topics. | `tk_...` |
 | `ui_bind_host` | string | `127.0.0.1` | Host interface for the web UI (`lynceus-ui`). Loopback by default. Non-loopback values require `ui_allow_remote: true`. | `0.0.0.0` |
@@ -34,8 +34,8 @@ The schema is defined in [src/lynceus/config.py](../src/lynceus/config.py) and r
 | `kismet_sources` | list[string] \| null | `null` | Inclusive filter on Kismet source (adapter) names. When set, only observations seen by at least one listed source are processed; others are silently dropped (DEBUG-logged). Source names match exactly. Omit or unset to accept every source. | `[alfa-2.4ghz, builtin-bt]` |
 | `kismet_source_locations` | dict[string, string] \| null | `null` | Per-source location override. Maps Kismet source names to `location_id` values; sightings observed by a matching source are recorded under that override rather than the global `location_id`. Sources not listed fall back to `location_id`. | `{alfa-2.4ghz: wifi-corner, builtin-bt: bt-corner}` |
 | `min_rssi` | integer \| null | `null` | Drop observations weaker than this RSSI threshold (dBm). Range `[-120, 0]`. Observations with no RSSI report are kept regardless. Unset disables RSSI filtering. | `-85` |
-| `kismet_timeout_seconds` | float | `10.0` | HTTP timeout (seconds) for all Kismet REST calls. Range `(0, 120]`. | `15.0` |
-| `kismet_health_check_on_startup` | bool | `true` | Probe Kismet's `/system/status.json` once at poller startup; on failure, the daemon exits immediately. Set `false` to skip the check (e.g. when starting lynceus before Kismet is ready). | `false` |
+| `kismet_timeout_seconds` | float | `10.0` | How long (seconds) to wait for Kismet to answer. Range `(0, 120]`. A whole reply also has a total limit: six times this and at least 180 seconds for the device list, three times this and at least 30 seconds for the other requests. | `15.0` |
+| `kismet_health_check_on_startup` | bool | `true` | Probe Kismet's `/system/status.json` once at poller startup; after 3 failed tries the daemon exits, and systemd starts it again. It also sends one "cannot start" notice, at most once an hour (after a send that failed, it tries again after 15 minutes), and "reachable again" once a later start finds Kismet. Set `false` to skip the check (e.g. when starting lynceus before Kismet is ready). | `false` |
 | `evidence_capture_enabled` | bool | `true` | Whether to capture an evidence snapshot when an alert fires. Each snapshot stores the full Kismet device record (subject to `capture.*` redaction) plus RSSI history; storage cost grows with alert volume and `evidence_retention_days`. Set `false` on storage-constrained Pis. | `false` |
 | `evidence_retention_days` | int | `90` | How long to keep evidence rows before the daily prune deletes them. Range `[1, 3650]`. Increase for transparency-reporting use cases; decrease to reduce on-disk exposure of operator-side data. | `30` |
 | `evidence_store_gps` | bool | `false` | Whether to store the OPERATOR's GPS fix in evidence rows. Kismet's geopoint is the receiver's location, not the observed device's, so enabling this builds a high-resolution operator-movement log retained per `evidence_retention_days`. Opt-in by default. See the README privacy section. | `true` |
@@ -145,7 +145,7 @@ sudo systemctl restart lynceus
 
 - If `kismet_fixture_path` is set together with a non-default `kismet_url`, lynceus logs a warning and the fixture wins.
 - `ntfy_url` and `ntfy_topic` must be set as a pair. Setting only one fails validation.
-- Setting `ui_bind_host` to anything other than `127.0.0.1` / `localhost` requires `ui_allow_remote: true`. Lynceus has no built-in auth; this gate forces an explicit acknowledgement before exposing the UI off-host.
+- Setting `ui_bind_host` to anything other than `127.0.0.1` / `localhost` requires `ui_allow_remote: true`, and `lynceus-ui` does not start there until a password is set (see [Web UI authentication](#web-ui-authentication)). Lynceus serves plain HTTP, so off-host the password is not encrypted on the way.
 - Unknown top-level keys cause a load-time error (`extra='forbid'`).
 - `sightings_retention_days` must be `>=` `co_observation.window_days` whenever the co-observation panel is enabled. Pruning below the window would leave the panel rendering "the last N days" over a table that no longer covers them: every count would be truthful about the rows it found and wrong about the period it claims, with nothing on screen saying so. Rejected at load rather than warned about, because once rendered the wrong number is indistinguishable from the right one.
 
@@ -389,7 +389,7 @@ Mutation endpoints (POST, redirect on success):
 | `/alerts/{id}/allowlist/remove` | Reverse a prior allowlist promotion. |
 | `/alerts/bulk-ack` | Acknowledge a list of alert IDs (form field `alert_ids`, capped at 1000). |
 | `/alerts/ack-all-visible` | Acknowledge everything matching the current `/alerts` filter (capped at 1000; the cap is enforced via a count read before any write). |
-| `/allowlist/add` | Add a single allowlist entry (`pattern`, `pattern_type`, optional `note`). Validated against the seven supported `pattern_type` values. |
+| `/allowlist/add` | Add a single allowlist entry (`pattern`, `pattern_type`, optional `note`). Validated against the eight supported `pattern_type` values. A pattern may not hold control characters or line breaks. An `ssid` pattern may be 32 bytes at most, or 128 if it contains a backslash. A note may be 500 characters at most. |
 | `/allowlist/bulk_remove` | Remove a list of allowlist entries by composite key (`pattern_type` + `pattern`). |
 | `/presence/config` | Save the home presence setup. |
 | `/presence/arm`, `/presence/disarm`, `/presence/resume` | Arm or disarm now, or go back to the schedule. |
@@ -416,6 +416,19 @@ The three drop reasons map to the three silent-drop sites in the poll loop, each
 - **below signal threshold** (`dropped_min_rssi`). The observation's RSSI is weaker than your configured `min_rssi`. If you've cranked the threshold to filter distant noise, expect a steady non-zero count here.
 - **unrecognized device type** (`dropped_unparseable`). Kismet returned a record whose `kismet.device.base.type` isn't in the Lynceus type map (e.g. RTL433 traffic from a 433 MHz datasource you're running in parallel). Harmless when intentional.
 
+## When polls keep failing
+
+If 3 polls in a row fail and Kismet does not answer its status request either, you get "Kismet unreachable". If Kismet does answer it, you get "Kismet polls keep failing" when the device request is what fails, or "polls keep failing" for anything else, such as a locked or full database. The notice names the kind of error, and the HTTP status if there was one. Each comes once until a poll works again, and then you get "reachable again" or "polls work again".
+
+## When Kismet's device list is too large or too slow
+
+Each poll asks Kismet for the devices seen since the last poll that worked. A reply over 64 MiB (or with too many values), or one that does not arrive within its total time (six times `kismet_timeout_seconds`, and at least 180 seconds), fails the poll. The list asked for next time would only be longer, so after 3 such polls in a row Lynceus asks only for what Kismet saw since one `poll_interval_seconds` before the last failed poll was started. It keeps doing that until a poll works, and then goes on as usual.
+
+- **What is lost.** A device seen only in the skipped time is not recorded. A device seen in that time and still around is stored by the next poll that works. When polls work again, one ERROR line in the log and one ntfy notice give the start and end of the skipped time.
+- **What counts.** Too large and too slow count together. A device request whose last retry gets no answer within `kismet_timeout_seconds` counts too if Kismet answers its status request. Other failures (Kismet down, a refused login, a database error) skip nothing and do not count. They do not restart the count either, so a Kismet that also drops out between such replies still gets there.
+- **Not skipped.** Nothing is skipped on a tick where the clock is untrusted. The count is kept in memory, so a restart of Lynceus starts it again.
+- **If the short request fails too**, Lynceus records no devices from Kismet until a poll works. Restart Kismet. The Bluetooth bridge is not affected.
+
 ## Reload semantics
 
 The config is read **once at startup**, with one exception that is easy to get backwards:
@@ -437,11 +450,21 @@ sudo systemctl restart lynceus-ui
 
 General live reload (SIGHUP or a control socket) for the *other* files is tracked in [BACKLOG.md](../BACKLOG.md) under web-UI editing. That work needs the validation/rollback machinery first. Until then, plan to bundle those edits and restart deliberately rather than tweaking and hoping.
 
+## Database upgrades
+
+Lynceus upgrades its database by itself when it starts. Each migration and its `schema_migrations` row are one transaction, so a program that is killed, loses power or runs out of disk leaves the database as it was before or after that migration. The next start carries on. Free some space first if the disk filled up.
+
+While one program upgrades, others that start wait for it and log `waiting for the upgrade lock` once a minute.
+
+Releases up to 1.6.0 could be stopped between a migration and its row, after which no start worked. Lynceus now adds the missing row, and logs one line, when it is certain the whole migration is there. Otherwise it stops with a message that names the migration. Restore a backup of the database: stop all Lynceus programs, delete the `-wal` and `-shm` files next to the database, then copy the backup over it, and the backup's own `-wal` file if you saved one (each backup is a copy made into a new, empty folder). On a system install, give the files back to the service: `sudo chown -R lynceus:lynceus /var/lib/lynceus`. If that happens on a brand new database that never started, it holds no data and can be deleted instead.
+
 ## Database migration rollback
 
 Lynceus tracks DB schema state via the `schema_migrations` table: one row per applied migration, populated when the migration runner first ran the corresponding `NNN_*.sql` file. As of v0.5.0 every shipped migration has a paired `NNN_*_down.sql` rollback file, and `lynceus-validate rollback` is the operator surface for reversing applied migrations.
 
-> **Back up the DB first. Always.** Rollback is destructive: every migration that added a column or table loses the rows in it on the way down. Run `sqlite3 <DB_PATH> ".backup '<DB_PATH>.bak-$(date +%Y%m%d%H%M%S)'"` (or copy the file while the daemon is stopped) before invoking rollback.
+> **Back up the DB first. Always.** Rollback is destructive: every migration that added a column or table loses the rows in it on the way down. Run `sqlite3 <DB_PATH> ".backup '<DB_PATH>.bak-$(date +%Y%m%d%H%M%S)'"` (or, with all Lynceus programs stopped, copy the file, together with its `-wal` file if there is one, into a new, empty folder) before invoking rollback. On a `--system` install the data folder is closed to other users: run `sqlite3` as `sudo -u lynceus`, or copy the files with `sudo cp`.
+
+Stop all Lynceus programs first: rollback does not stop them, and a running one does not hold the upgrade lock. `lynceus-validate rollback` first upgrades the database to the newest version and then rolls back.
 
 **Invocation.**
 
@@ -464,6 +487,6 @@ lynceus-validate rollback --db /tmp/lynceus.db --target-version 0 --yes
 
 **Irreversible migrations.** Migration 010 (`normalize_watchlist_patterns`) ran a one-way `UPDATE` that case-folded `watchlist.pattern` and collapsed separators. The pre-normalization text is not recoverable from the post-normalization row. There's no forensic column to reverse from. Its down file carries the sentinel comment `IRREVERSIBLE:` which the runner detects: it logs a `WARNING`, removes the `schema_migrations` row so the chain can continue past this point, and executes NO SQL. The current data state is unchanged. If you need the original pattern text restored, you must do so from a pre-010 backup before re-running rollback.
 
-**Schema-version after rollback.** Each step that successfully runs (or skips, for IRREVERSIBLE) removes its `schema_migrations` row. After `--target-version 0`, the table is empty. Restarting the daemon at that point will RE-APPLY the full chain forward via the standard `_apply_migrations` path. Handy if you wanted to roll back, edit a seed CSV, then start fresh. If you don't want that, stop the daemon and keep it stopped until you've inspected the state.
+**Schema-version after rollback.** Each step that successfully runs (or skips, for IRREVERSIBLE) removes its `schema_migrations` row, in the same transaction as its SQL. A rollback that is killed or fails leaves the steps already done and nothing of the step in progress. Rollback waits for the upgrade lock. After `--target-version 0`, the table is empty. Restarting the daemon at that point will RE-APPLY the full chain forward via the standard `_apply_migrations` path. Handy if you wanted to roll back, edit a seed CSV, then start fresh. If you don't want that, stop the daemon and keep it stopped until you've inspected the state.
 
-**Recovery from a bad rollback.** Restore the backup file you took at the start (you took one, right?), restart the daemon, confirm `lynceus-validate` reports a clean config, and (if the rollback was triggered by a real problem) think about whether the issue is in the DB or in the schema-migration logic itself.
+**Recovery from a bad rollback.** Stop all Lynceus programs, delete the `-wal` and `-shm` files next to the database, restore the backup you took at the start (you took one, right?) with its own `-wal` file if you saved one (each backup is a copy made into a new, empty folder), on a system install run `sudo chown -R lynceus:lynceus /var/lib/lynceus`, restart the daemon, confirm `lynceus-validate` reports a clean config, and (if the rollback was triggered by a real problem) think about whether the issue is in the DB or in the schema-migration logic itself.

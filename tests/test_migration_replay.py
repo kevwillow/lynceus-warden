@@ -1,91 +1,23 @@
-"""Migration replay: what happens when a migration's DDL outlives its version
-stamp, and — separately — which routes can actually put the database there.
+"""Migration replay: what a kill during a migration leaves behind, and what
+happens when a migration's change is in the database without its row.
 
-WHY THIS FILE EXISTS
---------------------
-``Database._apply_migrations`` applies each pending migration in two steps that
-are NOT one transaction::
+``Database._apply_migrations`` runs each migration's SQL and its
+``schema_migrations`` row as one transaction, so a killed program leaves
+neither. Releases before that could leave the change without the row. The
+runner adds the row only when it is certain the whole migration is there
+(no later migration is recorded and the schema matches exactly).
 
-    self._conn.executescript(sql)                          # step 1
-    self._conn.execute("INSERT INTO schema_migrations...")  # step 2
-    self._conn.commit()                                    # step 3
+The census below is what a database with ONE row removed, at head, does now.
+Except for the newest migration, later rows exist, so nothing is repaired and:
 
-``sqlite3.Connection.executescript`` commits any pending transaction and then
-runs the script in autocommit, so step 1 is **durable the instant it returns**.
-Step 2 opens a fresh implicit transaction that only step 3 commits. Anything
-that kills the process in between — SIGKILL, OOM, power loss, a yanked battery
-on a mobile deployment — leaves that migration's schema changed and its version
-row missing.
+* some fail with ``sqlite3.OperationalError`` ("already exists" or "duplicate
+  column name") and a message saying to restore a backup;
+* the ``watchlist`` rebuilds (011, 013, 019, 020) fail with ``IntegrityError``
+  if the table holds a ``pattern_type`` added later;
+* 014 is refused by the lost-column check;
+* some replay cleanly.
 
-⚠️ **THE CRASH WINDOW IS ONE MIGRATION WIDE, AND THAT BOUNDS WHAT IT CAN DO.**
-``commit()`` is *inside* the per-migration loop (``db.py:479``), so a crash
-during migration N leaves the database stamped through N-1 with **N+1..HEAD not
-yet run at all**. The replay therefore happens against an N-1-era schema, not
-against a head one. An earlier draft of this file asserted otherwise, and three
-of its four conclusions followed from that error.
-
-So the two states must be kept apart:
-
-* **Crash state** — schema at N, stamps at N-1, nothing later applied.
-* **Schema-ahead-of-stamp at HEAD** — a fully migrated database with one
-  version row missing. A crash *cannot* produce this. ``rollback_to`` can:
-  two branches delete the ``schema_migrations`` row **without applying any
-  down migration** (``db.py`` ~525-545) — one when no ``_down.sql`` exists
-  ("so the rollback chain can continue"), one on an ``IRREVERSIBLE:`` marker.
-  Branch 2 is live today via ``010_normalize_watchlist_patterns_down.sql``;
-  branch 1 is currently unreachable but is one packaging slip away, and the
-  code's own comment calls that "a packaging bug".
-
-The tests below deliberately construct the second state by deleting a stamp
-row, because that is the state whose consequences are unknown. **Only category
-1 is reachable by a crash today.** Categories 2 and 3 are latent: real, and
-waiting for anything that unstamps a migration without reverting it.
-
-Of the 24 migrations, 5 replay cleanly. The rest fail in three distinct ways,
-pinned separately because they need different responses from an operator:
-
-1. ``sqlite3.OperationalError`` (14 migrations) — "duplicate column name" or
-   "table ... already exists". ``Database.__init__`` raises, so the daemon
-   does not start. Loud, unmissable, and unrecoverable without hand-editing
-   ``schema_migrations``.
-2. ``sqlite3.IntegrityError`` (011, 013, 019, 020) — the ``watchlist``
-   table-rebuild migrations re-create the table with the ``pattern_type``
-   CHECK constraint as it stood at THEIR version, which rejects rows of any
-   type a later migration introduced. This one is DATA-DEPENDENT: on an empty
-   or simple watchlist the replay succeeds silently, so a test that did not
-   seed a late ``pattern_type`` would call these migrations safe.
-3. Silent loss (014) — no exception at all. 014 rebuilds ``devices`` from a
-   hard-coded column list frozen at its own version, so replaying it on a
-   head database DROPS ``devices.ble_device_class`` and every BLE Continuity
-   classification stored in it. The daemon then starts happily against a
-   schema that is quietly one column short. This is the worst of the three
-   and the only one nothing else in the suite would notice.
-
-Migration 009 documents the opposite belief in its own header:
-
-    "IF NOT EXISTS not used: SQLite's ALTER TABLE ADD COLUMN doesn't
-     support it. The migration runner gates re-application via
-     schema_migrations, so this only runs once per DB."
-
-The gate it trusts is exactly the row the crash window loses.
-
-WHAT WOULD SILENTLY BREAK WITHOUT THIS FILE
--------------------------------------------
-* Someone reorders ``_apply_migrations`` to stamp the version first and trades
-  an unstartable daemon for a silently-skipped schema change — strictly worse,
-  and no existing test notices.
-* Someone drops the ``if version in applied: continue`` short-circuit and every
-  ordinary restart begins replaying migration 001.
-* A new table-rebuild migration copies 014's hard-coded column list and adds a
-  second silent-truncation path.
-* The project's belief about which migrations tolerate a replay drifts from the
-  code. The census below is an exact partition, so it fails in both directions:
-  when a migration stops being safe, and when one becomes safe.
-
-``tests/test_db.py`` covers 007's statement-level idempotence and
-``tests/test_migration_rollback.py`` covers the ``_down.sql`` chain. Neither
-drives the crash window in the forward runner, and neither knows what a replay
-does to a database that has operator data in it.
+Every refusal leaves the database unchanged.
 """
 
 from __future__ import annotations
@@ -130,8 +62,10 @@ REPLAY_RAISES_OPERATIONAL = {
     25: "table heartbeats already exists",
     26: "table watchful_escalations already exists",
     27: "duplicate column name: notify_abandoned_at",
-    29: "duplicate column name: gps_lat",
 }
+
+# The newest migration, with no later row and all of it there: recorded again.
+REPLAY_REPAIRED = {29}
 
 # watchlist table-rebuild migrations. Replay is silent on an empty watchlist and
 # raises sqlite3.IntegrityError once the table holds a pattern_type introduced
@@ -163,8 +97,7 @@ LOSSY_VICTIM_COLUMN = "ble_device_class"  # added by 023, destroyed by a 014 rep
 # asserted from reading the SQL.
 REPLAY_CLEAN = {7, 8, 10, 21, 22, 28}
 
-# Crash-injection targets: one additive (ADD COLUMN) migration and one that
-# creates a table, so both defect shapes are pinned end to end.
+# Kill targets: one ADD COLUMN migration and one that creates a table.
 ADDITIVE_VICTIM = 23
 ADDITIVE_VICTIM_TABLE = "devices"
 ADDITIVE_VICTIM_COLUMN = "ble_device_class"
@@ -276,11 +209,8 @@ def fresh_copy(golden_db, tmp_path):
 def _unstamp(path: Path, version: int) -> None:
     """Reproduce the post-crash on-disk state for ``version``.
 
-    The migration's DDL is already committed (executescript did that); only the
-    schema_migrations row is missing. Deleting the row produces a database that
-    is equivalent, for the next start's purposes, to one the process died on
-    mid-window. ``test_ddl_is_durable_before_its_version_row_is_committed``
-    proves that equivalence against the real runner.
+    The migration's change stays and only the row goes, which an older release
+    could leave behind.
     """
     conn = sqlite3.connect(str(path))
     try:
@@ -288,37 +218,6 @@ def _unstamp(path: Path, version: int) -> None:
         conn.commit()
     finally:
         conn.close()
-
-
-def _crash_during_migration(path: Path, landed, monkeypatch) -> None:
-    """Run the REAL runner against ``path`` and kill it inside the window.
-
-    ``_apply_migrations`` evaluates ``int(time.time())`` to build the
-    schema_migrations INSERT — after ``executescript`` has returned and before
-    the row is written or committed. Raising from ``time.time`` therefore lands
-    the crash precisely in the untested gap, using the shipping code path rather
-    than a reimplementation of it.
-
-    ``landed(conn)`` is polled through a SEPARATE connection and returns True
-    once the target migration's schema change is visible to another reader —
-    which is itself the proof that executescript committed. Keying on observed
-    schema state rather than a call count keeps the crash on the intended
-    migration no matter who else calls ``time.time``.
-    """
-    real_time = time_module.time
-
-    def crashing_time() -> float:
-        probe = sqlite3.connect(str(path))
-        try:
-            if landed(probe):
-                raise SimulatedCrash("process died before the version row was committed")
-        finally:
-            probe.close()
-        return real_time()
-
-    monkeypatch.setattr(db_module.time, "time", crashing_time)
-    with pytest.raises(SimulatedCrash):
-        Database(str(path))
 
 
 def _column_landed(table: str, column: str):
@@ -433,72 +332,54 @@ def test_reopening_a_migrated_database_replays_nothing(fresh_copy):
 
 
 # --------------------------------------------------------------------------
-# The crash window itself, driven through the real runner.
+# The old crash window, driven through the real runner.
 # --------------------------------------------------------------------------
 
 
-def test_ddl_is_durable_before_its_version_row_is_committed(tmp_path, monkeypatch):
-    """The two steps are not atomic, and this is the proof.
+@pytest.mark.parametrize(
+    ("victim", "landed"),
+    [
+        (ADDITIVE_VICTIM, _column_landed(ADDITIVE_VICTIM_TABLE, ADDITIVE_VICTIM_COLUMN)),
+        (CREATE_TABLE_VICTIM, _table_landed(CREATE_TABLE_VICTIM_TABLE)),
+    ],
+    ids=["add-column", "create-table"],
+)
+def test_a_kill_before_the_version_row_leaves_nothing_behind(
+    tmp_path, monkeypatch, victim, landed
+):
+    """Die after the SQL ran and before the row is written, then start again.
 
-    Kills the real runner between ``executescript`` and the commit of the
-    version row, then reads the file with a fresh connection. The migration's
-    column survives (presence) while its stamp does not (absence, paired with
-    the previous version's stamp still being there).
+    ``int(time.time())`` is evaluated to build the row, so raising from it
+    lands exactly in that gap. Which migration it hits is found by looking
+    from a second connection: none of the victim's change may be visible.
     """
     path = tmp_path / "crash.db"
-    _crash_during_migration(
-        path, _column_landed(ADDITIVE_VICTIM_TABLE, ADDITIVE_VICTIM_COLUMN), monkeypatch
-    )
+    real_time = time_module.time
 
-    stamped = _stamped_versions(path)
-    assert ADDITIVE_VICTIM not in stamped, "version row survived; there would be no replay bug"
-    assert ADDITIVE_VICTIM - 1 in stamped, "crash landed on the wrong migration"
-    assert stamped == set(range(1, ADDITIVE_VICTIM))
+    def crashing_time() -> float:
+        probe = sqlite3.connect(str(path))
+        try:
+            assert not landed(probe), "the change is visible before its row"
+            done = probe.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0]
+        finally:
+            probe.close()
+        if done == victim - 1:
+            raise SimulatedCrash("died before the version row was committed")
+        return real_time()
 
+    monkeypatch.setattr(db_module.time, "time", crashing_time)
+    with pytest.raises(SimulatedCrash):
+        Database(str(path))
+    monkeypatch.undo()
+
+    assert _stamped_versions(path) == set(range(1, victim))
     check = sqlite3.connect(str(path))
     try:
-        assert ADDITIVE_VICTIM_COLUMN in _column_names(check, ADDITIVE_VICTIM_TABLE), (
-            "executescript's DDL was rolled back, so the atomicity gap this "
-            "file pins would not exist"
-        )
+        assert not landed(check)
     finally:
         check.close()
-
-
-def test_replayed_additive_migration_stops_the_daemon_starting(tmp_path, monkeypatch):
-    """Pin the consequence: ``Database.__init__`` raises, so nothing starts."""
-    path = tmp_path / "crash.db"
-    _crash_during_migration(
-        path, _column_landed(ADDITIVE_VICTIM_TABLE, ADDITIVE_VICTIM_COLUMN), monkeypatch
-    )
-
-    with pytest.raises(sqlite3.OperationalError) as first:
-        Database(str(path))
-    assert f"duplicate column name: {ADDITIVE_VICTIM_COLUMN}" in str(first.value)
-
-    # No self-healing: the next start fails identically. The operator is stuck
-    # until someone hand-edits schema_migrations or restores a backup.
-    with pytest.raises(sqlite3.OperationalError) as second:
-        Database(str(path))
-    assert str(second.value) == str(first.value)
-    assert ADDITIVE_VICTIM not in _stamped_versions(path)
-
-
-def test_replayed_create_table_migration_stops_the_daemon_starting(tmp_path, monkeypatch):
-    """Same window, non-additive shape — ADD COLUMN is not the only victim."""
-    path = tmp_path / "crash.db"
-    _crash_during_migration(path, _table_landed(CREATE_TABLE_VICTIM_TABLE), monkeypatch)
-
-    assert CREATE_TABLE_VICTIM not in _stamped_versions(path)
-    check = sqlite3.connect(str(path))
-    try:
-        assert CREATE_TABLE_VICTIM_TABLE in _table_names(check)
-    finally:
-        check.close()
-
-    with pytest.raises(sqlite3.OperationalError) as exc:
-        Database(str(path))
-    assert f"table {CREATE_TABLE_VICTIM_TABLE} already exists" in str(exc.value)
+    with Database(str(path)) as db:
+        assert db.applied_versions() == HEAD_VERSIONS
 
 
 # --------------------------------------------------------------------------
@@ -508,7 +389,7 @@ def test_replayed_create_table_migration_stops_the_daemon_starting(tmp_path, mon
 
 @pytest.mark.parametrize("version", sorted(REPLAY_RAISES_OPERATIONAL))
 def test_replay_raises_operational_error(version, fresh_copy):
-    """These 14 fail loudly and unconditionally: the daemon will not start."""
+    """A gap in the middle is not certain to be repairable: refuse, and say how."""
     path = fresh_copy()
     _unstamp(path, version)
     assert version not in _stamped_versions(path)
@@ -518,6 +399,8 @@ def test_replay_raises_operational_error(version, fresh_copy):
     assert REPLAY_RAISES_OPERATIONAL[version] in str(exc.value), (
         f"migration {version:03d} replay failed differently than recorded: {exc.value}"
     )
+    assert f"migration {version} (" in str(exc.value)
+    assert "Restore a backup" in str(exc.value)
     assert version not in _stamped_versions(path), "a failed replay stamped itself anyway"
 
 
@@ -633,6 +516,15 @@ def test_replay_is_genuinely_idempotent(version, fresh_copy):
         db.close()
 
 
+def test_the_newest_migration_is_recorded_again(fresh_copy, caplog):
+    path = fresh_copy(seed=True)
+    _unstamp(path, max(REPLAY_REPAIRED))
+    with Database(str(path)) as db:
+        assert db.applied_versions() == HEAD_VERSIONS
+    lines = [r for r in caplog.records if "recorded it now" in r.getMessage()]
+    assert len(lines) == 1
+
+
 def test_replay_census_is_an_exact_partition_of_head():
     """Every migration is classified, and no class may quietly empty out.
 
@@ -645,6 +537,7 @@ def test_replay_census_is_an_exact_partition_of_head():
         "REPLAY_REFUSED_BY_COLUMN_GUARD": REPLAY_REFUSED_BY_COLUMN_GUARD,
         "REPLAY_SILENTLY_LOSSY": REPLAY_SILENTLY_LOSSY,
         "REPLAY_CLEAN": REPLAY_CLEAN,
+        "REPLAY_REPAIRED": REPLAY_REPAIRED,
     }
     # ⭐ REPLAY_SILENTLY_LOSSY is deliberately allowed to be EMPTY, and it is
     # the only one. It held exactly {14} until the runner-level column-loss
@@ -672,13 +565,10 @@ def test_replay_census_is_an_exact_partition_of_head():
 
 
 def test_migration_009_comment_promises_a_guarantee_the_runner_cannot_keep():
-    """Prose/code disagreement, pinned so it cannot be forgotten.
+    """009's header says ``schema_migrations`` makes it run only once.
 
-    009's header tells the next reader that ``schema_migrations`` makes its
-    unguarded ADD COLUMN safe. The census shows 009 is one of the migrations
-    that cannot survive a replay. If the runner is ever made atomic, 009 leaves
-    REPLAY_RAISES_OPERATIONAL and this test fails — which is the moment to
-    delete the comment's caveat rather than leave a stale promise standing.
+    That holds because the row and the column are now one transaction. A row
+    removed by hand still stops the start.
     """
     sql_path = next(p for p in _up_migration_files() if _version_of(p) == 9)
     text = sql_path.read_text(encoding="utf-8")
@@ -687,6 +577,5 @@ def test_migration_009_comment_promises_a_guarantee_the_runner_cannot_keep():
         "before editing this assertion"
     )
     assert 9 in REPLAY_RAISES_OPERATIONAL, (
-        "009 now survives replay, so its header comment is finally accurate — "
-        "update the comment and this test together"
+        "009 now survives replay; update this test"
     )

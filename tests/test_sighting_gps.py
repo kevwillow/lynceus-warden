@@ -6,6 +6,7 @@ import math
 
 import pytest
 
+from lynceus import gps_setting
 from lynceus.db import Database
 from lynceus.kismet import parse_kismet_device
 
@@ -115,6 +116,7 @@ def db(tmp_path):
 
 
 def test_insert_sighting_stores_the_fix(db):
+    gps_setting.set_enabled(db, True)
     db.insert_sighting("0a:00:00:00:00:01", T, -50, None, "default", gps=(42.36, -71.06, 12.5))
     row = db._conn.execute("SELECT gps_lat, gps_lon, gps_alt FROM sightings").fetchone()
     assert tuple(row) == (42.36, -71.06, 12.5)
@@ -126,9 +128,28 @@ def test_insert_sighting_without_a_fix_stores_nulls(db):
     assert tuple(row) == (None, None, None)
 
 
+@pytest.mark.parametrize("stored", [None, "0", "yes please", "1 ", "01"])
+def test_insert_sighting_keeps_the_row_and_no_position_unless_on(db, stored):
+    if stored is not None:
+        db.set_state(gps_setting.KEY, stored)
+    db.insert_sighting("0a:00:00:00:00:01", T, -50, "net", "default", gps=(42.36, -71.06, 12.5))
+    rows = db._conn.execute("SELECT ssid, gps_lat, gps_lon, gps_alt FROM sightings").fetchall()
+    assert [tuple(r) for r in rows] == [("net", None, None, None)]
+
+
+def test_the_gps_switch_is_checked_in_the_same_step_as_the_write(db):
+    """The GPS switch is checked in the same step as the write."""
+    gps_setting.set_enabled(db, True)
+    seen: list[str] = []
+    db._conn.set_trace_callback(seen.append)
+    db.insert_sighting("0a:00:00:00:00:01", T, -50, None, "default", gps=(42.36, -71.06, 12.5))
+    db._conn.set_trace_callback(None)
+    steps = [s for s in seen if s.split()[0].upper() not in ("BEGIN", "COMMIT")]
+    assert len(steps) == 1, steps
+
+
 # --- setting and poller -----------------------------------------------------
 
-from lynceus import gps_setting  # noqa: E402
 from lynceus.config import Config  # noqa: E402
 from lynceus.kismet import DeviceObservation  # noqa: E402
 from lynceus.poller import poll_once  # noqa: E402
@@ -148,6 +169,7 @@ def test_garbage_in_the_setting_reads_as_off(db):
 
 
 def test_clear_removes_every_stored_coordinate(db):
+    gps_setting.set_enabled(db, True)
     db.insert_sighting("0a:00:00:00:00:01", T, -50, None, "default", gps=(42.36, -71.06, 12.5))
     db.insert_sighting("0a:00:00:00:00:01", T + 1, -50, None, "default")
     assert gps_setting.clear_coordinates(db) == (1, True)
@@ -210,6 +232,7 @@ M = "0a:00:00:00:00:01"
 
 
 def _seed_track(db):
+    gps_setting.set_enabled(db, True)
     # Two sightings 3 m apart (same 4-decimal place), one across town, one with no fix.
     db.insert_sighting(M, T, -50, None, "default", gps=(42.360011, -71.060012, 10.0))
     db.insert_sighting(M, T + 60, -52, None, "default", gps=(42.360029, -71.060031, 11.0))
@@ -274,6 +297,7 @@ def test_deleted_positions_are_gone_from_the_files_on_disk(tmp_path, secure_dele
     d.ensure_location("default", "Default")
     d.upsert_device(M, "wifi", None, 1, T)
     lat = 42.360123456
+    gps_setting.set_enabled(d, True)
     for i in range(50):
         d.insert_sighting(M, T + i, -50, None, "default", gps=(lat, -71.0601234, 10.5))
 
@@ -325,6 +349,7 @@ def test_case_file_says_when_a_record_is_dated_after_it_was_made(db):
 def test_case_file_keeps_coordinates_and_still_hides_every_address(db):
     """Twelve decimals is twelve hex digits; the address sweep blanked them."""
     other = "020000000009"
+    gps_setting.set_enabled(db, True)
     db.insert_sighting(
         M, T, -50, f"v1.{other}", "default", gps=(42.360123456789, -71.060123456789, None)
     )

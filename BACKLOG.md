@@ -32,6 +32,15 @@ What landed in the v0.2 cycle:
 
 ## Deferred features (revisit when conditions met)
 
+### Stopping during a slow device request
+A device request may take 180 seconds or more, and the units set no
+`TimeoutStopSec`, so systemd kills the daemon after 90. Wait in one-second
+steps and give up when the daemon is asked to stop.
+
+### At DEBUG the log has the ntfy topic
+urllib3 logs each delivered notification as `"POST /<topic> HTTP/1.1" 200`, and
+a failed send's traceback has the path too. Mask the path for the ntfy host.
+
 ### Argus surveillance-equipment database
 A versioned, community-maintainable watchlist of RF signatures for known
 surveillance hardware: marked police vehicle WiFi/BT, body-worn cameras,
@@ -370,18 +379,9 @@ supported deployment — both documented remote paths preserve the peer — and 
 A cold `gpt-5.6-sol` read of the auth surface at `f4e4f3b` returned 8 findings.
 Four were real and fixed in #234 (the credentials double-read fail-open, the
 last-one-wins CSRF cookie parser, the symlink-following credentials write, and a
-`purge_expired` docstring that claimed a bound it does not provide). The rest are
-recorded here so they are argued once rather than rediscovered by the next reader.
-
-- **Unbounded request body on `/login`.** `csrf._read_body` accumulates every
-  chunk into a list with no size limit, and `/login` is auth-exempt, so any caller
-  who can reach the port can drive a Pi into memory pressure without a password,
-  a session, or even a valid CSRF pair. ⚠️ **Pre-existing, not introduced by the
-  auth work** — `_read_body` is untouched by #234 and the whole UI was
-  unauthenticated before it. Genuinely worth fixing.
-  - **Trigger**: any off-loopback deployment, or the first time the UI is put
-    behind something that does not itself cap request bodies.
-  - **Estimated**: small. A byte ceiling in `_read_body` plus a 413.
+`purge_expired` docstring that claimed a bound it does not provide). One more was
+fixed 2026-12-22. The other three are recorded here so they are argued once rather
+than rediscovered by the next reader.
 
 - **The login lockout is bypassed by rotating the source address.** The limiter
   keys on the peer address, so an attacker with a `/64` (or simply several hosts)
@@ -440,7 +440,7 @@ evidence; these are gaps *between* well-tested units, on failure paths.
   and the column-adding migration has not run yet. The state (*schema ahead of stamp*) is real but
   reachable only via `rollback_to`'s skip-but-unstamp branches. #37 closes the accidental one.
 - ~~**The real Kismet HTTP client.**~~ ✅ **PINNED 2026-08-14 (#29).**
-- **`cli/bootstrap_kismet.py` (now 1,759 lines), PARTIALLY covered.** ✅ File modes (#25) and
+- **`cli/bootstrap_kismet.py` (now 1,882 lines), 96% covered.** ✅ File modes (#25) and
   ✅ the named case above, `--interface` pointing at a device that is not present, which now warns
   rather than silently configuring a source Kismet cannot open (#36).
   ⚠️ ~~**Still unpinned:** distro detection, source-line generation, backup/atomic patching and
@@ -453,11 +453,10 @@ evidence; these are gaps *between* well-tested units, on failure paths.
   `detect_bluetooth_interfaces`, `_shell_quote`, `backup_kismet_site_conf`,
   `find_stale_kismet_lockfiles`, `_build_parser`) were then pinned by 44 tests in
   `tests/test_bootstrap_kismet_probes.py`, taking it to **59%** (263 missed).
-  ⚠️ **Still uncovered, counted rather than estimated** (statements missed, measured 2026-08-25):
-  `run` 86, `install_kismet_apt_repo` 58, `_select_interfaces` 32, `install_kismet_package` 26,
-  `detect_wifi_monitor_capable` 25, `print_unsupported_pointer` 15, `_prompt_yes_no` 13, `main` 12.
-  These want subprocess mocking and an `input_fn` harness rather than pure-function
-  input/output, which is why they were left: a different kind of test, not more of the same.
+  ✅ **Measured again 2026-12-22 at 1,882 lines: 96%**, 30 of 710 statements missed. The install,
+  prompt and `run` paths are now covered by `tests/test_bootstrap_kismet_subprocess.py` and
+  `tests/test_bootstrap_kismet_flows.py`. Most missed: `_warn_if_interface_absent` 8,
+  `describe_interface` 7, `_user_in_group` 3, `find_lingering_kismon_vifs` 3.
   🪤 `tests/test_bootstrap_kismet.py` is **gitignored** (it embeds the rig adapter MAC and account
   name), so anything written there is invisible to CI. New cover belongs in a tracked file with
   synthetic fixtures only.
@@ -617,26 +616,11 @@ should not wait on either.
   unchanged: soften to "implemented, pending a capture path", or gate the
   wording on the feature flag.
 
-### G4 operator-seeded collision: argus_record_id durability signal
-The v0.9.2 G4 fix preserves operator-seeded watchlist severities on an Argus
-collision using `existing_md is None` as the "operator-seeded" proxy. That
-proxy also catches an Argus row whose `argus_record_id` was re-keyed upstream
-(it too reads metadata-None) and would be preserved as if operator-seeded. A
-harmless WARN + declined update rather than the silent clobber it replaced, but
-still a misfire.
-- **Trigger**: the operator-override flag work, OR observed Argus record_id
-  churn that mislabels real Argus rows as operator-seeded.
-- **Notes**: the precise signal is `get_metadata_by_watchlist_id is None`;
-  deferred to the operator-override flag arc per the G4 commit.
-
-### A2 startup allowlist-failure ntfy: assert the deferred emit
-The v0.9.2 A2 fix raises an operator ntfy when the allowlist fails to load at
-startup, but the emit is deferred until `build_notifier` runs and is a no-op
-when ntfy is unconfigured (the CRITICAL log is then the sole signal). No test
-asserts the deferred ntfy actually fires when ntfy IS configured.
-- **Trigger**: next arc touching the allowlist loader or startup notifier
-  wiring.
-- **Notes**: tests are gitignored (OPSEC); local-only diagnostic to add.
+### A record Argus gave a new id never updates its row
+When Argus re-keys a record, the import leaves the row stored under the old id as it is, warns on every
+import and counts it as `peer_collision`. Its severity, description and metadata stay as last imported.
+A YAML entry seeded with a hand-written `argus_record_id` is reported the same way.
+- **Trigger**: the operator-override flag work, OR observed Argus record_id churn.
 
 ### A2 _load_ui_entries fail-open sibling
 The A2 fix hardened the load-bearing suppression loader; the UI sibling loader
@@ -1147,6 +1131,13 @@ is actually true:
 "silent failure" framing is not.** Left here rather than deleted because the
 mechanism still bites an operator who does not read logs or check `/settings`.
 
+⭐ **MEASURED 2026-12-24: the mechanism is not real either.** Only `poll_once`
+filters by source, and the bridge hands its devices to `process_observation`
+itself. With `kismet_sources: [my_wifi]` and the bridge on, its devices are
+stored. So `docs/CONFIGURATION.md` ("`ble_bridge`") and the `source_gate` warning
+say something that does not happen. Either they or the code should change: which
+one is Kev's call, because the ruling above keeps the filter explicit.
+
 ⚠️ **BLE-G6 and BLE-G8 are likewise already implemented:**
 `CHECK_ADAPTER_CONTENTION` and `check_bluez_advertisement_monitor`, both wired
 into `collect_bridge_warnings`, and correctly **ordered** (G8 upstream of G6,
@@ -1581,10 +1572,15 @@ Six blind reviews (claude-opus, claude-sonnet, codex, gemini-cli, glm-5.4, glm-5
 Each item below was checked against main a15e503 and holds. The first batch fixed the crash,
 the leaks, the bypasses, the lost-alert retry and the other higher items; these remain.
 
-- **A second writer can send an in-flight alert again** (codex). The claim CAS increments
-  attempts before the send, so the BLE bridge and the poller can each win a claim on the same
-  row within one send window. Worst case: a duplicate push. Needs a claim lease (a column, so a
-  migration).
+- **A push can still be doubled.** Two cases arise while both threads or two processes run: two
+  separate processes on one database (`lynceus --once` beside the daemon), and a first-seen alert
+  when both threads start on the same new device at the same instant. The one-line change that stops
+  the first-seen case can lose the alert for good, so it was left. Three others: ntfy stores the
+  message but answers late, the count or the mark fails on a locked database, a kill between send and
+  mark.
+- **A send at every tick holds back the unsent summary.** The summary waits while an alert it would
+  count is being sent, so a thread that is mid-send at every single tick delays it for as long as
+  that lasts.
 - **ntfy sends are synchronous in the poll tick** (codex). With a 10 s timeout, a batch of new
   hits during an ntfy outage delays the tick by N × 10 s. The retry sweep stops at its first
   failure; the first-send path does not.
@@ -1599,12 +1595,11 @@ the leaks, the bypasses, the lost-alert retry and the other higher items; these 
   on SD cards and not atomic per row.~~ Done 2026-12-22: one transaction per row.
 - ~~**`import fcntl` at the top level of `allowlist.py`** (glm 14) breaks Windows dev, which
   `docs/WINDOWS_DEV.md` documents.~~ Done 2026-12-22; not run on Windows.
-- **`--purge` leaves `/var/log/lynceus` and the `/opt/lynceus` directory** (glm 12.3).
+- ~~**`--purge` leaves `/var/log/lynceus` and the `/opt/lynceus` directory** (glm 12.3).~~ Done
+  2026-12-22: purge removes both; `/opt/lynceus` stays if it holds other files.
 - ~~**`systemd/lynceus.service` has no `SupplementaryGroups=bluetooth`** (glm 12.5). Plausible
   D-Bus denial for the BLE bridge under system scope.~~ Decided 2026-12-22: not added, see
   `deploy/README.md`, "Bluetooth". Not run on a Pi.
-- **Migrations:** the column-loss check runs after `executescript` has committed, and the two
-  daemons can migrate concurrently on upgrade (glm 5.3, 5.4).
 - **The CSRF cookie parser doesn't strip quotes like the session parser does** (opus). It
   fails closed.
 - **Doc drift:** ~~the README badge and status say v1.2.0 (the package is 1.5.1)~~ Done
@@ -1625,7 +1620,7 @@ links, the RSSI history order and the co-observer `over_cap` count.
 
 - **The BLE bridge skips `min_rssi` and the `kismet_sources` filter** (glm 7). Both run only in
   `poll_once` (`poller.py` around line 2243); the bridge calls `process_observation` directly
-  (`bridges/ble.py` around line 448). `ble_bridge_checks.py` warns that `kismet_sources` will drop
+  (`bridges/ble.py` around line 508). `ble_bridge_checks.py` warns that `kismet_sources` will drop
   bridge observations, which it does not. Turning the source gate on changes live BLE behaviour
   for anyone relying on the skip, and home presence needs an RSSI floor on this same path, so
   design them together.
@@ -1636,10 +1631,10 @@ links, the RSSI history order and the co-observer `over_cap` count.
 
 Not checked, so not claimed either way: glm 2 (`redact.py:199` skips non-`lynceus.yaml` names),
 glm 10 (unlocked reads on the shared connection; blocking calls in async handlers and the BLE
-loop), glm 11 (connection state after a failed migration rollback), glm 12 (shadow-counter
-read-modify-write, `allowlist_ui.yaml` re-parse per tick, case-file N+1, missing composite
-indexes). The `deploy/` versus `systemd/` unit drift is fixed (2026-12-22), except the memory
-and CPU limits below.
+loop), glm 11 (connection state after a failed migration rollback), glm 12
+(`allowlist_ui.yaml` re-parse per tick, case-file N+1, missing composite indexes; its shadow-counter
+item is fixed, 2026-12-22). The `deploy/` versus `systemd/` unit drift is fixed (2026-12-22), except
+the memory and CPU limits below.
 
 ## Cold review 2026-12-12, third pass (glm-cold): not fixed
 
@@ -1666,15 +1661,12 @@ the ntfy non-ASCII crash (#300), `?token=` in the Referer (#301).
 - **Most reads on the shared sqlite3 connection take no lock** (`db.py`, e.g. `iter_watchlist_filtered`).
   Writes and a few reads (`_count_matching`, `list_retryable_alerts`) take `self._lock`. Python's sqlite3 here is serialized (`threadsafety` 3), so no crash;
   a read can see another thread's uncommitted unit. Fix with thread-local connections in WAL mode.
-- **`KismetClient.get_devices_since` has no payload or record ceiling.** A broken or hostile Kismet
-  can make the daemon parse an unbounded response.
 - **`sightings_retention_days` defaults to `None`** (`config.py`): sightings grow forever unless
   the operator sets it. A default changes what existing installs keep. Kev's call.
 - **`systemd/lynceus.service` has no `MemoryMax`/`CPUQuota`**; `deploy/lynceus.service` has them.
   Part of the `systemd/` versus `deploy/` drift above. Kev's call on the values.
 - **The Argus import does not verify a checksum or signature.** The size cap and ref check landed;
   Argus publishes no checksum to verify against yet.
-- **GitHub Actions are pinned by tag (`@v4`, `@v7`), not by commit SHA.** Kev's call.
 - **Checked, no change:** `/static/../<route>` matches the wizard's static exemption, but
   the router then answers 404; no wizard route is reached without the token.
 
@@ -1685,10 +1677,6 @@ Fixed in the same branch: a total deadline on each ntfy send.
 - **Alert delivery still runs on the poll path.** Each send now stops at its 10 s deadline, but a
   tick with many alerts against a dead ntfy server waits up to 10 s per alert. Moving delivery to
   its own worker is a design change. Kev's call.
-- **Two operator notices ignore a failed send** (`poller.py`): the allowlist-failed-to-load notice
-  and the "Kismet reachable again" notice. The recovery path logs "sent recovery notification"
-  whatever `send` returned, then clears its state, so a failed recovery notice is never retried.
-  Predates this branch.
 - **`--reconfigure` repoints a relocated DB or allowlist at the defaults.** Already registered:
   Finding 36, decision 8 under "Reserved for Kev" in `docs/AUDIT_REGISTER.md`.
 - **Checked, already handled:** the plain-HTTP remote UI warns at start and is documented in
@@ -1716,11 +1704,101 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
   checks, no force-push), which also feeds Scorecard's Code-Review check. With one maintainer,
   Code-Review stays low unless PRs get a second approver.
 
-## Settings page overflows on a phone (2026-12-21)
+## Bluetooth bridge at stop (2026-12-22)
 
-- **`/settings` is 157 px wider than a 390 px screen**, so it scrolls sideways. The Kismet
-  connection card causes it (`dd` and `code` that do not wrap). Measured the same on `main` at
-  `57d03dd`, so it predates GPS with every sighting.
+- **BLE bridge at stop.** A watchful escalation held back is sent only when the device is seen again.
+  A held-back send uses an attempt, so an alert with 3 failed attempts is never pushed. A long
+  database lock can lose devices with no log line.
+
+## Kismet reply limit (2026-12-22)
+
+- **`MemoryMax=256M` in `deploy/lynceus.service` is passed by a reply of about 40 MB**, well under the
+  64 MiB limit: with whole records from Kismet 2025.09 the daemon peaked at 224 MiB at 35 MB, reached
+  256 MiB at 40 MB and was killed at 45 MB (measured without swap; `main` alike). A full 64 MiB reply
+  needs about 370 MiB. The unit `install.sh` installs has no memory limit. Change the unit or the
+  limit, or ask Kismet for fewer fields. Each such kill also starts the count for the skip-ahead
+  again, so it may never start.
+
+## Operator notices (2026-12-22)
+
+- **Operator notices waiting for delivery are not kept across a restart.**
+- **After an "unreachable" notice was given up**, a too-large reply in between keeps it given up until
+  a poll works. "Reachable again" can stay unsent after it was given up once.
+
+## Database upgrades and watchlist duplicates (2026-12-22)
+
+- **A program that is stopped, not dead, while it upgrades** (Ctrl+Z, a frozen container) holds up
+  every later start. Each one waits and says so once a minute.
+- **The watchlist has no UNIQUE constraint on (pattern, pattern_type)**, and databases already damaged
+  or duplicated by the old race are not repaired.
+
+## Install and uninstall (2026-12-24)
+
+- **`lynceus-validate rollback`, `lynceus-seed-watchlist`, `lynceus-import-argus`, `lynceus` and
+  `lynceus-quickstart --config` end in a traceback** when the database cannot be opened.
+- **A stopped install can leave a `build/` folder in the clone** with which later installs fail,
+  even after an uninstall; removing it helps.
+- **`lynceus-setup --system` sets 0750 on the data folder over a stricter mode**, and leaves
+  `/var/log/lynceus` at 0750 where `install.sh` leaves it 0755.
+- **An update keeps the modes `/opt/lynceus` and `/var/log/lynceus` got from the umask of an earlier
+  install.**
+
+## Folders you may not open (2026-12-24)
+
+- **On Python 3.14 some commands call a file in such a folder missing.** There `Path.exists()` and
+  `is_file()` say no where they raised a permission error before. Measured on 3.14.8: the allowlist,
+  `lynceus.yaml` and `rules.yaml` give "file not found", and `lynceus-reset-config` finds nothing to
+  reset. `lynceus-import-argus` then uses the built-in severities and says so only in an INFO line.
+  The three exports use `stat` instead. Tests that fake `Path.exists` don't show the difference.
+- **`lynceus-export-config` ends in a traceback** when the config or the data folder may not be opened
+  (Python 3.11 to 3.13).
+
+## Shared config export (2026-12-24)
+
+- **An `ntfy_topic` named like a setting inside a block, such as `adapter`, makes the export leave
+  `lynceus.yaml` out** when that setting is in the file too.
+- **The list of changed settings can name one that wasn't changed in a way that matters**, such as an
+  address that only lost a space at the end.
+
+## Allowlist duplicates (2026-12-23)
+
+- **Two saved allowlist entries with the same pattern and type are both removed when one is ticked.**
+  Refuse or merge duplicates when adding.
+
+## Database upgrades (2026-12-23)
+
+- **A rollback that release 1.6.0 or older left half done is not detected** (a
+  down file applied, its `schema_migrations` row still there). The next start
+  treats that migration as applied, and the missing table or column shows up
+  only when used. Restore a backup.
+
+## Leftovers from V9 (2026-12-23)
+
+- **With larger browser text, other pages scroll sideways at 390 px** (150% / 200%): `/` 419 / 559, `/presence` 483 / 644, `/allowlist` 399 / 532; at 200% only, `/alerts`, `/watchlist` and `/watchful` 414, `/export` 415.
+- **A web setup apply cancelled before its task first runs stays "running"** (`setup/web/review.py`, `_run_apply_task`). From how asyncio cancels a task; not reproduced.
+- **`_gpg` does not clean up on SIGHUP.**
+
+## Kismet skip-ahead (2026-12-23)
+
+- **A Kismet that fails and works in turn sends a notice each time** (up to 720 a day at 60 s, more
+  when both kinds occur). Limit each notice, for example to one an hour.
+- **Kismet is asked for whole device records.** Asking only for the fields Lynceus uses would make
+  "too large" and "too slow" much rarer, and the memory peak lower.
+- **A skipped-devices notice waiting for delivery is lost on a restart.** The ERROR line stays.
+
+## Around a poll and an ntfy outage (2026-12-24)
+
+- **A device seen in the second of a poll can be missed.** Kismet's `last-time` is strictly greater, and
+  the next poll asks from the poll's own second. Asking from one second earlier is not enough on its
+  own: a device fetched twice gets a second sighting and count, counts again in shadow and
+  presence-test totals, and can alert again (dedup window 0, or a passed presence cooldown). That
+  already happens to a device seen between the request and the reply. Two ways: make a repeat
+  harmless, then overlap; or start each poll at the beginning of a new second and ask from one second
+  earlier. In a test with 1,500 devices and fast replies the second way lost none and fetched 4 twice
+  (today 70 are lost); with a 1.4 s reply it fetched 175 twice (today 116). It assumes one clock: a
+  Kismet clock behind Lynceus's loses about that many seconds per poll.
+- **A short ntfy outage can use up an alert's four attempts.** The retry sweep spends them on the oldest
+  alert one tick apart, so at 60 s it is given up after about 3 minutes and only shows up in the summary.
 
 ## Full export and GPS with every sighting (2026-12-21)
 
@@ -1729,10 +1807,18 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
   scanner's. Unmeasured; check on a rig with a Remote ID drone before relying on one of those rows.
 - **`/export.zip` holds the web UI's database lock while it builds.** 4 to 9 seconds at the row cap on
   a desktop, unmeasured on a Pi. Other pages wait; the daemon does not.
-- **`lynceus-export-case` on a database it cannot write ends in a traceback**, and its `--force` still
-  replaces any folder of the same name that holds a `manifest.json`. `lynceus-export-all` handles both.
 - **The settings page shows a future-dated position as the newest** without the clock warning that the
   exports give.
+- **Two quick Ctrl+C during `lynceus-export-all --force` can leave a hidden folder** with the new
+  copy, or nothing, in it, and no line says so. The export under the name stays whole.
+- **An earlier export with a read-only `data` folder is replaced, but its files stay** in the
+  hidden folder (`export_all.write_directory`).
+- **`--db` pointing at a named pipe hangs** both export commands.
+- **A refused full export leaves the empty `--out` folders it made.**
+- **`lynceus-export-case --force` replaces an empty folder that appears mid-swap**
+  (`casefile/bundle._is_free`, on purpose today).
+- **`/export.zip` and the case file route answer a bare 500 on a damaged database file.**
+- **A line break in `--out` or `--db` gives more than one error line.**
 
 ## Home presence (2026-12-20): measured on hardware, not yet
 

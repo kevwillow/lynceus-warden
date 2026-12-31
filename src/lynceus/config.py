@@ -8,9 +8,14 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-import yaml
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
+from lynceus.redact import (
+    HidesPassword,
+    address_problem,
+    load_yaml,
+    url_without_password,
+)
 from lynceus.yaml_duplicates import warn_duplicate_keys
 
 logger = logging.getLogger(__name__)
@@ -38,10 +43,18 @@ def _validate_url_scheme_and_host(value: str, field_name: str) -> None:
     wizard at rc1, and the failure surfaced as a cryptic stack trace at
     poll time rather than a clear validation error at config load.
     """
-    parts = urlsplit(value)
-    if parts.scheme not in ("http", "https") or not parts.netloc:
+    # Checked first: such a value must not be quoted by the message below.
+    problem = address_problem(value)
+    if problem:
+        raise ValueError(f"{field_name} {problem}")
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        parts = None  # Python's message can quote the address
+    if parts is None or parts.scheme not in ("http", "https") or not parts.netloc:
         raise ValueError(
-            f"{field_name} must include scheme (http:// or https://) and host. Got: {value!r}"
+            f"{field_name} must include scheme (http:// or https://) and host. "
+            f"Got: {url_without_password(value)!r}"
         )
 
 
@@ -165,7 +178,8 @@ class BleBridgeConfig(BaseModel):
 
 
 class Config(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    # A validation error would otherwise quote the input, passwords and all.
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     kismet_url: str = DEFAULT_KISMET_URL
     kismet_api_key: str | None = None
@@ -355,6 +369,11 @@ class Config(BaseModel):
         _validate_url_scheme_and_host(v, "ntfy_url")
         return v
 
+    @field_validator("kismet_url", "ntfy_url")
+    @classmethod
+    def _hide_url_password(cls, v: str | None) -> str | None:
+        return HidesPassword(v) if v and "@" in v else v
+
     @field_validator("poll_interval_seconds")
     @classmethod
     def _validate_interval(cls, v: int) -> int:
@@ -530,7 +549,7 @@ def load_config(path: str) -> Config:
     if not p.exists():
         raise FileNotFoundError(path)
     with open(p, encoding="utf-8") as f:
-        data = yaml.safe_load(f) or {}
+        data = load_yaml(f) or {}
     # ⚠️ The sharpest case here leaves no trace anywhere else. A duplicate
     # `heartbeat_enabled:` returns the dead-man's switch to its default
     # (False), and `poller.py:1252` then returns early on every tick without

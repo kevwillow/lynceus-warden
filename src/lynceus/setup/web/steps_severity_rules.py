@@ -100,7 +100,7 @@ async def severity_post(request: Request) -> HTMLResponse:
     raw = (form.get("severity_path") or "").strip()
     if not raw:
         raw = _default_severity_path(request)
-    if not _looks_like_path(raw):
+    if raw != session.answers.get("severity_overrides_path") and not _looks_like_path(raw):
         return _render(
             request,
             "severity.html",

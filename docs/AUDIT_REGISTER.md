@@ -2482,6 +2482,8 @@ same shape as sweeping most of a class. The four above plus:
   introduced by #86** — but #86 routed the seeder through `add_watchlist`, so a seed run concurrent
   with operator clicks now shares the window. Not patched: a UNIQUE constraint is a migration and
   changes what an importer collision does.
+  **Since closed, without a constraint:** `add_watchlist` now checks and inserts in one `unit()`.
+  The Argus importer makes the same check in its own `unit()`.
 
 ### ⭐ What this round is evidence for
 
@@ -3858,6 +3860,10 @@ NULL, and the next tick still re-sends. Finding 12 is not reinstated.
 ⇒ ⭐ **[[ask-how-many-paths-reach-the-mechanism]].** Finding 58 was fixed at one site and the same
 shape sat two branches away. The fix here is one primitive in `db.py` applied at both sites, and the
 sweep above is what says there is no third.
+
+⚠️ **The counter alone did not cover a send still running:** the row then reads like a failed one, so
+a second thread could count the next attempt and send too. The process now also keeps the alerts it
+is sending in memory (`poller._taken_for_send`). Two processes on one database are still not covered.
 
 ### The `db.py` half — every method that both READS and WRITES, triaged
 

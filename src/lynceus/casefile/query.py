@@ -87,6 +87,96 @@ PUBLISHED_EVIDENCE_FIELDS = (
 )
 
 
+class BadValue(Exception):
+    """A number column holds something that is not a number. The text is one line."""
+
+    def __init__(self, table: str, row, column: str) -> None:
+        super().__init__(
+            "The database holds a value that is not a usable number: "
+            f"table {table}, row {' '.join(str(row).split())}, column {column}. "
+            "Nothing was exported. Fix or delete that row, then export again."
+        )
+
+
+#: The first and last second that is a date, in the years 1 and 9999.
+_FIRST_TS, _LAST_TS = -62135596800, 253402300799
+_TIME_COLUMNS = frozenset({"ts", "first_seen", "last_seen", "captured_at", "gps_captured_at"})
+
+
+def _unusable(column: str) -> tuple[str, str]:
+    """The two ranges a number column must not be in.
+
+    Text and blobs sort above every number, so the upper range finds them too.
+    """
+    if column in _TIME_COLUMNS:
+        return f"{column} >= {_LAST_TS + 1}", f"{column} <= {_FIRST_TS - 1}"
+    return f"{column} >= 9e999", f"{column} <= -9e999"
+
+
+def check_times(conn, table: str, where: str = "1", params: dict | None = None) -> None:
+    """Raise ``BadValue`` for a ``ts`` that is no date: text, a blob, or out of range.
+
+    A date window would leave such a row out without a word. This looks at every
+    row that matches ``where``.
+    """
+    # Asked as two ranges, the index on ts answers without reading the good rows.
+    for bad_end in _unusable("ts"):
+        bad = conn.execute(
+            f"SELECT id FROM {table} WHERE {bad_end} AND ({where}) LIMIT 1", params or {}
+        ).fetchone()
+        if bad is not None:
+            raise BadValue(table, bad[0], "ts")
+
+#: Every number column a case file reads: table, the column that names a row,
+#: the columns, and which rows. ``{w}`` is the date window.
+_NUMBER_COLUMNS = (
+    ("devices", "mac", ("first_seen", "last_seen", "sighting_count"), "mac = :mac"),
+    ("sightings", "id", ("ts", "rssi", "gps_lat", "gps_lon", "gps_alt"), "mac = :mac AND {w}"),
+    ("alerts", "id", ("ts", "matched_watchlist_id"), "mac = :mac AND {w}"),
+    (
+        "evidence_snapshots",
+        "id",
+        ("captured_at", "gps_lat", "gps_lon", "gps_alt", "gps_captured_at"),
+        "alert_id IN (SELECT id FROM alerts WHERE mac = :mac AND {w})"
+        " AND NOT COALESCE(do_not_publish, 0)",
+    ),
+)
+
+
+def _check_numbers(conn, mac: str, since_ts, until_ts, *, co_observers: bool) -> None:
+    """Raise ``BadValue`` for text, a blob or infinity in a number column.
+
+    SQLite stores any of them in any column. They end in a traceback further on,
+    or worse, in a wrong document: text rounds to 0.0 as a position.
+    """
+    params = {"mac": mac, "since": since_ts, "until": until_ts}
+    for table in ("sightings", "alerts"):
+        check_times(conn, table, "mac = :mac", params)
+    if co_observers:
+        # Another device's bad time drops it out of the comparison, and a
+        # watchlisted neighbour would be gone from the file without a word.
+        check_times(
+            conn,
+            "sightings",
+            # Read once, and only if there is a bad time to ask about.
+            "location_id IN (SELECT DISTINCT location_id FROM sightings WHERE mac = :mac)",
+            params,
+        )
+    # Only the bounds that were asked for, so a short window reads by the index.
+    bounds = [("ts >= :since", since_ts), ("ts <= :until", until_ts)]
+    window = " AND ".join(sql for sql, value in bounds if value is not None) or "1"
+    for table, key, columns, where in _NUMBER_COLUMNS:
+        bad = ["({} OR {})".format(*_unusable(c)) for c in columns]
+        row = conn.execute(
+            f"SELECT {key}, {', '.join(bad)} FROM {table} "
+            f"WHERE ({where.format(w=window)}) AND ({' OR '.join(bad)}) LIMIT 1",
+            params,
+        ).fetchone()
+        if row is not None:
+            column = next(c for c, hit in zip(columns, tuple(row)[1:], strict=True) if hit)
+            raise BadValue(table, row[0], column)
+
+
 @dataclass
 class CaseFile:
     """The complete disclosable record for one device.
@@ -160,7 +250,14 @@ def build_case_file(
     # One moment for every query: the daemon writes while this runs, and a
     # position with no matching sighting, or counts that do not add up, would
     # go out under a manifest that vouches for them.
-    with db.unit(readonly=True):
+    with db.unit(readonly=True) as conn:
+        _check_numbers(
+            conn,
+            normalize_mac(mac),
+            since_ts,
+            until_ts,
+            co_observers=_co_observation_enabled(config),
+        )
         return _build_case_file(
             db,
             mac,
@@ -251,9 +348,7 @@ def _build_case_file(db, mac, *, now_ts, since_ts, until_ts, sighting_limit, con
     # must not be a way round it. Read from the config both entry points pass,
     # so the CLI and the web route still disclose the same thing. No config
     # means not enabled.
-    include_co_observers = bool(
-        getattr(getattr(config, "co_observation", None), "enabled", False)
-    )
+    include_co_observers = _co_observation_enabled(config)
     if include_co_observers:
         named, aggregate, co_obs_meta = _resolve_co_observers(
             db, norm, now_ts=now_ts, since_ts=since_ts, until_ts=until_ts
@@ -269,6 +364,10 @@ def _build_case_file(db, mac, *, now_ts, since_ts, until_ts, sighting_limit, con
 
     retention_days, retention_known = _retention_days(config)
     last_prune = db.get_state(STATE_KEY_LAST_SIGHTINGS_PRUNE)
+    try:
+        last_prune_ts = int(last_prune) if last_prune else None
+    except ValueError:
+        raise BadValue("poller_state", STATE_KEY_LAST_SIGHTINGS_PRUNE, "value") from None
 
     window = {
         "since_ts": since_ts,
@@ -289,7 +388,7 @@ def _build_case_file(db, mac, *, now_ts, since_ts, until_ts, sighting_limit, con
         "sightings_retention_days": retention_days,
         "sightings_retention_known": retention_known,
         "evidence_retention_days": _evidence_retention_days(config),
-        "last_sightings_prune_ts": int(last_prune) if last_prune else None,
+        "last_sightings_prune_ts": last_prune_ts,
         "schema_version": db.healthcheck()["schema_version"],
         "generated_at_ts": now_ts,
         # Only a wrong clock dates a record later than the file that holds it.
@@ -438,6 +537,10 @@ def _resolve_co_observers(db, norm, *, now_ts, since_ts, until_ts):
         "proximity_seconds": result["proximity_seconds"],
         "gap_seconds": result["gap_seconds"],
     }
+
+
+def _co_observation_enabled(config) -> bool:
+    return bool(getattr(getattr(config, "co_observation", None), "enabled", False))
 
 
 def _retention_days(config):

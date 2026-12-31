@@ -9,6 +9,14 @@
     <code>kismet_sources</code> filter in <code>lynceus.yaml</code>.
   </p>
   {% if error %}<p class="wizard-error"><strong>error:</strong> {{ error }}</p>{% endif %}
+  {% if every_source|default(false) %}
+    <p>No capture sources are set now, so every Kismet source is read. Leave all
+      boxes unticked to keep it that way.</p>
+  {% endif %}
+  {% if gone_sources|default([]) %}
+    <p class="wizard-error">Kismet no longer lists: {{ gone_sources | join(", ") }}.
+      Unticked below.</p>
+  {% endif %}
 
   {% if probed and kismet_panel_labels %}
     <article>
@@ -37,7 +45,8 @@
          checkboxes; the disconnected block is in its own fieldset
          so the operator sees the provenance at a glance. #}
       {% set connected_rows = adapter_rows | rejectattr("disconnected") | list %}
-      {% set disconnected_rows = adapter_rows | selectattr("disconnected") | list %}
+      {% set stored_rows = adapter_rows | selectattr("stored", "defined") | list %}
+      {% set disconnected_rows = adapter_rows | selectattr("disconnected") | rejectattr("stored", "defined") | list %}
       <fieldset>
         <legend>Local capture adapters</legend>
         {% set has_unmatched = connected_rows | selectattr("kismet_name", "none") | list %}
@@ -126,6 +135,18 @@
             manual source), click <em>Continue anyway</em> to proceed.
           </small>
         </p>
+      {% endif %}
+
+      {% if stored_rows %}
+        <fieldset>
+          <legend>Stored in lynceus.yaml</legend>
+          {% for row in stored_rows %}
+            <label>
+              <input type="checkbox" name="kismet_sources" value="{{ row.value }}"{% if row.value in kismet_sources %} checked{% endif %}>
+              <strong><code>{{ row.name }}</code></strong>
+            </label>
+          {% endfor %}
+        </fieldset>
       {% endif %}
 
       {% if disconnected_rows %}

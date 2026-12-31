@@ -34,10 +34,81 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   on disk, with no size cap. It holds every device heard, bystanders included,
   and leaves out alert evidence. A device's case file has a reduced copy of
   that: at most 1,000 alerts, some fields left out, and nothing you marked do
-  not publish. It is not a backup.
+  not publish. It is not a backup. With `--force` it replaces only an unedited
+  export of the same day, and deletes the old one only once the new one is in
+  place. If a stopped run left an export in a hidden folder, the next run names
+  it.
+- **One summary for alerts that could not be sent.** After a long ntfy outage,
+  alerts that will never be pushed now get one notification between them, saying
+  how many and when the last one was. They stay marked undelivered. A summary
+  that fails is tried four times, then hourly.
 
 ### Fixed
 
+- **One taken `argus_record_id` no longer stops a seed run.**
+  `lynceus-seed-watchlist` skips that entry with a warning naming the row that
+  has the id, saves the rest, and exits 1.
+- **Two programs adding first metadata to the same watchlist entry at once** no
+  longer fail one of them.
+- **The Argus import no longer calls a pattern stored under another
+  `argus_record_id` "operator-seeded".** It says a row with another id has the
+  pattern, counts it as `peer_collision`, and leaves the stored row as it is.
+  This includes a record Argus gave a new id. Rows without metadata, and the
+  seeder's own `yaml-` ids, are still reported as operator-seeded.
+- `install.sh` and `uninstall.sh` no longer use functions defined in the calling
+  shell, or `EUID`, `BASH_SOURCE`, `CDPATH`, `FUNCNEST` and the `nocasematch`
+  option from its environment, and need no `/dev/fd`.
+- A venv left without `bin/pip` by a stopped install is rebuilt by the next one;
+  other files in the folder stay, and modules added by hand have to be installed
+  again. Behind a link, the message names the folder to remove.
+- A dry run without root says which folders it cannot see into, and when `/proc`
+  hides other accounts' processes. A dry run no longer starts `pip` from the
+  venv.
+- `deploy/README.md` and `deploy/lynceus-ui.service` no longer call the web page
+  read-only.
+- **Settings on a phone with larger text.** The page no longer scrolls sideways at 150% and 200% text.
+- **`lynceus-bootstrap-kismet` no longer waits on gpg for ever.** gpg is stopped after 60 seconds with a message, and its temporary folder is also removed on SIGTERM and Ctrl+C.
+- **Docs.** Corrected what is said about web UI passwords, Kismet failure notices and retries, and what the daemon's memory limit holds.
+- **A reply that never ends no longer stops polling**, and neither does an
+  error page that never ends.
+- **A small reply can no longer use gigabytes of memory** or fill the log: a
+  poll writes at most 10 lines about records it drops.
+- **A reply nested too deeply is an ordinary failed poll**, also at start.
+- **A device list that does not arrive in time sends one notification** that
+  says what to do. A long error about a request to Kismet is cut to 200
+  characters.
+- **Passwords written in `kismet_url` or `ntfy_url` are no longer shown** in
+  logs, errors, notifications or web pages, and a malformed `ntfy_url` no
+  longer puts the topic in the log. The setup wizard says when a login is
+  stored, can remove it, and stores nothing from a page showing an address
+  that has since changed.
+- **Errors about `lynceus.yaml` give the line and column without showing the
+  line**. A refused setting is no longer quoted back, except an address, which
+  is shown without its login, and a host in `ui_allowed_hosts`.
+- **An IPv6 `kismet_url` with `[` or `]` in its password no longer stops the
+  daemon at start.**
+- **A database upgrade survives being stopped.** If Lynceus was killed, lost
+  power or ran out of disk during an upgrade, no later start could open the
+  database. Each migration now happens completely or not at all, and the next
+  start carries on.
+- **Databases already stuck this way are repaired at start** when it is certain
+  the whole migration is there. Otherwise Lynceus names the migration and says
+  to restore a backup.
+- **A refused upgrade changes nothing.** When the lost-column check stopped an
+  upgrade, the columns were already gone. Now they are kept.
+- **A table of your own with a space or other odd character in its name no
+  longer stops an upgrade.**
+- **Rollback undoes each step completely or not at all**, waits while another
+  program upgrades, and refuses a database from a newer release.
+- **A program waiting for an upgrade says so once a minute**, not only once.
+- **The advice on backing up and restoring the database is corrected.** Stop all
+  Lynceus programs, and copy the database and its `-wal` file into a new, empty
+  folder.
+- **A wrong value in the database is named, not skipped.** `lynceus-export-case`
+  and the web case file download now report text where a number belongs, or a
+  time that can't be a date, in one line with the table and row. Before, this
+  ended in a traceback, or the row was left out of a dated export without a
+  word, or the value was written as stored.
 - **The weekly dependency check can fail now.** It ignored its own result, so a
   package with a known vulnerability never turned it red. It also runs on pull
   requests that change dependencies.
@@ -49,6 +120,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   download that dies partway, a file it cannot write, or a `kismet_site.conf`
   that is not UTF-8. Ctrl+C no longer leaves a temporary copy behind, and two
   `--reset-config` runs in the same second no longer lose the first backup.
+- **`lynceus-export-config --include-state` could bundle a damaged database**
+  when Lynceus was writing. It now takes one consistent copy, holding everything
+  saved before the export, as a single file. Lynceus may keep running.
+- **Polls that keep failing now send a notice** when Kismet still answers its
+  status request: a refused device request, or a locked or full database. One
+  notice after three failed polls names the kind of error, and one says when
+  polls work again. A device list that gets no answer at all now counts as too
+  slow.
+- **Kismet down when Lynceus starts now sends a notice.** It comes once an hour at
+  most, however often systemd starts Lynceus again. It says whether Kismet was
+  unreachable or refused the API key, and a later start says when Kismet is back.
+  If Kismet needs long to start after a boot, you can get both.
+- **`lynceus-setup --reconfigure` keeps what you have.** Each question
+  about `lynceus.yaml`, in the terminal and with `--web`, starts from what the
+  file holds, so Enter keeps it.
+  Before, it offered the defaults, which replaced the Kismet address and dropped
+  ntfy, and the terminal setup turned the heartbeat off. Type `off` at the ntfy
+  address to turn ntfy off. A new Kismet address does not get the stored API key,
+  and a new ntfy server does not get the stored topic or access token. A
+  `db_path` or `allowlist_path` of your own is not asked about and still goes
+  back to the default, so set it again afterwards.
 - **Web setup keeps your heartbeat setting.** Setup run again with
   `--reconfigure` could switch it off: when you declined ntfy, and on the ntfy
   test page, where the box started unticked. A config file that is not UTF-8,
@@ -72,13 +164,143 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   front of every negative value, so signal strengths in a case file read `'-50`
   to anything but a spreadsheet. Real numbers are now written as numbers; text
   cells are still guarded.
+- **Settings page on a phone.** `/settings` no longer scrolls sideways on a 390px
+  screen. Long file paths, error messages and rule names now wrap.
+- Web UI: tighter validation on allowlist add, and a smaller body limit on pages
+  that need no sign-in.
+- **Alerts are not lost after a crash or a long database lock.** A first-seen
+  alert interrupted part way now fires on the next sighting, an alert saved just
+  before a restart is pushed if it is less than an hour old, and its evidence is
+  saved with it.
+- `lynceus-bootstrap-kismet`: a `--reset-config` dry run now previews the fresh
+  file, and the Kismet signing key is checked before it is used; with
+  `--install`, an unusable installed key is fetched again. If that fails and
+  Kismet is already installed, setup still finishes, but the exit code is 1.
+- `lynceus-export-case` reports a locked, read-only or damaged database in one
+  line instead of a traceback.
+- `lynceus-export-case --force` replaces only an unedited case bundle. Before,
+  it emptied any folder of that name that held a `manifest.json`. An edited
+  bundle, or one with added or missing files, is now refused. The new bundle is
+  built first, so a failed write keeps the old one. New bundle folders are
+  private (0700).
+- **The Bluetooth bridge keeps what it heard.** A device that cannot be stored is
+  tried again on the next flush. A locked database costs it nothing; after three
+  other failures it is given up. A hanging ntfy no longer costs devices at stop:
+  no push starts more than 3 seconds after the bridge is told to stop. With the
+  bridge on and a hanging ntfy, stopping can take up to 20 seconds.
+- A Kismet device reply over 64 MiB (after decompression) is now refused: the
+  poll fails instead of using up memory. One notice says so.
+- **Lynceus stops asking for a device list that stays too large or too slow.**
+  After 3 such polls in a row, Lynceus asks only for the time since
+  shortly before the last such poll. Devices that only Kismet saw, and only in
+  the skipped time, are not recorded; the log and one notice give its start and
+  end.
+- Log lines at INFO and above about dropped Kismet records and about source names
+  cut long values to 200 characters.
+- **One push per alert with the Bluetooth bridge on.** While one thread was still
+  sending an alert, the other could send it again. A second push is still
+  possible when the database is locked just as the alert is marked as sent, or
+  when two separate lynceus processes use one database.
+- The "Kismet reachable again" and "allowlist failed to load" notices are tried
+  again when ntfy doesn't take them: once per poll, 4 times in all. After that
+  the log says you may not have been told.
+- Shadow rule counts no longer lose hits when the poller and the Bluetooth bridge
+  count at the same time.
+- The GPS switch is now checked in the same step as the write. Once you turn it
+  off, no new sighting is stored with a position.
+- **Services starting together after an update no longer damage the database.** Two
+  of them could run the same upgrade at once and lose a table, column or index,
+  or fail to start. Now one upgrades and the others wait. A database that was
+  already damaged is not repaired.
+- The web page, `lynceus-seed-watchlist` and the Argus import adding the same
+  watchlist pattern at once now store one row. Two imports of the same file at
+  once no longer report row errors.
+- A seeded watchlist row and its metadata are now saved together or not at all. A
+  row left without metadata was later taken by the Argus import for one of your
+  own.
+- **`--system --purge` removes the logs and `/opt/lynceus`.** It now deletes
+  `/var/log/lynceus`, and `/opt/lynceus` when nothing is left in it. The system
+  uninstall no longer follows a link, and removes only the command links that
+  point into its venv. Names are printed quoted.
+- **`sudo ./uninstall.sh` after a half-done system uninstall** no longer picks
+  a user install. While `/opt/lynceus` or a unit file is left it finishes the
+  system uninstall; when only data folders are left it asks for `--system`.
+  With a user install there too, it asks for `--user` or `--system`.
+- **The system uninstall stops if Lynceus is still running**, because a running
+  Lynceus writes in the folders it deletes. Lynceus commands started as root are
+  not noticed. A removal or `systemctl` command that fails is named at the end,
+  with exit code 1. A masked unit is removed.
+- **`useradd` in `install.sh` and the manual steps** now always makes the
+  `lynceus` group.
+- **The permissions fix in `docs/DEPLOYMENT.md`** no longer locks the service
+  out of `/etc/lynceus`.
+- **Manual install.** The manual steps use the same owner and mode as
+  install.sh, and stop Lynceus before changing its files. For an existing manual
+  install, follow step 2 of `deploy/README.md`. Then copy
+  `deploy/lynceus.service`, and `deploy/lynceus-ui.service` if you use the web
+  UI, to `/etc/systemd/system/`, run `sudo systemctl daemon-reload` and restart
+  them.
+- **A sign-in password that is not valid UTF-8 text** now fails like any wrong
+  password instead of showing a server error. `lynceus-ui-passwd` refuses such a
+  password with a one-line message.
+- **Other web form fields with such text** are refused instead of causing a
+  server error. A sign-in return address with such text goes to the home page.
+- **A form that arrives only in part**, because the connection dropped, is no
+  longer acted on. A cut-off allowlist entry is not saved.
+- **Allowlist entries whose pattern holds a line break or a NUL** can now be
+  removed with their checkbox. An allowlist page left open across the update may
+  need a reload for such entries.
 
 ### Changed
 
+- **Restart Lynceus after this update:**
+  `sudo systemctl restart lynceus lynceus-ui`, without `lynceus-ui` if you don't
+  use the web UI. `install.sh` does not do that, and
+  until then the old version keeps running. A `--user` install has no service:
+  stop Lynceus and start it again yourself.
+- **`lynceus-export-config` leaves out a `lynceus.yaml` that doesn't parse**, lists
+  it as errored with the line and column, and exits 2. `--include-secrets` keeps
+  it.
+- **`lynceus-export-config` shares less of `lynceus.yaml`.** Comments are left
+  out. These values become `<REDACTED>`: one of a setting Lynceus doesn't know,
+  one of the wrong kind, one with an `@` in it, one that holds your key, topic or
+  token (6 characters or more), and an address that still isn't a plain server
+  address without its login. A path in `ntfy_url` is hidden, because it can be
+  your topic. The file is written anew, so quotes and empty lines can differ.
+  `--include-secrets` keeps the file as it is.
+- `install.sh --system` gives `/var/lib/lynceus` mode 0750, on an update too; a
+  stricter mode stays. Accounts outside the `lynceus` group can no longer read
+  what is in it.
+- Only one install or uninstall of a scope runs at a time; a second one says so,
+  changes nothing and exits non-zero. An uninstall that cannot make its lock
+  says so and goes on.
+- Run as root, a `--user` uninstall works in root's own home only. Root can no
+  longer uninstall for another account by setting `HOME`: it says to run it as
+  that account, with the command where it can tell which.
+- A system install no longer takes the caller's umask for `/opt/lynceus` and
+  `/var/log/lynceus`.
 - **CI installs Python packages only from hash-pinned lock files**
   (`.github/requirements/`), so a tampered package on PyPI fails the CI
   install instead of running in it. The weekly drift check still resolves
   fresh, on purpose.
+- The build now requires `setuptools>=84.1.0`.
+- **Requests to Kismet have limits.** The device list may be at most 64 MiB and
+  the other replies 4 MiB, and no reply may hold more than 1.5 million maps and
+  lists or 16 million values (counted as brackets and commas outside text). A device
+  list that takes more than 180 seconds, or another request more than 30, is
+  given up. `kismet_timeout_seconds` raises the first when it is above 30, and
+  the second when it is above 10. A `Retry-After` from the server is no
+  longer waited for, and a 413 or 429 is tried once.
+- **Replies are read as UTF-8, UTF-16 or UTF-32**, whatever charset the server
+  names. A byte that does not decode, as in a network name, is replaced.
+  Cookies from a reply are not kept or sent back.
+- **Some addresses are now refused.** `kismet_url` and `ntfy_url` may not have
+  an `@` after the host part, or hold a tab or a line break (which rules out
+  writing them as a YAML `|` block). In a name or password, write `/` as `%2F`
+  and `@` as `%40`.
+- **A login written in `kismet_url` now wins over `.netrc`.** Before, `.netrc`
+  did.
+- **`urllib3` 2.6.0 or later is required.**
 
 ## [1.6.0] - 2026-12-15
 

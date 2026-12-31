@@ -18,8 +18,8 @@ from fastapi.testclient import TestClient
 
 from lynceus.config import Config
 from lynceus.db import Database
-from lynceus.evidence import capture_evidence
 from lynceus.webui.app import create_app, render_rssi_sparkline
+from tests.evidence_rows import save_evidence
 
 # --- random page content is not rendered data ---------------------------------
 #
@@ -147,7 +147,7 @@ def _make_alert(db, *, with_evidence: bool = True, kismet_record: dict | None = 
         # (OSM link, lat/lon display) actually have data to render. The
         # webui tests are exercising "what happens when GPS is present"
         # — the privacy-default behaviour is covered by test_evidence.py.
-        rid = capture_evidence(db, aid, MAC, record, now_ts=1700000200, store_gps=True)
+        rid = save_evidence(db, aid, MAC, record, now_ts=1700000200, store_gps=True)
         assert rid is not None
     return aid
 
@@ -307,7 +307,7 @@ def test_render_rssi_sparkline_decoded_history_round_trips_via_db(tmp_path):
     try:
         db.upsert_device(MAC, "wifi", "TestVendor", 0, 1700000000)
         aid = db.add_alert(ts=1700000000, rule_name="r", mac=MAC, message="m", severity="low")
-        capture_evidence(db, aid, MAC, _kismet_record(), now_ts=1700000200)
+        save_evidence(db, aid, MAC, _kismet_record(), now_ts=1700000200)
         evidence = db.get_evidence_for_alert(aid)
         assert evidence is not None
         assert isinstance(evidence["rssi_history"], list)
@@ -338,7 +338,7 @@ def test_get_evidence_for_alert_decodes_json_columns(tmp_path):
     try:
         db.upsert_device(MAC, "wifi", "TestVendor", 0, 1700000000)
         aid = db.add_alert(ts=1700000000, rule_name="r", mac=MAC, message="m", severity="low")
-        capture_evidence(db, aid, MAC, _kismet_record(), now_ts=1700000200, store_gps=True)
+        save_evidence(db, aid, MAC, _kismet_record(), now_ts=1700000200, store_gps=True)
         evidence = db.get_evidence_for_alert(aid)
         assert evidence is not None
         assert isinstance(evidence["kismet_record"], dict)
@@ -356,7 +356,7 @@ def test_get_evidence_for_alert_flags_corrupt_kismet_json(tmp_path):
     try:
         db.upsert_device(MAC, "wifi", "TestVendor", 0, 1700000000)
         aid = db.add_alert(ts=1700000000, rule_name="r", mac=MAC, message="m", severity="low")
-        capture_evidence(db, aid, MAC, _kismet_record(), now_ts=1700000200)
+        save_evidence(db, aid, MAC, _kismet_record(), now_ts=1700000200)
         db._conn.execute(
             "UPDATE evidence_snapshots SET kismet_record_json = ? WHERE alert_id = ?",
             ("{bad", aid),
@@ -380,7 +380,7 @@ def test_get_evidence_for_alert_flags_corrupt_rssi_history_json(tmp_path):
     try:
         db.upsert_device(MAC, "wifi", "TestVendor", 0, 1700000000)
         aid = db.add_alert(ts=1700000000, rule_name="r", mac=MAC, message="m", severity="low")
-        capture_evidence(db, aid, MAC, _kismet_record(), now_ts=1700000200)
+        save_evidence(db, aid, MAC, _kismet_record(), now_ts=1700000200)
         db._conn.execute(
             "UPDATE evidence_snapshots SET rssi_history_json = ? WHERE alert_id = ?",
             ("[bad", aid),

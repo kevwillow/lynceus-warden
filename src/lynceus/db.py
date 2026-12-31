@@ -6,6 +6,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import sys
 import threading
@@ -17,7 +18,54 @@ from typing import NamedTuple, TypeVar
 
 from lynceus.patterns import mac_in_mac_range, parse_mac_range_pattern
 
+try:
+    import fcntl
+except ModuleNotFoundError:  # Windows, which is for development only
+    fcntl = None
+
 logger = logging.getLogger(__name__)
+
+#: poller_state key prefix, followed by the MAC: a device stored but not yet
+#: through ``process_observation``.
+FIRST_SEEN_OWED_PREFIX = "first_seen_owed:"
+
+#: poller_state key of the GPS switch (see ``gps_setting``).
+SIGHTING_GPS_KEY = "sighting_gps"
+
+
+def insert_evidence_row(conn: sqlite3.Connection, alert_id: int, row: tuple) -> int:
+    """The bare evidence INSERT, inside the caller's transaction. ``row`` is
+    what ``evidence.capture_evidence(...)`` returns."""
+    cur = conn.execute(
+        "INSERT INTO evidence_snapshots("
+        "alert_id, mac, captured_at, kismet_record_json, "
+        "rssi_history_json, gps_lat, gps_lon, gps_alt, gps_captured_at"
+        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (alert_id, *row),
+    )
+    return int(cur.lastrowid)
+
+
+def insert_watchlist_if_absent(conn: sqlite3.Connection, row: tuple) -> tuple[int, bool]:
+    """``add_watchlist``'s check and insert, inside the caller's ``unit()``.
+
+    ``row`` is already validated: pattern, pattern_type, severity, description,
+    mac_range_prefix, mac_range_prefix_length. Returns ``(id, inserted)``.
+    """
+    existing = conn.execute(
+        "SELECT id FROM watchlist WHERE pattern = ? AND pattern_type = ? LIMIT 1",
+        row[:2],
+    ).fetchone()
+    if existing is not None:
+        return int(existing[0]), False
+    cur = conn.execute(
+        "INSERT INTO watchlist (pattern, pattern_type, severity, description, "
+        "mac_range_prefix, mac_range_prefix_length) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        row,
+    )
+    return int(cur.lastrowid), True
+
 
 #: Return type of the callable passed to ``Database.run``.
 _T = TypeVar("_T")
@@ -367,6 +415,132 @@ def _find_migrations_dir() -> Path:
     )
 
 
+#: ``folders``: the upgrade locks this thread holds.
+_upgrade_locks = threading.local()
+
+
+@contextlib.contextmanager
+def _upgrade_lock(path: str) -> Iterator[None]:
+    """Let one process at a time upgrade the databases in ``path``'s folder.
+
+    The lock is on the folder, so there is no lock file to own or clean up, and
+    the kernel drops it when its holder dies. Never lock the database file
+    instead: closing any descriptor of that file drops SQLite's own locks.
+
+    If the system cannot take the lock, warn and carry on without it. A thread
+    that already holds it goes straight on, so it never waits for itself.
+
+    Never open another database while holding it: two programs that each open
+    the other's database from inside an upgrade would wait for each other for
+    ever.
+    """
+    if path in ("", ":memory:"):
+        yield
+        return
+    folder = os.path.dirname(os.path.realpath(path))
+    held = _upgrade_locks.__dict__.setdefault("folders", set())
+    if folder in held:
+        yield
+        return
+    fd = None
+    try:
+        try:
+            if fcntl is None:
+                raise OSError("this system has no fcntl")
+            fd = os.open(folder, os.O_RDONLY)  # not inherited by programs we start
+            # No time limit: a table rebuild on an SD card can take minutes.
+            next_line = None
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    now = time.monotonic()
+                    if next_line is None or now >= next_line:
+                        logger.warning(
+                            "waiting for the upgrade lock on %s: another Lynceus "
+                            "process is upgrading the database",
+                            folder,
+                        )
+                        next_line = now + 60
+                    time.sleep(0.1)
+        except OSError as exc:
+            logger.warning("no upgrade lock on %s, upgrading without it: %s", folder, exc)
+        held.add(folder)
+        yield
+    finally:
+        held.discard(folder)
+        if fd is not None:
+            # Unlock first: a forked child would keep the lock past the close.
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
+
+def _migration_statements(sql: str, name: str = "migration") -> tuple[list[str], bool]:
+    """The statements of a migration file, and whether foreign keys stay on.
+
+    The runner owns the transaction, so a file's own ``BEGIN`` and ``COMMIT``
+    are left out. ``PRAGMA foreign_keys`` does nothing inside a transaction, so
+    it is left out too and reported for the runner to set beforehand.
+
+    Writing a migration: to turn foreign keys off, write exactly ``PRAGMA
+    foreign_keys = OFF``; any other use of ``foreign_keys`` but ``= ON``, and
+    any ``ROLLBACK``, raises before the file runs. ``OFF`` covers the whole
+    file, so it goes before the first statement, and an ``ON`` after it goes
+    after the last.
+    """
+    statements: list[str] = []
+    foreign_keys = True
+    back_on = False
+    pending = ""
+    pieces = sql.split(";")
+    for number, piece in enumerate(pieces, 1):
+        pending += piece + (";" if number < len(pieces) else "")
+        # A semicolon in a string, a comment or a trigger body ends nothing.
+        if number < len(pieces) and not sqlite3.complete_statement(pending):
+            continue
+        code = _sql_without_comments(pending).strip().rstrip(";").strip()
+        first = code.split(maxsplit=1)[0].upper() if code else ""
+        setting = re.fullmatch(r"PRAGMA\s+foreign_keys\s*=\s*(ON|OFF)", code, re.IGNORECASE)
+        if setting and setting[1].upper() == "OFF":
+            if statements:
+                raise RuntimeError(f"{name}: foreign_keys = OFF must come before every statement.")
+            foreign_keys = False
+        elif setting:
+            back_on = not foreign_keys
+        elif first == "ROLLBACK" or re.search(r"\bforeign_keys\b", code, re.IGNORECASE):
+            raise RuntimeError(
+                f"{name}: the migration runner cannot run {code!r}. Use exactly "
+                f"PRAGMA foreign_keys = OFF or ON, and no ROLLBACK."
+            )
+        elif first not in ("", "BEGIN", "COMMIT", "END"):
+            if back_on:
+                raise RuntimeError(
+                    f"{name}: no statement may follow the foreign_keys = ON that ends an OFF."
+                )
+            statements.append(pending)
+        pending = ""
+    return statements, foreign_keys
+
+
+def _sql_without_comments(sql: str) -> str:
+    """For reading SQL only. No migration has ``--`` or ``/*`` inside a string."""
+    return re.sub(r"--[^\n]*|/\*.*?\*/", " ", sql, flags=re.DOTALL)
+
+
+def _schema_of(conn: sqlite3.Connection) -> set[tuple[str, str, str]]:
+    """Every table, index and trigger with its SQL, ignoring layout."""
+    out = set()
+    for kind, name, sql in conn.execute(
+        "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL "
+        r"AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name != 'schema_migrations'"
+    ):
+        sql = " ".join(_sql_without_comments(sql).split())
+        out.add((kind, name, re.sub(r" ?([(),]) ?", r"\1", sql)))
+    return out
+
+
 # Server-side sort vocabulary for ``Database.list_devices`` (the
 # /devices table). Maps each operator-facing sort key to a *fixed*
 # ORDER BY fragment -- never the raw query-param string -- so an
@@ -616,7 +790,11 @@ class Database:
         # Reentrant on purpose: several methods call others that take the lock.
         # Migrations and `rollback_to` write outside these blocks; both are
         # admin-time, before traffic, and deliberately out of scope here.
+        # Between processes, both take `_upgrade_lock`.
         self._path = path
+        #: The same for every ``Database`` this process has open on one file.
+        #: Worked out once: later it can fail, on a deleted working folder.
+        self.file_key = f":memory:{id(self)}" if path == ":memory:" else os.path.realpath(path)
         self._lock = threading.RLock()
         self._txn_depth = 0
         self._conn = sqlite3.connect(
@@ -639,7 +817,7 @@ class Database:
                 logger.warning("could not chmod 0600 on fresh database %s: %s", path, exc)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
-        self._conn.execute("PRAGMA journal_mode = WAL")
+        self._set_wal_mode()
         # ⛔ CHOSEN, not inherited. 5000 ms is also `sqlite3.connect`'s default
         # `timeout=5.0`, so this line changes no behaviour — that is the point.
         # Until it existed, the entire cross-process contention policy of this
@@ -1258,6 +1436,25 @@ class Database:
                 return path
         return None
 
+    def _set_wal_mode(self) -> None:
+        """Switch to WAL, waiting if another connection is in the way.
+
+        SQLite does not call the busy handler for this switch: two programs
+        starting on a new database would leave one with "database is locked".
+
+        The wait can be up to 10 s: tries are made for 5 s, and the last one
+        may itself sit in SQLite's own 5 s wait.
+        """
+        deadline = time.monotonic() + 5.0
+        while True:
+            try:
+                self._conn.execute("PRAGMA journal_mode = WAL")
+                return
+            except sqlite3.OperationalError as exc:
+                if not self._is_lock_contention(exc) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+
     def _apply_migrations(self) -> None:
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS schema_migrations("
@@ -1265,20 +1462,103 @@ class Database:
             "applied_at INTEGER NOT NULL)"
         )
         self._conn.commit()
-        applied = {row[0] for row in self._conn.execute("SELECT version FROM schema_migrations")}
-        for sql_path in self._iter_up_migration_files():
-            version = int(sql_path.name.split("_", 1)[0])
-            if version in applied:
-                continue
-            sql = sql_path.read_text(encoding="utf-8")
-            before = self._table_column_sets()
-            self._conn.executescript(sql)
-            self._assert_no_columns_lost(before, version, sql_path.name)
-            self._conn.execute(
-                "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
-                (version, int(time.time())),
+        # Nothing to do is the normal start, and it takes no lock.
+        if not self._pending_migrations():
+            return
+        with _upgrade_lock(self._path):
+            # Read again: another process may have upgraded while we waited.
+            for version, sql_path in self._pending_migrations():
+                statements, foreign_keys = _migration_statements(
+                    sql_path.read_text(encoding="utf-8"), sql_path.name
+                )
+                try:
+                    with self._one_transaction(foreign_keys):
+                        # Read a third time, for a system with no upgrade lock.
+                        if version in self.applied_versions():
+                            continue
+                        before = self._table_column_sets()
+                        for statement in statements:
+                            self._conn.execute(statement)
+                        self._assert_no_columns_lost(before, version, sql_path.name)
+                        self._record_migration(version)
+                except sqlite3.OperationalError as exc:
+                    text = str(exc)
+                    if "already exists" not in text and "duplicate column name" not in text:
+                        raise
+                    self._repair_missing_row(version, sql_path.name, exc)
+
+    @contextlib.contextmanager
+    def _one_transaction(self, foreign_keys: bool) -> Iterator[None]:
+        """Run the body as one transaction: all of it is kept, or none of it.
+
+        A program killed inside leaves the database as it was before.
+        """
+        previous = self._conn.isolation_level
+        self._conn.isolation_level = None  # sqlite3 must not begin or commit for us
+        try:
+            if not foreign_keys:
+                self._conn.execute("PRAGMA foreign_keys = OFF")
+            self._conn.execute("BEGIN IMMEDIATE")
+            yield
+            self._conn.execute("COMMIT")
+        finally:
+            # A full disk can have rolled back already.
+            if self._conn.in_transaction:
+                self._conn.execute("ROLLBACK")
+            self._conn.execute("PRAGMA foreign_keys = ON")
+            self._conn.isolation_level = previous
+
+    def _record_migration(self, version: int) -> None:
+        self._conn.execute(
+            "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
+            (version, int(time.time())),
+        )
+
+    def _repair_missing_row(self, version: int, filename: str, exc: sqlite3.Error) -> None:
+        """Finish a migration that an older release ran but never recorded.
+
+        Those releases wrote the row after the SQL, so a kill in between left
+        the change without its row. Add the row only when that is certain: no
+        later migration is recorded, the migration ends by changing the schema
+        (so its data changes ran before that), and the schema is exactly what
+        the migrations up to this one build. Otherwise raise.
+        """
+        files = {int(p.name.split("_", 1)[0]): p for p in self._iter_up_migration_files()}
+        reference = sqlite3.connect(":memory:")
+        try:
+            for number in sorted(files):
+                if number > version:
+                    break
+                statements, _ = _migration_statements(files[number].read_text(encoding="utf-8"))
+                for statement in statements:
+                    reference.execute(statement)
+            last = _sql_without_comments(statements[-1]).split()[0].upper()
+            certain = (
+                last in ("CREATE", "ALTER")
+                and all(v < version for v in self.applied_versions())
+                and _schema_of(self._conn) == _schema_of(reference)
             )
-            self._conn.commit()
+        finally:
+            reference.close()
+        if not certain:
+            raise sqlite3.OperationalError(
+                f"cannot upgrade: migration {version} ({filename}) is not recorded, "
+                f"but some of it is already in the database, and it is not certain "
+                f"that all of it is. Nothing was changed. Restore a backup of the "
+                f"database. ({exc})"
+            ) from exc
+        self._record_migration(version)
+        self._conn.commit()
+        logger.warning(
+            "migration %d (%s) was already applied but not recorded; recorded it now",
+            version,
+            filename,
+        )
+
+    def _pending_migrations(self) -> list[tuple[int, Path]]:
+        applied = {row[0] for row in self._conn.execute("SELECT version FROM schema_migrations")}
+        numbered = ((int(p.name.split("_", 1)[0]), p) for p in self._iter_up_migration_files())
+        return [(version, p) for version, p in numbered if version not in applied]
 
     def _table_column_sets(self) -> dict[str, set[str]]:
         """``{table: {column, ...}}`` for every table currently in the DB."""
@@ -1286,9 +1566,9 @@ class Database:
         for (table,) in self._conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'"
         ):
-            out[table] = {
-                row[1] for row in self._conn.execute(f"PRAGMA table_info({table})")
-            }
+            # As a parameter: a user's table name may need quotes.
+            columns = self._conn.execute("SELECT name FROM pragma_table_info(?)", (table,))
+            out[table] = {row[0] for row in columns}
         return out
 
     def _assert_no_columns_lost(
@@ -1350,8 +1630,8 @@ class Database:
 
         Applies the paired ``_down.sql`` for every applied migration
         whose version is strictly greater than ``target_version``, in
-        descending order. After each successful down apply, the
-        corresponding ``schema_migrations`` row is removed.
+        descending order. Each step's SQL and the removal of its
+        ``schema_migrations`` row are one transaction. Holds the upgrade lock.
 
         ``target_version=0`` rolls everything back, leaving an empty
         DB except for the ``schema_migrations`` bookkeeping table.
@@ -1367,10 +1647,13 @@ class Database:
         Conditional-reverse migrations (the table-rebuild downs for
         011, 013, 014, 019) raise ``sqlite3.IntegrityError`` if rows
         of the now-disallowed type exist. That error propagates
-        unchanged; the current step's transaction is rolled back by
-        SQLite, no ``schema_migrations`` row is removed, and the
+        unchanged; the current step's transaction is rolled back,
+        no ``schema_migrations`` row is removed, and the
         operator can either delete the offending rows or restore
         from backup before re-invoking rollback.
+
+        Raises ``RuntimeError``, before any step, for a database with a version
+        newer than this release's newest migration.
 
         Returns the ordered list of versions actually rolled back
         (skipping versions for which no down file exists, with a
@@ -1379,28 +1662,35 @@ class Database:
         """
         if target_version < 0:
             raise ValueError(f"target_version must be >= 0, got {target_version}")
-        applied = sorted(
-            (row[0] for row in self._conn.execute("SELECT version FROM schema_migrations")),
-            reverse=True,
-        )
-        to_roll_back = [v for v in applied if v > target_version]
-        rolled: list[int] = []
-        for version in to_roll_back:
-            down_path = self._down_sql_path_for(version)
-            if down_path is None:
-                logger.warning(
-                    "rollback: no _down.sql found for migration %03d; skipping. "
-                    "This is a packaging bug — every migration should ship a "
-                    "paired down file. Removing schema_migrations row anyway so "
-                    "the rollback chain can continue.",
-                    version,
+        with _upgrade_lock(self._path):
+            applied = self.applied_versions()
+            known = max(int(p.name.split("_", 1)[0]) for p in self._iter_up_migration_files())
+            if applied and applied[-1] > known:
+                raise RuntimeError(
+                    f"the database is at version {applied[-1]} and this release knows "
+                    f"only up to {known}: roll back with the release that made it. "
+                    f"Nothing was changed."
                 )
-                self._conn.execute(
-                    "DELETE FROM schema_migrations WHERE version = ?", (version,)
-                )
-                self._conn.commit()
-                rolled.append(version)
-                continue
+            return [
+                self._roll_back_one(version)
+                for version in reversed(applied)
+                if version > target_version
+            ]
+
+    def _roll_back_one(self, version: int) -> int:
+        """Undo one migration and remove its row, as one transaction."""
+        down_path = self._down_sql_path_for(version)
+        statements: list[str] = []
+        foreign_keys = True
+        if down_path is None:
+            logger.warning(
+                "rollback: no _down.sql found for migration %03d; skipping. "
+                "This is a packaging bug — every migration should ship a "
+                "paired down file. Removing schema_migrations row anyway so "
+                "the rollback chain can continue.",
+                version,
+            )
+        else:
             sql = down_path.read_text(encoding="utf-8")
             if self._IRREVERSIBLE_MARKER in sql:
                 logger.warning(
@@ -1414,32 +1704,21 @@ class Database:
                     down_path.name,
                     version,
                 )
-                self._conn.execute(
-                    "DELETE FROM schema_migrations WHERE version = ?", (version,)
-                )
-                self._conn.commit()
-                rolled.append(version)
-                continue
-            try:
-                self._conn.executescript(sql)
-            except sqlite3.Error:
-                # SQLite already rolled back the offending transaction;
-                # surface the error to the caller. schema_migrations
-                # row stays in place (the migration is still applied).
-                logger.error(
-                    "rollback: SQL error applying %s; aborting at version %03d. "
-                    "Operator action required: see docs/CONFIGURATION.md "
-                    "rollback section.",
-                    down_path.name,
-                    version,
-                )
-                raise
-            self._conn.execute(
-                "DELETE FROM schema_migrations WHERE version = ?", (version,)
+            else:
+                statements, foreign_keys = _migration_statements(sql, down_path.name)
+        try:
+            with self._one_transaction(foreign_keys):
+                for statement in statements:
+                    self._conn.execute(statement)
+                self._conn.execute("DELETE FROM schema_migrations WHERE version = ?", (version,))
+        except sqlite3.Error:
+            logger.error(
+                "rollback: SQL error at version %03d; that step was not applied. "
+                "Operator action required: see docs/CONFIGURATION.md rollback section.",
+                version,
             )
-            self._conn.commit()
-            rolled.append(version)
-        return rolled
+            raise
+        return version
 
     def applied_versions(self) -> list[int]:
         """Return the sorted ascending list of applied migration versions."""
@@ -1457,6 +1736,14 @@ class Database:
         ble_device_class: str | None = None,
     ) -> None:
         with self._lock, self._conn:
+            # A NEW device is owed its first-seen alerts until
+            # process_observation returns. Same transaction as the device row,
+            # so a crash cannot keep one and lose the other.
+            self._conn.execute(
+                "INSERT OR IGNORE INTO poller_state(key, value) "
+                "SELECT ?, '1' WHERE NOT EXISTS (SELECT 1 FROM devices WHERE mac = ?)",
+                (FIRST_SEEN_OWED_PREFIX + mac, mac),
+            )
             self._conn.execute(
                 """
                 INSERT INTO devices(
@@ -1670,12 +1957,22 @@ class Database:
         location_id: str,
         gps: tuple[float | None, float | None, float | None] = (None, None, None),
     ) -> int:
-        """``gps`` is the receiver's (lat, lon, alt) fix, or Nones without one."""
+        """``gps`` is the receiver's (lat, lon, alt) fix, or Nones without one.
+
+        It is stored only while the GPS switch is on. The switch is checked in
+        the same step as the write.
+        """
+        lat, lon, alt = gps
+        # One CASE per value: the value if the switch is exactly "1", else NULL.
+        if_on = "CASE WHEN (SELECT value FROM poller_state WHERE key = ?) = '1' THEN ? END"
         with self._lock, self._conn:
             cur = self._conn.execute(
                 "INSERT INTO sightings(mac, ts, rssi, ssid, location_id, gps_lat, gps_lon, gps_alt)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (mac, ts, rssi, ssid, location_id, *gps),
+                f" VALUES (?, ?, ?, ?, ?, {if_on}, {if_on}, {if_on})",
+                (
+                    mac, ts, rssi, ssid, location_id,
+                    SIGHTING_GPS_KEY, lat, SIGHTING_GPS_KEY, lon, SIGHTING_GPS_KEY, alt,
+                ),
             )
             return cur.lastrowid
 
@@ -1748,6 +2045,7 @@ class Database:
         severity: str,
         matched_watchlist_id: int | None = None,
         rule_type: str | None = None,
+        evidence: tuple | None = None,
     ) -> int:
         # rule_type is the categorical RuleHit.rule_type literal
         # ('watchlist_mac', 'watchlist_oui', ...). Migration 015
@@ -1756,8 +2054,8 @@ class Database:
         # the rule_name -> rule_type mapping requires the loaded
         # ruleset and isn't recoverable retroactively. Always
         # passed from poller.py for new alerts.
-        with self._lock, self._conn:
-            return self._insert_alert_row(
+        return self._write_alert(
+            lambda: self._insert_alert_row(
                 ts=ts,
                 rule_name=rule_name,
                 mac=mac,
@@ -1765,7 +2063,9 @@ class Database:
                 severity=severity,
                 matched_watchlist_id=matched_watchlist_id,
                 rule_type=rule_type,
-            )
+            ),
+            evidence,
+        )
 
     def add_alert_if_none_since(
         self,
@@ -1779,6 +2079,7 @@ class Database:
         rule_type: str | None,
         since_ts: int,
         rule_quiet_since: int | None = None,
+        evidence: tuple | None = None,
     ) -> int | None:
         """Write the alert ONLY if no alert for this rule+mac exists since
         ``since_ts``. Returns the new id, or ``None`` when another writer got
@@ -1822,7 +2123,8 @@ class Database:
         for name, value in (("ts", ts), ("since_ts", since_ts)):
             if not isinstance(value, int) or isinstance(value, bool):
                 raise ValueError(f"{name} must be an int (epoch seconds)")
-        with self._lock, self._conn:
+
+        def insert() -> int | None:
             cur = self._conn.execute(
                 """
                 INSERT INTO alerts(ts, rule_name, mac, message, severity,
@@ -1848,6 +2150,37 @@ class Database:
             if cur.rowcount == 0:
                 return None
             return cur.lastrowid
+
+        return self._write_alert(insert, evidence)
+
+    def _write_alert(self, insert, evidence: tuple | None) -> int | None:
+        """Run ``insert`` and save the evidence row in the same transaction.
+
+        Evidence never costs the alert: if its insert fails, the whole
+        transaction rolls back and the alert is written again without it.
+        """
+        with self._lock:
+            evidence_error = None
+            try:
+                with self._conn:
+                    alert_id = insert()
+                    if alert_id is not None and evidence is not None:
+                        try:
+                            insert_evidence_row(self._conn, alert_id, evidence)
+                        except Exception as exc:
+                            evidence_error = exc
+                            raise
+                return alert_id
+            except Exception:
+                if evidence_error is None:
+                    raise
+            # Type name only: the message can carry values from the record.
+            logger.warning(
+                "Failed to save evidence, writing the alert without it: %s",
+                type(evidence_error).__name__,
+            )
+            with self._conn:
+                return insert()
 
     def _insert_alert_row(
         self,
@@ -2564,8 +2897,11 @@ class Database:
         fires". Both statements share the transaction, so the read cannot
         observe another writer's increment.
 
-        ⛔ ``expected_attempts`` makes this a COMPARE-AND-SWAP, and it is what
-        turns "attempt accounting" into "the right to send". Deciding to
+        ⛔ ``expected_attempts`` makes this a COMPARE-AND-SWAP: a writer that
+        decided from a row another writer has since counted or delivered may
+        not send. It cannot see a send still running, because the row then
+        reads like a failed one; ``poller._taken_for_send`` covers that inside
+        one process. Deciding to
         deliver is a READ -- ``notified_at IS NULL`` and ``notify_attempts <
         NOTIFY_MAX_ATTEMPTS``, both off
         ``get_recent_alert_for_rule_and_mac`` -- and nothing re-asserted it at
@@ -2583,12 +2919,12 @@ class Database:
         "deliberately untouched" -- correctly, because routing a re-send
         through a conditional INSERT would turn it into a silent skip (Wave 5
         Finding 12). The retry arm needs the opposite primitive: not "insert
-        only if absent" but "claim only if unclaimed". The counter that
-        already bounds the retry is the natural claim, so the CAS costs no
-        column and no migration.
+        only if absent" but "count only if nobody has since". The counter that
+        already bounds the retry serves for that, so the CAS costs no column
+        and no migration.
 
         Returns the new attempt count, or ``None`` when the claim was LOST --
-        another writer is delivering this row, or it is already delivered.
+        another writer counted an attempt first, or it is already delivered.
         ⚠️ ``None`` is a definite loss, not an error. A caller must still send
         when this RAISES: bookkeeping may never cost a notification
         (``test_bookkeeping_failure_does_not_cost_the_notification``), and the
@@ -2758,8 +3094,10 @@ class Database:
     ) -> list[dict]:
         """Undelivered alerts a tick-level retry may claim, oldest first.
 
-        Only rows that already had at least one failed attempt: a row at 0
-        attempts belongs to the writer that just created it. Watchful
+        Rows that already had a failed attempt, and rows at 0 attempts left
+        over from before ``mark_leftover_alerts``: their writer is gone. A
+        newer row at 0 attempts belongs to the writer that just created it.
+        This is by id, not age, because ``ts`` is the start of a tick. Watchful
         escalations are excluded because ``_retry_watchful_escalation`` owns
         their retry, with its own priority. Acknowledged rows are excluded:
         the operator has already seen them.
@@ -2770,13 +3108,88 @@ class Database:
                 "FROM alerts "
                 "WHERE notified_at IS NULL AND notify_abandoned_at IS NULL "
                 "AND acknowledged = 0 "
-                "AND notify_attempts >= 1 AND notify_attempts < ? "
+                "AND (notify_attempts >= 1 OR id <= ?) AND notify_attempts < ? "
                 "AND ts >= ? AND ts <= ? "
                 "AND (rule_type IS NULL OR rule_type != 'watchful_recurrence') "
                 "ORDER BY ts LIMIT ?",
-                (int(max_attempts), int(since_ts), int(until_ts), int(limit)),
+                (
+                    self._leftover_alert_max_id,
+                    int(max_attempts),
+                    int(since_ts),
+                    int(until_ts),
+                    int(limit),
+                ),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def summarise_unpushed_alerts(
+        self,
+        *,
+        after_id: int | None,
+        floor_ts: int,
+        recent_since_ts: int,
+        retry_since_ts: int,
+        until_ts: int,
+        max_attempts: int,
+    ) -> dict | None:
+        """What the summary of unpushed alerts needs to know, in one row.
+
+        Counts undelivered, unacknowledged, unabandoned alerts with an id above
+        ``after_id``. ``None`` starts after the newest alert older than
+        ``floor_ts``. ``pending`` is how many of them are too recent to report:
+        stamped between ``recent_since_ts`` and ``until_ts``, or, for a row the
+        repeat of its hit can still retry, since ``retry_since_ts``.
+
+        ``None`` means wait: ``after_id`` is None and the newest alert by id is
+        stamped after ``until_ts``, so this clock is behind and ``floor_ts``
+        would leave nothing out.
+        """
+        with self._lock:
+            if after_id is None:
+                newest = self._conn.execute(
+                    "SELECT ts FROM alerts ORDER BY id DESC LIMIT 1"
+                ).fetchone()
+                if newest is not None and newest[0] > until_ts:
+                    return None
+                after_id = self._conn.execute(
+                    "SELECT COALESCE(MAX(id), 0) FROM alerts WHERE ts < ?", (int(floor_ts),)
+                ).fetchone()[0]
+            # The "+" keeps SQLite on the small index of undelivered rows: nearly
+            # every alert is unacknowledged, so that index is as big as the table.
+            row = self._conn.execute(
+                "SELECT COUNT(*), MAX(id), MAX(ts), MIN(ts), COALESCE(SUM(ts <= ? AND ts >= "
+                "CASE WHEN notify_attempts < ? "
+                "AND COALESCE(rule_type, '') != 'watchful_recurrence' "
+                "THEN ? ELSE ? END), 0) "
+                "FROM alerts "
+                "WHERE notified_at IS NULL AND notify_abandoned_at IS NULL "
+                "AND +acknowledged = 0 AND +id > ?",
+                (
+                    int(until_ts),
+                    int(max_attempts),
+                    int(retry_since_ts),
+                    int(recent_since_ts),
+                    int(after_id),
+                ),
+            ).fetchone()
+        return {
+            "after_id": int(after_id),
+            "count": int(row[0]),
+            "max_id": row[1],
+            "last_ts": row[2],
+            "first_ts": row[3],
+            "pending": int(row[4]),
+        }
+
+    #: Highest alert id that existed when the poller started; 0 elsewhere.
+    _leftover_alert_max_id = 0
+
+    def mark_leftover_alerts(self) -> None:
+        """Call once at poller start, before anything in this process can write
+        an alert."""
+        with self._lock:
+            row = self._conn.execute("SELECT COALESCE(MAX(id), 0) FROM alerts").fetchone()
+        self._leftover_alert_max_id = int(row[0])
 
     def count_undelivered_alerts(self, *, since_ts: int | None = None) -> int:
         """Alerts written, never successfully notified, and not abandoned.
@@ -4075,6 +4488,7 @@ class Database:
         pattern_type: str,
         severity: str,
         description: str | None = None,
+        metadata: dict | None = None,
     ) -> tuple[int, bool]:
         """Insert a watchlist row, idempotent on ``(pattern, pattern_type)``
         **for any pattern this method will store at all**.
@@ -4084,7 +4498,7 @@ class Database:
         it cannot derive columns from, or an `oui` on a reserved prefix, raises
         `ValueError` **even when an identical row is already present** — such
         rows exist in every deployment because `cli/import_argus.py` inserts
-        with direct SQL and bypasses this method entirely (221 of the 444
+        through ``insert_watchlist_if_absent`` and bypasses this method entirely (221 of the 444
         bundled `oui` rows are on locally-administered prefixes; see
         docs/AUDIT_REGISTER.md Finding 37).
 
@@ -4101,8 +4515,15 @@ class Database:
         existed: its id is returned and severity is left untouched -- a
         re-add never silently downgrades an existing entry. The table
         has no UNIQUE constraint on the pair (migration 001), so the
-        check-then-insert is the dedup; concurrent writes are not a
-        concern at operator click cadence.
+        check-then-insert is the dedup. A row that is already there is
+        returned without the write lock, so that works while another program
+        is writing. A new row is checked again and inserted in one ``unit()``,
+        so two writers cannot both insert. That also means a new row cannot be
+        added inside an open ``transaction()`` or ``unit()``.
+
+        ``metadata`` is what ``upsert_metadata`` takes. A new row and its
+        metadata are saved in the same unit, or neither is. An existing row
+        gets the metadata too.
 
         This is the sanctioned write surface for the device-detail
         "add to watchlist" operator action. It mirrors the CLI seed
@@ -4154,8 +4575,8 @@ class Database:
             # FOUND the row and the guard discarded it afterwards.
             #
             # ⚠️ This does NOT replace that guard and must not be read as
-            # doing so. `cli/import_argus.py` inserts watchlist rows with
-            # direct SQL, bypassing this method entirely. This closes the
+            # doing so. `cli/import_argus.py` inserts watchlist rows through
+            # `insert_watchlist_if_absent`, bypassing this method entirely. This closes the
             # OPERATOR-facing paths (web UI, seeder) so a person is told
             # immediately instead of being silently ignored later.
             #
@@ -4193,17 +4614,16 @@ class Database:
                     f"oui pattern {pattern!r} is {why}; lynceus never matches "
                     f"one against an observation, so this row could never fire"
                 )
-        existing = self._conn.execute(
-            "SELECT id FROM watchlist WHERE pattern = ? AND pattern_type = ? LIMIT 1",
-            (pattern, pattern_type),
-        ).fetchone()
+        # Our lock, so another thread's unfinished insert is not read here.
+        with self._lock:
+            existing = self.get_watchlist_entry_by_pattern(pattern, pattern_type)
         if existing is not None:
+            if metadata is not None:
+                self.upsert_metadata(int(existing["id"]), metadata)
             return int(existing["id"]), False
-        with self._lock, self._conn:
-            cur = self._conn.execute(
-                "INSERT INTO watchlist (pattern, pattern_type, severity, description, "
-                "mac_range_prefix, mac_range_prefix_length) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
+        with self.unit() as conn:
+            watchlist_id, inserted = insert_watchlist_if_absent(
+                conn,
                 (
                     pattern,
                     pattern_type,
@@ -4213,7 +4633,9 @@ class Database:
                     mac_range_prefix_length,
                 ),
             )
-        return int(cur.lastrowid), True
+            if metadata is not None:
+                Database._write_metadata(conn, watchlist_id, metadata)
+        return watchlist_id, inserted
 
     def get_watchlist_entry_by_pattern(
         self, pattern: str, pattern_type: str
@@ -4290,6 +4712,32 @@ class Database:
     )
 
     def upsert_metadata(self, watchlist_id: int, fields: dict) -> int:
+        """Insert or update one row's metadata; returns the metadata id.
+
+        A call that would change nothing returns without the write lock, so
+        that works while another program is writing. Anything else is checked
+        and written in one ``unit()``, so two writers cannot both find nothing
+        and insert, and cannot be done inside an open ``transaction()`` or
+        ``unit()``.
+        """
+        # Our lock, so another thread's unfinished write is not read here.
+        with self._lock:
+            stored = self.get_metadata_by_watchlist_id(watchlist_id)
+        if (
+            stored is not None
+            # Anything _write_metadata would refuse goes on to it.
+            and fields.get("argus_record_id")
+            and fields.get("device_category")
+            and set(fields) <= set(self._METADATA_ALLOWED_FIELDS)
+            and all(stored[k] == v for k, v in fields.items())
+        ):
+            return int(stored["id"])
+        with self.unit() as conn:
+            return Database._write_metadata(conn, watchlist_id, fields)
+
+    @staticmethod
+    def _write_metadata(conn: sqlite3.Connection, watchlist_id: int, fields: dict) -> int:
+        """``upsert_metadata``'s check and write, on the caller's connection."""
         if not isinstance(watchlist_id, int) or isinstance(watchlist_id, bool):
             raise ValueError("watchlist_id must be int")
         if not isinstance(fields, dict):
@@ -4298,54 +4746,53 @@ class Database:
             raise ValueError("fields['argus_record_id'] is required")
         if not fields.get("device_category"):
             raise ValueError("fields['device_category'] is required")
-        unknown = set(fields) - set(self._METADATA_ALLOWED_FIELDS)
+        unknown = set(fields) - set(Database._METADATA_ALLOWED_FIELDS)
         if unknown:
             raise ValueError(f"unknown metadata fields: {sorted(unknown)}")
 
         now_ts = int(time.time())
-        with self._lock, self._conn:
-            existing = self._conn.execute(
-                "SELECT id FROM watchlist_metadata WHERE watchlist_id = ?",
-                (watchlist_id,),
-            ).fetchone()
-            if existing is None:
-                cols = ["watchlist_id", *fields.keys(), "created_at", "updated_at"]
-                values = [watchlist_id, *fields.values(), now_ts, now_ts]
-                placeholders = ", ".join("?" for _ in cols)
-                cur = self._conn.execute(
-                    f"INSERT INTO watchlist_metadata({', '.join(cols)}) VALUES ({placeholders})",
-                    values,
-                )
-                return int(cur.lastrowid)
-            # Content-equality short-circuit: fetch the stored row's
-            # values for exactly the requested field set and skip the
-            # UPDATE when every requested field already matches. Excludes
-            # ``id`` / ``created_at`` / ``updated_at`` by construction
-            # — they are never in the caller-provided ``fields`` dict
-            # (rejected at the _METADATA_ALLOWED_FIELDS whitelist check
-            # above). This makes the function idempotent against an
-            # unchanged row — no UPDATE fires, ``updated_at`` does not
-            # bump — as layered defense behind the import_argus
-            # peer-collide and within-import dup gates. ``fields.keys()``
-            # is whitelist-validated above, so direct interpolation into
-            # the SELECT column list is safe.
-            select_cols = ", ".join(fields.keys())
-            stored = self._conn.execute(
-                f"SELECT {select_cols} FROM watchlist_metadata WHERE id = ?",
-                (existing["id"],),
-            ).fetchone()
-            if stored is not None and all(
-                stored[k] == v for k, v in fields.items()
-            ):
-                return int(existing["id"])
-            set_clause = ", ".join(f"{k} = ?" for k in fields)
-            values = [*fields.values(), now_ts, watchlist_id]
-            self._conn.execute(
-                f"UPDATE watchlist_metadata SET {set_clause}, updated_at = ? "
-                f"WHERE watchlist_id = ?",
+        existing = conn.execute(
+            "SELECT id FROM watchlist_metadata WHERE watchlist_id = ?",
+            (watchlist_id,),
+        ).fetchone()
+        if existing is None:
+            cols = ["watchlist_id", *fields.keys(), "created_at", "updated_at"]
+            values = [watchlist_id, *fields.values(), now_ts, now_ts]
+            placeholders = ", ".join("?" for _ in cols)
+            cur = conn.execute(
+                f"INSERT INTO watchlist_metadata({', '.join(cols)}) VALUES ({placeholders})",
                 values,
             )
+            return int(cur.lastrowid)
+        # Content-equality short-circuit: fetch the stored row's
+        # values for exactly the requested field set and skip the
+        # UPDATE when every requested field already matches. Excludes
+        # ``id`` / ``created_at`` / ``updated_at`` by construction
+        # — they are never in the caller-provided ``fields`` dict
+        # (rejected at the _METADATA_ALLOWED_FIELDS whitelist check
+        # above). This makes the function idempotent against an
+        # unchanged row — no UPDATE fires, ``updated_at`` does not
+        # bump — as layered defense behind the import_argus
+        # peer-collide and within-import dup gates. ``fields.keys()``
+        # is whitelist-validated above, so direct interpolation into
+        # the SELECT column list is safe.
+        select_cols = ", ".join(fields.keys())
+        stored = conn.execute(
+            f"SELECT {select_cols} FROM watchlist_metadata WHERE id = ?",
+            (existing["id"],),
+        ).fetchone()
+        if stored is not None and all(
+            stored[k] == v for k, v in fields.items()
+        ):
             return int(existing["id"])
+        set_clause = ", ".join(f"{k} = ?" for k in fields)
+        values = [*fields.values(), now_ts, watchlist_id]
+        conn.execute(
+            f"UPDATE watchlist_metadata SET {set_clause}, updated_at = ? "
+            f"WHERE watchlist_id = ?",
+            values,
+        )
+        return int(existing["id"])
 
     def get_metadata_by_watchlist_id(self, watchlist_id: int) -> dict | None:
         row = self._conn.execute(

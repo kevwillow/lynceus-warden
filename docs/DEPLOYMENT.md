@@ -219,7 +219,13 @@ endpoints, and the prompts are scoped to operator decisions
 [docs/CONFIGURATION.md](CONFIGURATION.md) for the full schema
 reference if you want to hand-edit `lynceus.yaml` later
 (`lynceus-setup --reconfigure` rewrites; without that flag it
-refuses to clobber).
+refuses to clobber). With `--reconfigure` each question about
+`lynceus.yaml` starts from what the file holds, so Enter (or Next in
+the browser) keeps it. The alerting questions still default to no. A
+stored login, API key or ntfy topic is not shown in full. At the ntfy
+address, `off` (or an empty box in the browser) turns ntfy off. A new
+Kismet address does not get the stored API key, and a new ntfy server
+does not get the stored topic or `ntfy_auth_token`.
 
 ## 6. Refresh the watchlist from upstream Argus (optional)
 
@@ -240,7 +246,10 @@ rework). The report's `dropped_peer_collision` and
 `dropped_in_import_dup` counters surface upstream-emitted dup
 shapes the importer gates at per-row dispatch; see
 [`ARGUS_DEDUP_SHAPES.md`](ARGUS_DEDUP_SHAPES.md) for the bucket
-inventory.
+inventory. `dropped_peer_collision` also counts a record whose pattern is
+already stored under a different `argus_record_id` (not the seeder's own
+`yaml-` ids): it is not stored, the stored row is left as it is, and a WARNING
+names both ids.
 
 **Explanation:** The bundled watchlist that `lynceus-setup` imported
 is a point-in-time snapshot. `--from-github` pulls the latest tagged
@@ -452,16 +461,28 @@ end-to-end verification flow.
 
 **Cause:** the install left a file with the wrong ownership.
 `install.sh --system` sets `root:lynceus 0640` on the config and
-`lynceus:lynceus 0750` on data dirs; a re-install on top of a
+`lynceus:lynceus 0750` on the data folder; a re-install on top of a
 prior user-install can leave residual `0600 root:root` bits.
 
 **Fix:**
 
 ```sh
+sudo systemctl stop lynceus-refresh.timer    # only if you turned on the weekly refresh
+sudo systemctl stop lynceus lynceus-ui
+pgrep -u lynceus
+```
+
+That stops Lynceus before changing its files. The pgrep command must print
+nothing. A "not loaded" message for a unit you don't have is fine. Then:
+
+```sh
 sudo chown -R root:lynceus /etc/lynceus
-sudo chmod -R 0640 /etc/lynceus
+sudo chmod 0750 /etc/lynceus
+sudo find /etc/lynceus -type d -exec chmod 0750 {} +
+sudo find /etc/lynceus -type f -exec chmod 0640 {} +
 sudo chown -R lynceus:lynceus /var/lib/lynceus /var/log/lynceus
 sudo systemctl restart lynceus lynceus-ui
+sudo systemctl start lynceus-refresh.timer    # only if you turned on the weekly refresh
 ```
 
 If the residual is more tangled, `sudo ./install.sh --uninstall

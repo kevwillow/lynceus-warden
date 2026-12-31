@@ -38,10 +38,12 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 import pytest
+import yaml
 
 from lynceus import kismet
 from lynceus.config import Config, CoObservationConfig
@@ -234,6 +236,18 @@ def _chromium_executable() -> str | None:
     return None
 
 
+def _note_console_error(message, sink: list[str]) -> None:
+    """Keep console errors, except the icon that full Chromium asks for by itself.
+
+    The site has no `/favicon.ico`. The headless shell does not request one.
+    """
+    if message.type != "error":
+        return
+    if urllib.parse.urlparse(message.location.get("url", "")).path == "/favicon.ico":
+        return
+    sink.append(message.text)
+
+
 @contextlib.contextmanager
 def _serve(app):
     """Run an app on a real socket, and refuse to yield until it is up."""
@@ -380,7 +394,7 @@ def crawl(_served_ui):
             js_errors: list[str] = []
             page.on(
                 "console",
-                lambda m, sink=js_errors: sink.append(m.text) if m.type == "error" else None,
+                lambda m, sink=js_errors: _note_console_error(m, sink),
             )
             page.on("pageerror", lambda exc, sink=js_errors: sink.append(str(exc)))
             page.add_init_script(
@@ -743,7 +757,7 @@ def co_observation_page(_served_ui_with_co_observation):
         js_errors: list[str] = []
         page.on(
             "console",
-            lambda m, sink=js_errors: sink.append(m.text) if m.type == "error" else None,
+            lambda m, sink=js_errors: _note_console_error(m, sink),
         )
         page.on("pageerror", lambda exc, sink=js_errors: sink.append(str(exc)))
         page.add_init_script(
@@ -883,7 +897,7 @@ def login_journey(_served_ui_with_auth):
         js_errors: list[str] = []
         page.on(
             "console",
-            lambda m, sink=js_errors: sink.append(m.text) if m.type == "error" else None,
+            lambda m, sink=js_errors: _note_console_error(m, sink),
         )
         page.on("pageerror", lambda exc, sink=js_errors: sink.append(str(exc)))
         page.add_init_script(
@@ -1077,3 +1091,213 @@ def test_the_authenticated_page_actually_rendered_its_data(login_journey):
         f"the CSP blocked something the authenticated page needs: "
         f"{login_journey['authed_csp']}"
     )
+
+
+# --- A phone-width screen ------------------------------------------------------
+
+#: A common phone's width in CSS pixels.
+PHONE_WIDTH = 390
+
+#: A shadow rule's name is its label on /settings, and it has no length limit.
+LONG_RULE_NAME = "shadow_rule_with_a_very_long_name_and_no_spaces"
+
+#: Every value and code span in a settings card that runs past the screen or
+#: past an ancestor that hides overflow. A page can measure 390px wide and still
+#: have cut its text off, so the width alone is not enough.
+#:
+#: The range is there because text can spill out of a box that is itself inside.
+CUT_OFF_JS = """() => {
+    const screen = document.documentElement.clientWidth;
+    const out = [];
+    const texts = 'dd, dt, code, p, li, small, label, button, summary, span';
+    for (const el of document.querySelectorAll(`.settings-card :is(${texts})`)) {
+        if (!el.checkVisibility()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const right = Math.max(el.getBoundingClientRect().right,
+                               range.getBoundingClientRect().right);
+        let limit = screen;
+        for (let up = el.parentElement; up; up = up.parentElement) {
+            if (['hidden', 'clip'].includes(getComputedStyle(up).overflowX))
+                limit = Math.min(limit, up.getBoundingClientRect().right);
+        }
+        if (right > limit + 0.5)
+            out.push(el.tagName + ' ' + el.textContent.trim().slice(0, 40));
+    }
+    return out;
+}"""
+
+
+#: One long unbroken piece of made-up text, for every setting that holds text.
+LONG = "made_up_value_" * 8
+
+
+def _set_text_size(page, percent: int) -> None:
+    """Chromium's own "font size" setting, 16px being 100%."""
+    size = round(16 * percent / 100)
+    page.context.new_cdp_session(page).send(
+        "Page.setFontSizes", {"fontSizes": {"standard": size, "fixed": round(13 * percent / 100)}}
+    )
+
+
+@pytest.mark.parametrize("percent", [100, 150, 200])
+@pytest.mark.parametrize("reachable", [False, True], ids=["kismet-down", "kismet-up"])
+def test_settings_does_not_scroll_sideways_on_a_phone(
+    _isolated_home, tmp_path, monkeypatch, reachable, percent
+):
+    """Layout, so only a browser can see it.
+
+    Every setting that can hold text holds a long unbroken one, and the page is
+    measured at the phone width with the browser's text size turned up.
+    """
+    folder = tmp_path / ("long_folder_name_" * 6)
+    folder.mkdir()
+    # The default config and log paths the page names come from HOME.
+    monkeypatch.setenv("HOME", str(folder))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(folder / ".config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(folder / ".state"))
+    rules = folder / "rules.yaml"
+    rules.write_text(
+        "rules:\n"
+        f"  - name: {LONG_RULE_NAME}\n"
+        "    rule_type: watchlist_ble_manufacturer_id\n"
+        "    severity: low\n"
+        "    shadow: true\n"
+    )
+    overrides = folder / "severity_overrides.yaml"
+    overrides.write_text(
+        f"suppress_vendors: [{LONG}a]\n"
+        f"suppress_categories: [{LONG}b]\n"
+        f"vendor_severity: {{{LONG}c: low}}\n"
+        f"device_category_severity: {{{LONG}d: low}}\n"
+        "pattern_overrides: {0123456789abcdef: low}\n"
+    )
+    if reachable:
+        fixture = Path(__file__).parent / "fixtures" / "dev_kismet.json"
+        kismet_config = {"kismet_fixture_path": str(fixture)}
+        monkeypatch.setattr(
+            "lynceus.kismet.FakeKismetClient.health_check",
+            lambda self: {"reachable": True, "version": LONG, "error": None},
+        )
+    else:
+        kismet_config = {}
+    config = Config(
+        db_path=str(folder / "phone.db"),
+        rules_path=str(rules),
+        severity_overrides_path=str(overrides),
+        kismet_url=f"http://127.0.0.1:{_free_port()}/{LONG}",
+        kismet_api_key=LONG,
+        kismet_sources=[f"{LONG}source_a", f"{LONG}source_b"],
+        ntfy_url=f"http://127.0.0.1:{_free_port()}/{LONG}",
+        ntfy_topic=LONG,
+        ble_bridge={"adapter": f"{LONG}adapter"},
+        **kismet_config,
+    )
+    db = Database(config.db_path)
+    db.record_import_run(
+        imported_at=int(time.time()), exported_at=None, source=LONG, record_count=0
+    )
+    sync_playwright = _sync_playwright()
+    try:
+        app = create_app(config, db, config_path=folder / "lynceus.yaml")
+        with _serve(app) as base, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=_chromium_executable())
+            page = browser.new_page(viewport={"width": PHONE_WIDTH, "height": 844})
+            _set_text_size(page, percent)
+            page.goto(base + "/settings", wait_until="networkidle", timeout=15000)
+            font_size = page.evaluate("getComputedStyle(document.documentElement).fontSize")
+            text = page.inner_text("body")
+            width = page.evaluate("document.documentElement.scrollWidth")
+            cut_off = page.evaluate(CUT_OFF_JS)
+            label = page.locator("dt", has_text=LONG_RULE_NAME)
+            value_width = label.locator("xpath=following-sibling::dd[1]").bounding_box()["width"]
+            label_width = label.bounding_box()["width"]
+            grid_width = label.locator("xpath=..").bounding_box()["width"]
+            browser.close()
+    finally:
+        db.close()
+
+    # Without these the page could fit because the long text never rendered,
+    # or because the text size never changed.
+    assert float(font_size.removesuffix("px")) == 16 * percent / 100
+    for expected in (
+        config.db_path,
+        config.kismet_url,
+        config.ntfy_url,
+        config.severity_overrides_path,
+        str(rules),
+        str(folder / "lynceus.yaml"),
+        f"{LONG}source_a",
+        f"{LONG}adapter",
+        f"{LONG}a",
+        f"{LONG}b",
+        f"{LONG}c",
+        f"{LONG}d",
+        "0123456789abcdef",
+    ):
+        assert expected in text, expected
+    assert ("unreachable" not in text) == reachable
+    assert "could not have fired" in text
+    assert width <= PHONE_WIDTH, f"/settings is {width}px wide on a {PHONE_WIDTH}px screen"
+    assert not cut_off, f"text runs off the screen or is clipped: {cut_off}"
+    # A share of the grid, because the gap between the columns grows with the text.
+    assert label_width >= 0.35 * grid_width, (
+        f"the long label has only {label_width}px of {grid_width}px"
+    )
+    assert value_width >= 0.35 * grid_width, (
+        f"the long label left its value {value_width}px of {grid_width}px"
+    )
+
+
+def test_every_allowlist_entry_can_be_removed_with_its_checkbox(_isolated_home, tmp_path):
+    """A browser rewrites line breaks and NUL in the form values it sends."""
+    entries = [
+        ("12:34:56:dd:ee:01", "mac"),
+        ("12:34:56", "oui"),
+        ("12:34:56:d/28", "mac_range"),
+        ("0000fd5a-0000-1000-8000-00805f9b34fb", "ble_uuid"),
+        ("004c", "ble_manufacturer_id"),
+        ("MADEUP1", "drone_id_prefix"),
+        ("Made Up\nLamp", "ble_local_name"),
+        ("a\nb", "ssid"),
+        ("a\rb", "ssid"),
+        ("a\r\nb", "ssid"),
+        ("a\x00b", "ssid"),
+    ]
+    allowlist = tmp_path / "allowlist.yaml"
+    allowlist.write_text("entries: []\n", encoding="utf-8")
+    ui_file = tmp_path / "allowlist_ui.yaml"
+    ui_file.write_text(
+        yaml.safe_dump({"entries": [{"pattern": p, "pattern_type": t} for p, t in entries]}),
+        encoding="utf-8",
+    )
+    config = Config(db_path=str(tmp_path / "browser.db"), allowlist_path=str(allowlist))
+    db = Database(config.db_path)
+    db.ensure_location("default", "Default")
+
+    def saved():
+        data = yaml.safe_load(ui_file.read_text(encoding="utf-8"))
+        return [(e["pattern"], e["pattern_type"]) for e in data["entries"]]
+
+    def remove(page, indexes):
+        boxes = page.locator("input[name=entry_keys]")
+        for i in indexes:
+            boxes.nth(i).check()
+        with page.expect_navigation():
+            page.click("text=Remove selected")
+
+    assert saved() == entries
+    try:
+        with _serve(create_app(config, db)) as base, _sync_playwright()() as pw:
+            browser = pw.chromium.launch(executable_path=_chromium_executable())
+            page = browser.new_page()
+            page.goto(base + "/allowlist")
+            # One of the three that differ only in the line break.
+            remove(page, [entries.index(("a\r\nb", "ssid"))])
+            left = [e for e in entries if e != ("a\r\nb", "ssid")]
+            assert saved() == left
+            remove(page, range(len(left)))
+            assert saved() == []
+            browser.close()
+    finally:
+        db.close()

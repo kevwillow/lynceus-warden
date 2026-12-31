@@ -10,8 +10,30 @@ A Linux host (Raspberry Pi OS or any systemd-based distro), Python 3.11+, and a 
 
 ## Install steps
 
-1. `sudo useradd --system --home /var/lib/lynceus --shell /usr/sbin/nologin lynceus`
-2. `sudo install -d -o lynceus -g lynceus -m 0750 /var/lib/lynceus /etc/lynceus`
+1. `sudo useradd --system --user-group --home /var/lib/lynceus --shell /usr/sbin/nologin lynceus`
+2. Create the data and config folders:
+   - `sudo install -d -o lynceus -g lynceus -m 0750 /var/lib/lynceus`
+   - `sudo install -d -o root -g lynceus -m 0750 /etc/lynceus`
+
+   For an existing manual install, stop Lynceus before changing its files:
+
+   ```sh
+   sudo systemctl stop lynceus lynceus-ui
+   pgrep -u lynceus
+   ```
+
+   The second command must print nothing. Then:
+
+   ```sh
+   sudo chown -R root:lynceus /etc/lynceus
+   sudo chmod 0750 /etc/lynceus
+   sudo find /etc/lynceus -type d -exec chmod 0750 {} +
+   sudo find /etc/lynceus -type f -exec chmod 0640 {} +
+   ```
+
+   Then check that the settings in it are the ones you want.
+
+   Then start it again: `sudo systemctl start lynceus lynceus-ui`
 3. `sudo pip install /path/to/lynceus-*.whl` (installs `/usr/local/bin/lynceus`)
 4. `sudo install -m 0640 -o root -g lynceus config/lynceus.example.yaml /etc/lynceus/lynceus.yaml` and edit it
 5. `sudo install -m 0644 deploy/lynceus.env.example /etc/lynceus/lynceus.env` (optional; uncomment as needed)
@@ -42,8 +64,8 @@ If the log shows `org.freedesktop.DBus.Error.AccessDenied` for `org.bluez`, this
 ## Verify
 
 - `journalctl -u lynceus.service -f`. Should show steady poll activity.
-- Trigger an ntfy test: `lynceus-seed-watchlist --db /var/lib/lynceus/lynceus.db --threat-ouis` and confirm an alert lands on your configured topic.
+- Trigger an ntfy test: `sudo -u lynceus lynceus-seed-watchlist --db /var/lib/lynceus/lynceus.db --threat-ouis` and confirm an alert lands on your configured topic.
 
 ## Web UI (optional)
 
-There is a separate `lynceus-ui` process that serves a small read-only dashboard. Install it with `deploy/lynceus-ui.service` (it uses the same systemd hardening as the main `lynceus` service) and visit `http://127.0.0.1:8765` from the Pi itself. By default it only listens on localhost, on purpose. If you want to reach it from another machine, set both `ui_bind_host` and `ui_allow_remote: true` in `lynceus.yaml`, but be careful: the UI has no login, so anyone who can reach the address can read everything in the database. Don't expose it to a network you don't trust.
+There is a separate `lynceus-ui` process that serves a web page where you can see what Lynceus recorded, save settings and allowlist entries, and acknowledge alerts. Install it with `deploy/lynceus-ui.service` (it uses the same systemd hardening as the main `lynceus` service) and visit `http://127.0.0.1:8765` from the Pi itself. By default it only listens on localhost, on purpose. If you want to reach it from another machine, first set a password with `sudo -u lynceus lynceus-ui-passwd --config /etc/lynceus/lynceus.yaml`. Then set both `ui_bind_host` and `ui_allow_remote: true` in `lynceus.yaml` and restart `lynceus-ui`. Without a password it refuses to start on any address but localhost. The password does not encrypt anything: the UI is plain HTTP, so anyone who can listen on the network can read the password and everything the pages show. Don't expose it to a network you don't trust.
