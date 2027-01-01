@@ -19,6 +19,7 @@ from lynceus.webui.app import _safe_redirect_target, create_app
 from lynceus.webui.auth import EXEMPT_PATHS, MAX_PASSWORD_BYTES, hash_password
 from lynceus.webui.credentials import write_credentials
 from lynceus.webui.csrf import CSRF_COOKIE_NAME, CSRF_FORM_FIELD, CSRF_HEADER_NAME
+from tests.surrogate_forms import BAD, surrogates_arrive
 
 SMALL = 16 * 1024
 FORM = "application/x-www-form-urlencoded"
@@ -26,7 +27,8 @@ LONG_PASSWORD = "é" * (MAX_PASSWORD_BYTES // 2)
 
 
 @pytest.fixture
-def make_client(tmp_path):
+def make_client(tmp_path, monkeypatch):
+    surrogates_arrive(monkeypatch)
     opened = []
 
     def build(*, entries: list | None = None, password: str | None = None):
@@ -260,9 +262,8 @@ def test_alert_referer_is_kept(make_client, suffix):
 def test_add_refuses_a_lone_surrogate(make_client, pattern_type):
     client = make_client()
     token = _token(client)
-    # Raw bytes: the test client will not encode a surrogate. "+2AA-" is UTF-7
-    # for U+D800.
-    fields = {"pattern": b"Cafe+2AA-Guest", "pattern_type": pattern_type.encode()}
+    # Raw bytes: the test client will not encode a surrogate.
+    fields = {"pattern": b"Cafe" + BAD + b"Guest", "pattern_type": pattern_type.encode()}
     body = b"".join(
         b'--x\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % (k.encode(), v)
         for k, v in fields.items()
@@ -272,7 +273,7 @@ def test_add_refuses_a_lone_surrogate(make_client, pattern_type):
         "/allowlist/add",
         content=body + b"--x--\r\n",
         headers={
-            "content-type": "multipart/form-data; boundary=x; charset=utf-7",
+            "content-type": "multipart/form-data; boundary=x",
             CSRF_HEADER_NAME: token,
         },
     )
@@ -294,10 +295,35 @@ def test_add_refuses_a_lone_surrogate(make_client, pattern_type):
 def test_add_refuses_a_lone_surrogate_in_the_other_fields(make_client, field, message):
     client = make_client()
     token = _token(client)
-    fields = {"pattern": b"Cafe", "pattern_type": b"ssid", field: b"a+2AA-"}
+    fields = {"pattern": b"Cafe", "pattern_type": b"ssid", field: b"a" + BAD}
     body = b"".join(
         b'--x\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % (k.encode(), v)
         for k, v in fields.items()
+    )
+
+    resp = client.post(
+        "/allowlist/add",
+        content=body + b"--x--\r\n",
+        headers={
+            "content-type": "multipart/form-data; boundary=x",
+            CSRF_HEADER_NAME: token,
+        },
+    )
+
+    assert resp.status_code == 400
+    assert message in resp.text
+    assert _saved(client) == []
+    assert client.get("/allowlist").status_code == 200
+
+
+def test_a_real_utf7_form_never_saves_a_surrogate(make_client):
+    # "+2AA-" is UTF-7 for U+D800. A parser that honours the charset gets the
+    # surrogate and the form is refused; one that does not saves the plain text.
+    client = make_client()
+    token = _token(client)
+    body = b"".join(
+        b'--x\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % (k, v)
+        for k, v in [(b"pattern", b"Cafe+2AA-Guest"), (b"pattern_type", b"ssid")]
     )
 
     resp = client.post(
@@ -309,9 +335,8 @@ def test_add_refuses_a_lone_surrogate_in_the_other_fields(make_client, field, me
         },
     )
 
-    assert resp.status_code == 400
-    assert message in resp.text
-    assert _saved(client) == []
+    assert resp.status_code in (303, 400)
+    assert _saved(client) == (["Cafe+2AA-Guest"] if resp.status_code == 303 else [])
     assert client.get("/allowlist").status_code == 200
 
 
