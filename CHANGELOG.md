@@ -6,38 +6,61 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.7.0] - 2027-01-01
+
+### Security
+
+- **If you installed with `install.sh --system`, please update.** Up to 1.5.1 the
+  `lynceus` service account owned `/opt/lynceus`, and an update, or a `lynceus-*`
+  command run with sudo, ran files from there as root. Someone who had taken over
+  that account could become root this way. 1.6.0 gave the folder to root but kept
+  the files in it. The update to 1.7.0 builds a new venv, once, and runs nothing
+  from the old one. Later updates reuse it while only root can write to it. A venv
+  behind a link is reused too, if only root can write to it. `bleak` is installed
+  again if the old venv had it. Other modules you added by hand have to be
+  installed again.
+- More fixes below also protect you: a password in the Kismet or ntfy address no
+  longer shows up in logs, a hostile web page can no longer read a UI that has no
+  password, a reply from Kismet can no longer use up the memory, and a shared
+  export holds less.
+
 ### Added
 
-- **Home presence.** While armed, alert on any device the scanner hears close
-  to the house, randomized MAC or not. Set up entirely on the web UI's new
-  presence page: on/off, a test mode that counts instead of alerting, separate
-  Wi-Fi and BLE thresholds, a daily armed schedule plus Arm now / Disarm now, a
-  quiet time between alerts, and your own access points. A walk test lists what
-  the scanner hears by signal strength, refreshing on a phone, with a button to
-  mark each household device. Off by default. The access point a phone joined
-  is read from Kismet only while home networks are listed. See `docs/RULES.md`
-  "`home_presence`" for calibration and limits.
-- **GPS with every sighting.** Off by default; turn it on in the web UI's
-  settings page. Each Kismet sighting then stores where the scanner was (its own
-  position, not the device's), but only a fresh, real fix: not Kismet's 0,0 "no
-  fix", and not one more than 120 seconds from the sighting. It is a log of your
-  own movements, so the same card shows how many sightings have a position and
-  can delete those positions. While off, the location block is not read at all.
-- **Positions in the case file.** A device's case file now carries the position
-  of each sighting it lists (the newest 1,000 at most) in `data/sightings.csv`,
-  and a "GPS positions" table that groups them to about 11 metres with first and
-  last seen. Each position opens in your own map app; the file contacts no map
-  service.
-- **Full export.** A new export page downloads every device, sighting
-  and alert as CSV in one zip, with a README and a SHA-256 manifest, optionally
-  for a date range. `lynceus-export-all` writes the same files to a folder
-  on disk, with no size cap. It holds every device heard, bystanders included,
-  and leaves out alert evidence. A device's case file has a reduced copy of
-  that: at most 1,000 alerts, some fields left out, and nothing you marked do
-  not publish. It is not a backup. With `--force` it replaces only an unedited
-  export of the same day, and deletes the old one only once the new one is in
-  place. If a stopped run left an export in a hidden folder, the next run names
-  it.
+- **Home presence.** While armed, alert on any device the scanner hears close to
+  the house that isn't one of yours, randomized MAC or not. Set up entirely on the
+  web UI's new presence page: on/off, a test mode that counts instead of alerting,
+  separate Wi-Fi and BLE thresholds, a daily armed schedule plus Arm now / Disarm
+  now, a quiet time between alerts, and your own access points. A walk test lists
+  what the scanner hears by signal strength, refreshing on a phone, with a button
+  to mark each household device. Off by default. The mode is test, which alerts on
+  nothing, until you choose live, and only Wi-Fi is watched until you set a BLE
+  threshold. The access point a phone joined is read from Kismet only while home
+  networks are listed. See `docs/RULES.md` "`home_presence`" for calibration and
+  limits.
+- **GPS with every sighting.** Off by default; turn it on in the web UI's settings
+  page. Each Kismet sighting then stores the position Kismet reports. That is the
+  scanner's, not the device's; a drone that broadcasts its own position has not
+  been tested. Only a fresh, real fix is stored: not Kismet's 0,0 "no fix", and
+  not one more than 120 seconds from the sighting. It is a log of your own
+  movements, kept until you delete it or set `sightings_retention_days`. The same
+  card shows how many sightings have a position and can delete those positions.
+  Positions in alert evidence have their own setting, `evidence_store_gps`.
+- **Positions in the case file.** A device's case file now carries the position of
+  each sighting it lists (the newest 1,000 at most) in `data/sightings.csv`, and a
+  "GPS positions" table for the whole period, grouped to about 11 metres, with
+  first and last seen (500 places at most). Each position opens in your own map
+  app; the file contacts no map service.
+- **Full export.** A new export page downloads every device, sighting and alert as
+  CSV in one zip, with a README and a SHA-256 manifest, optionally for a date
+  range. Above 200,000 rows or 64 MiB the page refuses and names the command to
+  use. `lynceus-export-all` writes the same files to a folder on disk, with no
+  size cap. It holds every device heard, bystanders included, and leaves out alert
+  evidence. A device's case file has a reduced copy of that evidence: for at most
+  1,000 alerts, with some fields left out, and without evidence marked
+  `do_not_publish`. It is not a backup. With `--force` it replaces only an
+  unedited export of the same day, and deletes the old one only once the new one
+  is in place. If a stopped run left an export in a hidden folder, the next run
+  names it.
 - **One summary for alerts that could not be sent.** After a long ntfy outage,
   alerts that will never be pushed now get one notification between them, saying
   how many and when the last one was. They stay marked undelivered. A summary
@@ -45,10 +68,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- **A `--system` update from 1.6.0 or older builds a new venv, once**, because up
-  to 1.5.1 it belonged to the service account; later ones reuse it while only root
-  can write to it. `bleak` is installed again if the old one had it. Other modules
-  you added by hand have to be installed again.
 - `install.sh` no longer picks up Python files from the folder it is started in.
 - **One taken `argus_record_id` no longer stops a seed run.**
   `lynceus-seed-watchlist` skips that entry with a warning naming the row that
@@ -77,7 +96,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A reply that never ends no longer stops polling**, and neither does an
   error page that never ends.
 - **A small reply can no longer use gigabytes of memory** or fill the log: a
-  poll writes at most 10 lines about records it drops.
+  poll writes at most 11 lines about records it drops.
 - **A reply nested too deeply is an ordinary failed poll**, also at start.
 - **A device list that does not arrive in time sends one notification** that
   says what to do. A long error about a request to Kismet is cut to 200
@@ -103,7 +122,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   upgrade, the columns were already gone. Now they are kept.
 - **A table of your own with a space or other odd character in its name no
   longer stops an upgrade.**
-- **Rollback undoes each step completely or not at all**, waits while another
+- **A rollback step no longer stops halfway.** Rollback also waits while another
   program upgrades, and refuses a database from a newer release.
 - **A program waiting for an upgrade says so once a minute**, not only once.
 - **The advice on backing up and restoring the database is corrected.** Stop all
@@ -202,9 +221,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A Kismet device reply over 64 MiB (after decompression) is now refused: the
   poll fails instead of using up memory. One notice says so.
 - **Lynceus stops asking for a device list that stays too large or too slow.**
-  After 3 such polls in a row, Lynceus asks only for the time since
-  shortly before the last such poll. Devices that only Kismet saw, and only in
-  the skipped time, are not recorded; the log and one notice give its start and
+  After 3 such polls with no good one in between, Lynceus asks only for the time
+  since shortly before the last such poll. Devices that only Kismet saw, and only
+  in the skipped time, are not recorded; the log and one notice give its start and
   end.
 - Log lines at INFO and above about dropped Kismet records and about source names
   cut long values to 200 characters.
@@ -219,10 +238,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   count at the same time.
 - The GPS switch is now checked in the same step as the write. Once you turn it
   off, no new sighting is stored with a position.
-- **Services starting together after an update no longer damage the database.** Two
-  of them could run the same upgrade at once and lose a table, column or index,
-  or fail to start. Now one upgrades and the others wait. A database that was
-  already damaged is not repaired.
+- **Services starting together after an update no longer damage the database.**
+  Two of them could run the same upgrade at once and lose a table, column or
+  index, or fail to start. Now one upgrades and the others wait. Damage from
+  before is not repaired.
 - The web page, `lynceus-seed-watchlist` and the Argus import adding the same
   watchlist pattern at once now store one row. Two imports of the same file at
   once no longer report row errors.
@@ -291,10 +310,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   that account, with the command where it can tell which.
 - A system install no longer takes the caller's umask for `/opt/lynceus` and
   `/var/log/lynceus`.
-- **CI installs Python packages only from hash-pinned lock files**
-  (`.github/requirements/`), so a tampered package on PyPI fails the CI
-  install instead of running in it. The weekly drift check still resolves
-  fresh, on purpose.
+- **CI installs its tools and test packages from hash-pinned lock files**
+  (`.github/requirements/`), so a tampered package on PyPI fails that install
+  instead of running in it. The wheel's test install, the weekly checks and what
+  the build itself needs still come fresh from PyPI.
 - The build now requires `setuptools>=84.1.0`.
 - **Requests to Kismet have limits.** The device list may be at most 64 MiB and
   the other replies 4 MiB, and no reply may hold more than 1.5 million maps and
