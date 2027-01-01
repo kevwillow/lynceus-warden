@@ -1589,6 +1589,9 @@ def test_dry_run_and_user_installs_do_not_ask_about_services(box, args):
 _VENV = "opt/lynceus/.venv"
 _OLD = "opt/lynceus/.venv.being-replaced"
 _TRASH = "opt/lynceus/.venv.replaced"
+_MARK = ".built-by-root"
+_ONCE = "is from Lynceus 1.6.0 or older"
+_BLEAK = "The old venv has bleak, which the Bluetooth bridge needs"
 _BACK = "The update did not finish. The old venv is back at"
 
 
@@ -1602,6 +1605,7 @@ def _old_venv(box, new_pip: str = "") -> Path:
     venv = box.root / _VENV
     box.file(f"{_VENV}/lib/by-hand.py")
     box.file(f"{_VENV}/pyvenv.cfg", "old")
+    box.file(f"{_VENV}/{_MARK}", "")  # finished by this installer, so reused
     (venv / "bin").mkdir()
     _stub(venv / "bin/pip", f'echo "$*" >> "{box.tmp}/old-pip-ran"\n[[ "$1" != show ]]\n')
     (venv / "lib64").symlink_to("lib")
@@ -2067,7 +2071,7 @@ def _logged(box, name: str, first: str = "") -> None:
     )
 
 
-def test_the_new_venv_is_on_disk_before_the_old_one_is_given_up(box):
+def test_sync_runs_before_the_old_venv_is_renamed(box):
     venv = _old_venv(box)
     box.nothing_is_roots()
     _logged(box, "mv")
@@ -2248,3 +2252,90 @@ def test_a_venv_that_cannot_be_looked_through_is_not_trusted(box, linked):
         assert "Nothing was changed." in r.stderr
     else:
         _assert_rebuilt(box, r)
+
+
+# ---- a venv from 1.6.0 or older, and bleak --------------------------------
+
+
+def test_a_venv_without_the_mark_is_built_again_once(box):
+    venv = _old_venv(box)
+    (venv / _MARK).unlink()
+    r = _install(box)
+    _assert_rebuilt(box, r)
+    assert _ONCE in r.stdout and "root's alone" not in r.stdout
+    assert (venv / _MARK).read_bytes() == b""
+    r = _install(box)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"Reusing existing venv at {venv}" in r.stdout and _ONCE not in r.stdout
+
+
+@pytest.mark.parametrize("marked", [True, False], ids=["marked", "no mark"])
+@pytest.mark.parametrize("leftover", [False, True], ids=["", "leftover"])
+def test_a_dry_run_says_whether_the_venv_is_from_1_6_0(box, leftover, marked):
+    venv = _old_venv(box)
+    if not marked:
+        (venv / _MARK).unlink()
+    if leftover:
+        venv.rename(box.root / _OLD)
+    before = box.snapshot()
+    r = _install(box, "--dry-run")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert box.snapshot() == before and not (box.tmp / "old-pip-ran").exists()
+    assert (_ONCE in r.stdout) is not marked
+    assert (f"DRY-RUN: mv -T -- {venv} {box.root / _OLD}\n" in r.stdout) is not marked
+    assert f"DRY-RUN: touch {venv / _MARK}\n" in r.stdout
+
+
+def test_a_stopped_first_rebuild_leaves_no_mark_so_the_next_builds_again(box):
+    venv = _old_venv(box, '[[ "$1" != install ]] || exit 1')
+    (venv / _MARK).unlink()
+    before = _tree(venv)
+    r = _install(box)
+    assert r.returncode == 1 and _BACK in r.stderr, r.stdout + r.stderr
+    assert _tree(venv) == before
+    _new_pip(box)
+    _assert_rebuilt(box, _install(box))
+
+
+def _add_bleak(venv: Path) -> None:
+    (venv / "lib/python3.12/site-packages/bleak").mkdir(parents=True)
+
+
+@pytest.mark.parametrize("bleak", [True, False], ids=["bleak", "no bleak"])
+@pytest.mark.parametrize("why", ["another's", "no mark"])
+def test_a_rebuild_installs_bleak_again_if_the_old_venv_had_it(box, why, bleak):
+    venv = _old_venv(box, f'echo "pip $*" >> "{box.calls}"')
+    if why == "no mark":
+        (venv / _MARK).unlink()
+    else:
+        box.nothing_is_roots()
+    if bleak:
+        _add_bleak(venv)
+    r = _install(box)
+    _assert_rebuilt(box, r)
+    wanted = f"pip install --upgrade {box.install_sh.parent}" + ("[ble]" if bleak else "")
+    assert wanted in box.called(), box.called()
+    assert (_BLEAK in r.stdout) is bleak
+
+
+@pytest.mark.parametrize("leftover", [False, True], ids=["", "leftover"])
+def test_a_dry_run_shows_that_bleak_is_installed_again(box, leftover):
+    venv = _old_venv(box)
+    box.nothing_is_roots()
+    _add_bleak(venv)
+    if leftover:
+        venv.rename(box.root / _OLD)
+    r = _install(box, "--dry-run")
+    assert r.returncode == 0, r.stdout + r.stderr
+    wanted = _quoted(f"{box.install_sh.parent}[ble]")
+    assert f"DRY-RUN: {venv}/bin/pip install --upgrade {wanted}\n" in r.stdout
+    assert _BLEAK in r.stdout
+
+
+def test_a_reused_venv_with_bleak_is_left_as_it_is(box):
+    venv = _old_venv(box)
+    _add_bleak(venv)
+    r = _install(box, "--dry-run")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"Reusing existing venv at {venv}" in r.stdout
+    assert "ble" + "\\]" not in r.stdout and _BLEAK not in r.stdout

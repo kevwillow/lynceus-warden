@@ -1877,12 +1877,14 @@ reads the config, it takes a drop-in with `--db` in `ExecStart` and the folder i
   read (`_download_kismet_gpg_key` in `cli/bootstrap_kismet.py`).
 - **A form left open for more than 8 hours answers 403 although the session still counts**,
   because the form cookie is not renewed (`CSRF_COOKIE_MAX_AGE` in `webui/csrf.py`,
-  `SESSION_ABSOLUTE_SECONDS` in `webui/auth.py`). Reloading the page helps.
+  `SESSION_ABSOLUTE_SECONDS` in `webui/auth.py`). Reloading the page helps. It only happens
+  while you keep using other pages: the session also ends after 8 idle hours.
 - **The web form for the allowlist cuts spaces off the start and end of a network name.** The
   match is exact, so such a network can't be added there and keeps alerting (`allowlist_add`
   in `webui/app.py`).
-- **On overlayfs (a container image layer) moving the venv aside is a copy**, and a signal or a
-  full disk during it can leave an incomplete old venv (`prepare_system_venv` in `install.sh`).
-- **The folders above the target of a link at `/opt/lynceus` or the venv are not checked.** If
-  another account owns one of them, it can swap the target (`check_system_links` in
-  `install.sh`).
+- **On overlayfs, where the venv folder can't be renamed (it comes from a lower layer, such as a
+  container image), moving it aside is a copy**, and a signal or a full disk during it can leave
+  an incomplete old venv (`prepare_system_venv` in `install.sh`).
+- **The folders above the target of a link at `/opt/lynceus` or the venv are not checked**, nor
+  is a mount that holds the target. If another account owns one of them, it can swap the target
+  (`check_system_links` in `install.sh`).

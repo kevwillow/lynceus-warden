@@ -1943,6 +1943,7 @@ def test_a_dry_run_starts_no_program_from_the_venv(sandbox, scope):
         else sandbox.root / "opt/lynceus/.venv"
     )
     (venv / "bin").mkdir(parents=True)
+    (venv / ".built-by-root").touch()  # or a --system update builds a new one
     _stub(venv / "bin/pip", f'echo "$*" >> "{started}"\n')
     r = sandbox.run(scope, "--dry-run", script=sandbox.install_sh)
     assert r.returncode == 0, r.stdout + r.stderr

@@ -13,8 +13,9 @@
 # are exposed via symlinks from the venv's bin/ into a directory on
 # PATH so operators do not need to activate the venv manually.
 #
-# This script is intentionally self-contained and does not fetch
-# anything from the network. Operators must `git clone` the repo first.
+# This script is intentionally self-contained. Only pip uses the network, for
+# packages from the Python package index. Operators must `git clone` the repo
+# first.
 # We do not ship a curl|bash one-liner, that contradicts the project's
 # threat model.
 
@@ -73,10 +74,17 @@ SYSTEM_VENV="$SYSTEM_PREFIX/.venv"
 # pick for a copy of their own: a run takes what is at the first one back.
 SYSTEM_VENV_OLD="$SYSTEM_PREFIX/.venv.being-replaced"
 SYSTEM_VENV_TRASH="$SYSTEM_PREFIX/.venv.replaced"
+# An empty file in a --system venv this installer has finished. 1.6.0 and older
+# gave the service account's old venv to root, so that one looks like root's.
+# kiss: an account that knew this name could have made the file before an update
+# to 1.6.0. Updates straight to a later release never trust its venv.
+VENV_MARK=".built-by-root"
 # The account that must own all of a --system venv, and alone may write it.
 ROOT_UID=0
 # 1 once install_system has decided not to reuse the venv.
 REBUILD=0
+# "[ble]" when the venv that is replaced has bleak.
+BLE_EXTRA=""
 SYSTEM_BIN_DIR="/usr/local/bin"
 # One install or uninstall at a time. Neither file is in a folder --purge
 # removes, and both are readable by their owner only.
@@ -687,17 +695,25 @@ prepare_system_venv() {
     # check_system_links has seen to a link.
     [[ -e "$venv" && ! -L "$venv" ]] || return 0
     not_roots "$venv" || status=$?
+    local why="Not all of $SYSTEM_VENV is root's alone (another account owns or can write to some of it), so nothing in it is run and a new venv is built."
     if [[ "$status" -eq 1 ]]; then
         check_mounts  # again, one made since would look like root's
-        return 0
-    fi
-    # A real run that cannot look at all of it builds again too.
-    if [[ "$DRY_RUN" -eq 1 && "$status" -eq 2 ]]; then
+        # Without bin/pip it is half made, which create_or_update_venv repairs.
+        [[ -x "$venv/bin/pip" && ! -e "$venv/$VENV_MARK" ]] || return 0
+        why="$SYSTEM_VENV is from Lynceus 1.6.0 or older and may hold files from a time when the service account could write to it, so a new one is built, once."
+    elif [[ "$DRY_RUN" -eq 1 && "$status" -eq 2 ]]; then
+        # A real run that cannot look at all of it builds again too.
         log "Cannot see all of $venv. A real run builds a new venv if something in it is not root's alone."
         return 0
     fi
     REBUILD=1
-    log "Not all of $SYSTEM_VENV is root's alone (another account owns or can write to some of it), so nothing in it is run and a new venv is built. Modules you added to it by hand have to be installed again."
+    log "$why Modules you added to it by hand have to be installed again."
+    # Only looked for, nothing there is run. Without it Bluetooth capture would
+    # stop with no error.
+    if compgen -G "$venv/lib/python*/site-packages/bleak" >/dev/null; then
+        BLE_EXTRA="[ble]"
+        log "The old venv has bleak, which the Bluetooth bridge needs, so it is installed again."
+    fi
     if [[ "$DRY_RUN" -eq 0 ]]; then
         trap rebuild_stopped EXIT
         trap 'exit 129' HUP
@@ -792,7 +808,7 @@ create_or_update_venv() {
     if [[ "$editable" -eq 1 ]]; then
         run "$venv/bin/pip" install --upgrade -e "$SCRIPT_DIR"
     else
-        run "$venv/bin/pip" install --upgrade "$SCRIPT_DIR"
+        run "$venv/bin/pip" install --upgrade "$SCRIPT_DIR$BLE_EXTRA"
     fi
 }
 
@@ -1160,6 +1176,7 @@ install_system() {
     run mkdir -p "$SYSTEM_PREFIX"
     prepare_system_venv
     create_or_update_venv "$SYSTEM_VENV" 0  # non-editable: $HOME-independent
+    run touch "$SYSTEM_VENV/$VENV_MARK"
     # Before the chown below, which must not make an old venv look like root's.
     drop_old_venv
     # root:root, not the daemon user. root runs these entry points
@@ -1215,8 +1232,7 @@ install_system() {
     # the same posture install.sh applies to lynceus.service. Enabling
     # the timer is the only Lynceus surface that opts the host into a
     # recurring outbound network call (--from-github), so it stays an
-    # explicit operator decision. Install.sh's offline invariant
-    # holds.
+    # explicit operator decision.
     run install -m 0644 "$SYSTEMD_SRC_DIR/lynceus-refresh.service" "$SYSTEMD_DEST_DIR/lynceus-refresh.service"
     run install -m 0644 "$SYSTEMD_SRC_DIR/lynceus-refresh.timer"   "$SYSTEMD_DEST_DIR/lynceus-refresh.timer"
     run systemctl daemon-reload
