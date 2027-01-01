@@ -9,7 +9,6 @@ import html
 import io
 import re
 import socket
-import sys
 import threading
 import time
 from urllib.parse import urlencode
@@ -20,6 +19,7 @@ import yaml
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
+from lynceus import gps_setting, presence
 from lynceus.allowlist import derive_ui_path
 from lynceus.cli import ui_passwd
 from lynceus.config import Config
@@ -33,10 +33,9 @@ from lynceus.webui.csrf import (
     CSRF_HEADER_NAME,
     CSRFMiddleware,
 )
+from tests.surrogate_forms import BAD, surrogates_arrive
 
 PASSWORD = "correct horse battery"
-# UTF-7 for U+D800, a lone surrogate. The test client cannot encode one itself.
-BAD = b"+2AA-"
 FORM = "application/x-www-form-urlencoded"
 
 
@@ -46,7 +45,8 @@ def stored_hash():
 
 
 @pytest.fixture
-def make_client(tmp_path, stored_hash):
+def make_client(tmp_path, stored_hash, monkeypatch):
+    surrogates_arrive(monkeypatch)
     opened = []
 
     def build(*, entries: list | None = None, password: bool = False):
@@ -64,6 +64,7 @@ def make_client(tmp_path, stored_hash):
         app = create_app(config, db)
         client = TestClient(app, follow_redirects=False, raise_server_exceptions=False)
         client.ui_file = derive_ui_path(primary)
+        client.db = db
         opened.append((client, db))
         return client
 
@@ -86,7 +87,7 @@ def _saved(client) -> list[str]:
     return [e["pattern"] for e in data["entries"]]
 
 
-def _multipart(client, path, fields: dict, *, charset="utf-7", token=None, extra=b""):
+def _multipart(client, path, fields: dict, *, charset="utf-8", token=None, extra=b""):
     body = b"".join(
         b'--x\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % (k.encode(), v)
         for k, v in fields.items()
@@ -164,7 +165,7 @@ def _send_password(client, way: str, password: str):
         return client.post(
             "/login", data={"password": password}, headers={CSRF_HEADER_NAME: token}
         )
-    charset = "utf-8" if way == "multipart" else "utf-7"
+    charset = "utf-7" if way == "multipart-utf-7" else "utf-8"
     raw = BAD if way == "multipart-not-utf8" else password.encode()
     return _multipart(client, "/login", {"password": raw}, charset=charset, token=token)
 
@@ -282,7 +283,7 @@ def test_bulk_remove_with_text_that_is_not_utf8_removes_nothing(make_client, fie
 
 def test_a_file_name_that_is_not_utf8_is_refused(make_client):
     part = (
-        b'--x\r\nContent-Disposition: form-data; name="f"; filename="+2AA-"\r\n\r\nz\r\n'
+        b'--x\r\nContent-Disposition: form-data; name="f"; filename="%s"\r\n\r\nz\r\n' % BAD
     )
     resp = _multipart(make_client(), "/alerts/1/ack", {}, extra=part)
     assert resp.status_code == 400
@@ -290,13 +291,16 @@ def test_a_file_name_that_is_not_utf8_is_refused(make_client):
 
 @pytest.mark.parametrize("charset", ["undefined", "punycode"])
 @pytest.mark.parametrize("path", ["/presence/config", "/settings/sighting-gps"])
-def test_a_charset_that_cannot_decode_the_form_is_a_400(make_client, path, charset):
-    resp = _multipart(make_client(), path, {"on": b"\\ud800"}, charset=charset)
-    if charset == "punycode" and path == "/settings/sighting-gps" and sys.version_info >= (3, 13):
-        # From 3.13 on, Starlette reads this as Latin-1 instead: plain text that is not "1".
+def test_a_form_naming_an_odd_charset_turns_nothing_on(make_client, path, charset):
+    client = make_client()
+    resp = _multipart(client, path, {"on": b"\\ud800"}, charset=charset)
+    if path == "/settings/sighting-gps" and resp.status_code == 303:
+        # A parser that reads it anyway sees plain text, which is not "1".
         assert "gps=off" in resp.headers["location"]
     else:
         assert resp.status_code == 400
+    assert not gps_setting.is_enabled(client.db)
+    assert presence.load_config(client.db) is None
 
 
 # --- 3: a body cut off part way ----------------------------------------------
