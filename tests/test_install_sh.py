@@ -770,7 +770,7 @@ def test_install_sh_copies_refresh_units_into_install_system():
 
 
 def test_install_sh_does_not_enable_refresh_timer():
-    """Hard constraint: install.sh stays offline. Enabling the timer
+    """Hard constraint: only pip uses the network. Enabling the timer
     would opt every fresh install into a recurring outbound network
     call without operator consent. The hint in install_system's
     post-install summary is the opt-in surface; ``systemctl enable``

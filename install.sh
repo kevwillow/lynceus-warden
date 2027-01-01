@@ -640,7 +640,7 @@ rebuild_stopped() {
     set +e
     if [[ -e "$SYSTEM_VENV_OLD" ]]; then
         if put_old_venv_back; then
-            err "The update did not finish. The old venv is back at $SYSTEM_VENV. An account other than root could write to it, so do not run a lynceus command with sudo until an update has finished."
+            err "The update did not finish. The old venv is back at $SYSTEM_VENV. Another account may have changed it, so do not run a lynceus command with sudo until an update has finished."
         else
             err "The update did not finish, and the old venv could not be put back. It is at $SYSTEM_VENV_OLD. Run this again."
         fi
@@ -654,7 +654,7 @@ rebuild_stopped() {
 prepare_system_venv() {
     local venv="$SYSTEM_VENV" status=0
     if prefix_unseen; then  # only a dry run
-        log "Cannot see inside $SYSTEM_PREFIX. A real run builds a new venv if something in $venv is not root's alone."
+        log "Cannot see inside $SYSTEM_PREFIX. A real run builds a new venv if $venv is from 1.6.0 or older, or something in it is not root's alone."
         return 0
     fi
     # First the prefix itself, so that nothing in it can be swapped from here
@@ -700,10 +700,10 @@ prepare_system_venv() {
         check_mounts  # again, one made since would look like root's
         # Without bin/pip it is half made, which create_or_update_venv repairs.
         [[ -x "$venv/bin/pip" && ! -e "$venv/$VENV_MARK" ]] || return 0
-        why="$SYSTEM_VENV is from Lynceus 1.6.0 or older and may hold files from a time when the service account could write to it, so a new one is built, once."
+        why="$SYSTEM_VENV is from an install that did not finish, or from Lynceus 1.6.0 or older, when the service account may have been able to write to it. A new one is built, once."
     elif [[ "$DRY_RUN" -eq 1 && "$status" -eq 2 ]]; then
         # A real run that cannot look at all of it builds again too.
-        log "Cannot see all of $venv. A real run builds a new venv if something in it is not root's alone."
+        log "Cannot see all of $venv. A real run builds a new venv if it is from 1.6.0 or older, or something in it is not root's alone."
         return 0
     fi
     REBUILD=1
@@ -1086,8 +1086,8 @@ print_next_steps() {
         log "         sudo systemctl enable --now lynceus.service lynceus-ui.service"
         log ""
         log "  6. (Optional) Enable weekly Argus watchlist refresh."
-        log "     Default off so install.sh stays offline-by-default; this is"
-        log "     the only Lynceus surface that opts the host into a recurring"
+        log "     Off by default; this is the only Lynceus surface that opts"
+        log "     the host into a recurring"
         log "     outbound network call:"
         log "         sudo systemctl enable --now lynceus-refresh.timer"
     else

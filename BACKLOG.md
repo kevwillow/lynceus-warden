@@ -1875,10 +1875,9 @@ reads the config, it takes a drop-in with `--db` in `ExecStart` and the folder i
   (`remove_symlinks` against `remove_system_symlinks`).
 - **The download of Kismet's signing key has no limit on size or total time**, only 30 s per
   read (`_download_kismet_gpg_key` in `cli/bootstrap_kismet.py`).
-- **A form left open for more than 8 hours answers 403 although the session still counts**,
-  because the form cookie is not renewed (`CSRF_COOKIE_MAX_AGE` in `webui/csrf.py`,
-  `SESSION_ABSOLUTE_SECONDS` in `webui/auth.py`). Reloading the page helps. It only happens
-  while you keep using other pages: the session also ends after 8 idle hours.
+- **A form can answer 403 although nothing is wrong**, because the form cookie ends 8 hours after
+  it was given and is not renewed (`CSRF_COOKIE_MAX_AGE` in `webui/csrf.py`). Reloading the page
+  helps.
 - **The web form for the allowlist cuts spaces off the start and end of a network name.** The
   match is exact, so such a network can't be added there and keeps alerting (`allowlist_add`
   in `webui/app.py`).

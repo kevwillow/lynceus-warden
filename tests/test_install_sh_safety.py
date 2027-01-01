@@ -1590,7 +1590,7 @@ _VENV = "opt/lynceus/.venv"
 _OLD = "opt/lynceus/.venv.being-replaced"
 _TRASH = "opt/lynceus/.venv.replaced"
 _MARK = ".built-by-root"
-_ONCE = "is from Lynceus 1.6.0 or older"
+_ONCE = "did not finish, or from Lynceus 1.6.0 or older"
 _BLEAK = "The old venv has bleak, which the Bluetooth bridge needs"
 _BACK = "The update did not finish. The old venv is back at"
 
@@ -1850,7 +1850,7 @@ def test_a_dry_run_that_cannot_see_all_of_the_venv_says_so(open_box, closed, lin
     if linked:
         assert f"Cannot see all of what {prefix} points to." in r.stdout
     else:
-        assert "A real run builds a new venv if something in it is not root's alone." in r.stdout
+        assert "A real run builds a new venv if it is from 1.6.0 or older, or" in r.stdout
 
 
 def test_a_user_install_reuses_its_venv_whoever_owns_it(box):
@@ -2335,7 +2335,9 @@ def test_a_dry_run_shows_that_bleak_is_installed_again(box, leftover):
 def test_a_reused_venv_with_bleak_is_left_as_it_is(box):
     venv = _old_venv(box)
     _add_bleak(venv)
-    r = _install(box, "--dry-run")
+    r = _install(box)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert f"Reusing existing venv at {venv}" in r.stdout
-    assert "ble" + "\\]" not in r.stdout and _BLEAK not in r.stdout
+    assert f"Reusing existing venv at {venv}" in r.stdout and _BLEAK not in r.stdout
+    assert (venv / "lib/python3.12/site-packages/bleak").is_dir()
+    ran = (box.tmp / "old-pip-ran").read_text().splitlines()
+    assert f"install --upgrade {box.install_sh.parent}" in ran and "[ble]" not in "".join(ran)

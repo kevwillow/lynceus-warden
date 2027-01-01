@@ -107,8 +107,9 @@ The installer also sets `/opt/lynceus` to mode 0755 and removes its ACLs,
 because they could let another account write there. Behind a link at
 `/opt/lynceus` the mode stays and only a default ACL is removed. If
 `/opt/lynceus` or the venv is a link to something another account owns or can
-write to, the installer stops and says which link to remove. It also stops at a
-FUSE mount that another account made in there.
+write to, the installer stops and says which link to remove. A venv behind a
+link that passes this check is reused, also one from 1.6.0 or older. The
+installer also stops at a FUSE mount that another account made in there.
 
 **Troubleshoot:**
 - `python3 -m venv` errors: `sudo apt install python3-venv` on
@@ -170,10 +171,9 @@ sudo systemctl status kismet  # should be enabled (may not yet be running)
 
 **Explanation:** Lynceus does not capture directly. It polls
 Kismet over its REST API. Kismet handles the radio capture, channel
-hopping, and source attribution. `lynceus-bootstrap-kismet` is the
-ONE Lynceus CLI that touches the network during install (the
-`install.sh` invariant of contacting only the Python package index
-is preserved by keeping this helper as a separate, opt-in step).
+hopping, and source attribution. `lynceus-bootstrap-kismet` is a
+separate, opt-in step, so that `install.sh` contacts only the Python
+package index.
 
 ## 4. Start Kismet and create the API key
 
