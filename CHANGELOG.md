@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.7.0] - 2027-01-01
+
+### Security
+
+- **If you installed with `install.sh --system`, please update.** Up to 1.5.1 the
+  `lynceus` service account owned `/opt/lynceus`, and an update, or a `lynceus-*`
+  command run with sudo, ran files from there as root. Someone who had taken over
+  that account could become root this way. 1.6.0 gave the folder to root but kept
+  the files in it. The update to 1.7.0 builds a new venv, once, and runs nothing
+  from the old one. Later updates reuse it while only root can write to it.
+  `bleak` is installed again if the old venv had it. Other modules you added by
+  hand have to be installed again.
+- More fixes below also protect you: passwords no longer show up in logs, a
+  hostile web page can no longer read a UI that has no password, a reply from
+  Kismet can no longer use up the memory, and a shared export holds less.
+
 ### Added
 
 - **Home presence.** While armed, alert on any device the scanner hears close
@@ -45,10 +61,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- **A `--system` update from 1.6.0 or older builds a new venv, once**, because up
-  to 1.5.1 it belonged to the service account; later ones reuse it while only root
-  can write to it. `bleak` is installed again if the old one had it. Other modules
-  you added by hand have to be installed again.
 - `install.sh` no longer picks up Python files from the folder it is started in.
 - **One taken `argus_record_id` no longer stops a seed run.**
   `lynceus-seed-watchlist` skips that entry with a warning naming the row that

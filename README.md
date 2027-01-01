@@ -10,7 +10,7 @@
 [![code scanning](https://img.shields.io/github/actions/workflow/status/kevwillow/lynceus-warden/codeql.yml?branch=main&label=code%20scanning&logo=github&logoColor=white)](https://github.com/kevwillow/lynceus-warden/actions/workflows/codeql.yml?query=branch%3Amain)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 [![Python: 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Status: v1.6.0](https://img.shields.io/badge/Status-v1.6.0-blue.svg)](#project-status)
+[![Status: v1.7.0](https://img.shields.io/badge/Status-v1.7.0-blue.svg)](#project-status)
 
 [![capture: Wi-Fi and BLE](https://img.shields.io/badge/capture-Wi--Fi%20and%20BLE-111111.svg)](#what-lynceus-does)
 [![network: receive only](https://img.shields.io/badge/network-receive%20only-c8102e.svg)](#privacy--threat-model)
@@ -385,11 +385,17 @@ serial. Both are tracked openly in [BACKLOG.md](BACKLOG.md).
 
 ## Project status
 
-**v1.6.0**. The package is now `lynceus-warden` (the import name and the
+**v1.7.0**. New: home presence alerts, GPS with every sighting (off by
+default), positions in the case file, and a full export as CSV. It also has many
+fixes to alerts, database upgrades, Kismet polling, the web UI and the installer.
+If you installed with `install.sh --system`, please update: "Security" in
+`CHANGELOG.md` says why. Restart the services after the update.
+
+v1.6.0 renamed the package to `lynceus-warden` (the import name and the
 commands are unchanged; `install.sh` removes the old `lynceus` distribution).
 Releases are drafted by CI with signed build provenance and a `SHA256SUMS`, signed
 by the maintainer before they publish, and then uploaded to PyPI. The Kismet, BLE
-and Argus parsers are fuzzed on every pull request. This release also carries the
+and Argus parsers are fuzzed on every pull request. It also carried the
 fixes from the outside reviews and audits of 1.5.1 (#300, #301, #302); see
 `CHANGELOG.md`.
 
