@@ -25,6 +25,7 @@ from .allowlist import (
     is_soft_attribute,
     repair_future_dated_ui_entries,
 )
+from .ble_bridge_checks import bridge_source_name
 from .config import Config, load_config
 from .db import FIRST_SEEN_OWED_PREFIX, Database, WatchfulRecurrence
 from .evidence import capture_evidence, maybe_prune_evidence
@@ -3594,7 +3595,8 @@ class Poller:
                 e,
             )
             return
-        live: set[str] = set()
+        # Kismet never lists the Bluetooth bridge, and nothing of it is dropped.
+        live: set[str] = {bridge_source_name(self.config.ble_bridge.adapter)}
         for src in sources:
             for key in ("name", "interface", "capture_interface"):
                 val = (src.get(key) or "").strip()

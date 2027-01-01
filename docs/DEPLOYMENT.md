@@ -90,6 +90,10 @@ with PEP 668 on Debian-family distros where the system Python is
 externally-managed. See `README.md` §Installation for the full
 flag set (`--dry-run`, `--uninstall`, `--purge`).
 
+To update, get the new code and run the same command again. A
+`--system` update does not restart running services, so they keep the
+old code until you do. The installer prints the command.
+
 **Troubleshoot:**
 - `python3 -m venv` errors: `sudo apt install python3-venv` on
   Debian/Ubuntu/Kali. The installer surface lists the per-distro
@@ -226,6 +230,11 @@ stored login, API key or ntfy topic is not shown in full. At the ntfy
 address, `off` (or an empty box in the browser) turns ntfy off. A new
 Kismet address does not get the stored API key, and a new ntfy server
 does not get the stored topic or `ntfy_auth_token`.
+Setup keeps the `db_path` and `allowlist_path` the file already has.
+A relative one stays as written, and setup says that a full path is
+safer. Setup does not create or change a moved allowlist, and does
+not import into a moved database whose folder is missing. It says so
+in both cases.
 
 ## 6. Refresh the watchlist from upstream Argus (optional)
 

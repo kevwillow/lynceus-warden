@@ -1138,6 +1138,11 @@ stored. So `docs/CONFIGURATION.md` ("`ble_bridge`") and the `source_gate` warnin
 say something that does not happen. Either they or the code should change: which
 one is Kev's call, because the ruling above keeps the filter explicit.
 
+✅ **DECIDED 2026-12-31 by Kev: the docs and the warning change, not the code.**
+The `source_gate` check is gone, and `docs/CONFIGURATION.md` says that
+`kismet_sources` is not applied to the bridge. Lynceus also no longer says at
+start that `ble:<adapter>` is missing in Kismet.
+
 ⚠️ **BLE-G6 and BLE-G8 are likewise already implemented:**
 `CHECK_ADAPTER_CONTENTION` and `check_bluez_advertisement_monitor`, both wired
 into `collect_bridge_warnings`, and correctly **ordered** (G8 upstream of G6,
@@ -1620,8 +1625,8 @@ links, the RSSI history order and the co-observer `over_cap` count.
 
 - **The BLE bridge skips `min_rssi` and the `kismet_sources` filter** (glm 7). Both run only in
   `poll_once` (`poller.py` around line 2243); the bridge calls `process_observation` directly
-  (`bridges/ble.py` around line 508). `ble_bridge_checks.py` warns that `kismet_sources` will drop
-  bridge observations, which it does not. Turning the source gate on changes live BLE behaviour
+  (`bridges/ble.py` around line 508). The docs say so since 2026-12-31, and the warning that
+  claimed the opposite is gone. Turning the source gate on changes live BLE behaviour
   for anyone relying on the skip, and home presence needs an RSSI floor on this same path, so
   design them together.
 - **Checked, no change:** the poller's 52 `except Exception` blocks all log or fall back on
@@ -1819,6 +1824,22 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
   (`casefile/bundle._is_free`, on purpose today).
 - **`/export.zip` and the case file route answer a bare 500 on a damaged database file.**
 - **A line break in `--out` or `--db` gives more than one error line.**
+
+## Database on a disk that isn't mounted (2026-12-31)
+
+`Database()` creates the folder of `db_path` when it is missing. So if the
+database was moved to another disk and that disk isn't mounted, the daemon starts
+with a new empty database on the wrong disk, and says nothing. `lynceus-setup`
+checks for the folder before an import. Web setup that skips the import does not
+check, and setup makes the folder itself when `severity_overrides_path` is in it.
+
+## The refresh timer and a moved database (2026-12-31)
+
+`lynceus-refresh.service` runs `lynceus-import-argus` without `--db`, and the
+importer does not read `lynceus.yaml`. So with a `db_path` of your own the timer
+fills the default database, not yours. `lynceus-setup` says so at the end. Until the importer
+reads the config, it takes a drop-in with `--db` in `ExecStart` and the folder in
+`ReadWritePaths`.
 
 ## Two tests that aren't on their own (2026-12-31)
 

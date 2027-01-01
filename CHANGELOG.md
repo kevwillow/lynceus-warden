@@ -139,8 +139,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ntfy, and the terminal setup turned the heartbeat off. Type `off` at the ntfy
   address to turn ntfy off. A new Kismet address does not get the stored API key,
   and a new ntfy server does not get the stored topic or access token. A
-  `db_path` or `allowlist_path` of your own is not asked about and still goes
-  back to the default, so set it again afterwards.
+  `db_path` or `allowlist_path` of your own is not asked about and stays as it is.
+  Before, a moved allowlist was replaced by an empty one, so every device on it
+  alerted again. Setup says so when a moved allowlist is missing, when an import
+  finds no folder for the database, and when a path is relative.
+- **The Bluetooth bridge no longer warns about `kismet_sources`.** Setup and
+  `/settings` said that the bridge's devices are dropped unless `kismet_sources`
+  names `ble:<adapter>`. They never were. Lynceus said at start that a name added
+  for this was missing in Kismet; it no longer does.
 - **Web setup keeps your heartbeat setting.** Setup run again with
   `--reconfigure` could switch it off: when you declined ntfy, and on the ntfy
   test page, where the box started unticked. A config file that is not UTF-8,
@@ -256,8 +262,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Restart Lynceus after this update:**
   `sudo systemctl restart lynceus lynceus-ui`, without `lynceus-ui` if you don't
   use the web UI. `install.sh` does not do that, and
-  until then the old version keeps running. A `--user` install has no service:
-  stop Lynceus and start it again yourself.
+  until then the old version keeps running. It now says so after an update, with
+  the command. A `--user` install has no service: stop Lynceus and start it again
+  yourself.
 - **`lynceus-export-config` leaves out a `lynceus.yaml` that doesn't parse**, lists
   it as errored with the line and column, and exits 2. `--include-secrets` keeps
   it.

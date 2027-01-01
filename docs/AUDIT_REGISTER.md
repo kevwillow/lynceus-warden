@@ -4615,6 +4615,8 @@ The superseded recommendation, kept because the register's rule is to argue a th
    had suppressed starts alerting. **Adopt the operator's location, or relocate them?** Either answer
    is defensible and the current behaviour is one of them by accident rather than by choice. This is
    the whole residual of Finding 36 — 3 of the 40 settings — so deciding it closes the finding.
+   ✅ **DECIDED 2026-12-31 by Kev: keep the operator's paths.** `db_path` and `allowlist_path` now
+   stay as they are in the file. `severity_overrides_path` is asked, and kept since #318.
 9. ⭐ **What to do about the 221 inert bundled OUI rows?** (Finding 37.) Half the shipped `oui`
    corpus is on locally-administered prefixes and can never match. Options, none free: drop them at
    import (changes the shipped corpus and the `/watchlist` count every operator already sees); keep
@@ -5056,6 +5058,8 @@ law.**
   relocated their allowlist and re-runs `--reconfigure` is still repointed at a freshly scaffolded
   empty one, and every device they had suppressed starts alerting. That is decision 8 under
   "Reserved for Kev" — **deciding it closes the finding; nothing else will.**
+  ✅ **CLOSED 2026-12-31.** Kev decided it: setup keeps all three paths. Guarded by
+  `tests/test_setup_reconfigure_keeps.py`.
 - ⚠️ **Finding 38** — the interface-kind misdiagnosis, fixed in PR #90 (`be65b8f`) **and then again
   in PR #96 (`f0e6e9b`), because #90 shipped the same defect in the mirror direction.** This line
   read "Nothing residual" and that was **false when I wrote it** — see the correction under Finding

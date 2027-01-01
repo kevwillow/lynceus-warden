@@ -1,7 +1,7 @@
 """Pre-flight readiness checks for enabling the passive BLE bridge.
 
-These encode the five enablement gates that produce a silently useless or
-noisy install. Three (BACKLOG BLE-G1, BLE-G2, BLE-G6) are decidable from
+These encode the enablement gates that produce a silently useless or
+noisy install. Some (BACKLOG BLE-G1 and BLE-G6) are decidable from
 config data alone — no adapter, no hardware — which is what lets the setup
 wizard warn before an operator commits and lets the web UI explain a bridge
 that is on but contributing nothing. Two (BLE-G7, BLE-G8) can only be
@@ -19,7 +19,6 @@ from lynceus.ble_bridge_checks import (
     CHECK_BLUEZ_NO_ADV_MONITOR,
     CHECK_NO_DECODED_CLASS_CONSUMER,
     CHECK_RAW_COMPANY_ID_RULE,
-    CHECK_SOURCE_GATE,
     check_bridge_readiness,
 )
 
@@ -49,20 +48,24 @@ def test_kismet_claiming_the_bridge_adapter_warns():
     assert CHECK_ADAPTER_CONTENTION in codes
 
 
-def test_source_gate_without_ble_provenance_warns():
-    """BLE-G2: gate admits on seen_by_sources, bridge stamps 'ble:<adapter>'."""
-    codes = _codes(
-        adapter="hci1",
-        kismet_sources=("wlan0",),
-        enabled_rule_types=(),
+def test_a_source_list_without_the_bridge_is_fine():
+    """kismet_sources is not applied to the bridge, so it has nothing to list.
+
+    test_ble_bridge_flush_pipeline.py shows that the sightings are kept.
+    """
+    assert (
+        check_bridge_readiness(
+            adapter="hci1",
+            kismet_sources=("wlan0",),
+            enabled_rule_types=("ble_device_class",),
+        )
+        == ()
     )
-    assert CHECK_SOURCE_GATE in codes
 
 
-def test_empty_kismet_sources_is_no_gate_at_all():
-    """An unset source list means no filter — nothing to warn about."""
+def test_empty_kismet_sources_is_no_contention():
+    """An unset source list names no adapter, so nothing to warn about."""
     codes = _codes(adapter="hci1", kismet_sources=(), enabled_rule_types=())
-    assert CHECK_SOURCE_GATE not in codes
     assert CHECK_ADAPTER_CONTENTION not in codes
 
 
@@ -86,16 +89,6 @@ def test_ble_device_class_rule_is_not_a_storm_risk():
     assert CHECK_RAW_COMPANY_ID_RULE not in codes
 
 
-def test_contention_and_source_gate_are_independent_findings():
-    """Same config can trip both; they have different remedies."""
-    codes = _codes(
-        adapter="hci1",
-        kismet_sources=("hci1",),
-        enabled_rule_types=(),
-    )
-    assert {CHECK_ADAPTER_CONTENTION, CHECK_SOURCE_GATE} <= codes
-
-
 def test_every_warning_carries_a_remedy():
     """A warning the operator cannot act on is just noise."""
     warnings = check_bridge_readiness(
@@ -113,7 +106,6 @@ def test_every_warning_carries_a_remedy():
         assert w.summary and w.remedy
     assert {w.code for w in warnings} == {
         CHECK_ADAPTER_CONTENTION,
-        CHECK_SOURCE_GATE,
         CHECK_RAW_COMPANY_ID_RULE,
         CHECK_NO_DECODED_CLASS_CONSUMER,
     }
@@ -128,7 +120,7 @@ def test_accepts_lists_not_just_tuples():
     ) == ()
 
 
-def test_none_kismet_sources_treated_as_no_gate():
+def test_none_kismet_sources_does_not_crash():
     """config.kismet_sources is None when unset — must not crash."""
     assert (
         check_bridge_readiness(

@@ -238,7 +238,7 @@ These are design commitments, not current limitations:
   and drone Remote-ID prefix. Plus allowlist suppression, first-sighting
   heuristics, watchful recurrence tracking, and per-alert / per-rule-type
   snooze gates.
-- **Database.** SQLite with 28 versioned migrations and XDG-aware path
+- **Database.** SQLite with 29 versioned migrations and XDG-aware path
   resolution. Every migration ships a paired `_down.sql`, and
   `lynceus-validate rollback --target-version N` walks the chain in reverse
   with interactive confirmation. One migration (010, pattern normalisation) is
@@ -305,11 +305,11 @@ These are design commitments, not current limitations:
   [the enablement notes](docs/CONFIGURATION.md#ble_bridge--passive-ble-capture-bridge)
   before switching it on: it needs an adapter Kismet isn't holding, and it
   needs the optional scan library, which a default install does not ship
-  (`pip install 'lynceus-warden[ble]'`). The setup wizard and `/settings` both check
-  every known way an enabled bridge silently does nothing: adapter contention,
-  a source filter that drops its own observations, a missing scan library, a
-  BlueZ without passive-scan support, a rule so broad it alerts on every Apple
-  device, and no enabled rule consuming what it decodes. Both print the fix.
+  (`pip install 'lynceus-warden[ble]'`). `/settings` checks
+  every known way an enabled bridge does nothing useful, and prints the fix:
+  adapter contention, a missing scan library, a BlueZ without passive-scan
+  support, a rule so broad it alerts on every Apple device, and no enabled rule
+  consuming what it decodes. The setup wizard checks the first three.
 - **Ergonomic CLI tooling.** A wizard (`lynceus-setup`, with a browser-based
   `--web` flow for headless boxes), a Kismet bootstrapper, a config validator
   with migration rollback, a config exporter for backup and diffing, and

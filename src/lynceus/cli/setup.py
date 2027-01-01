@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import secrets
+import shlex
 import sys
 from pathlib import Path
 
@@ -68,6 +69,7 @@ from ..setup.core import (  # noqa: F401  (test-namespace re-exports)
     scaffold_severity_overrides,
     sources_not_listed,
     stored_answers,
+    stored_path,
     subprocess,
     write_config,
 )
@@ -1498,11 +1500,10 @@ deliberately NOT unhealthy.
             "Please enter a full path or press Enter for the default."
         )
     sev_path = Path(sev_path_str)
-    # Allowlist path uses the per-scope default in the same config dir;
-    # apply_config scaffolds an empty commented file so the dashboard's
-    # /allowlist page surfaces cleanly without forcing an operator
-    # prompt at install time.
-    allowlist_path = paths.default_allowlist_path(scope)
+    # No prompt for the allowlist: the file the config already names, else the
+    # per-scope default. apply_config scaffolds an empty commented file so the
+    # dashboard's /allowlist page surfaces cleanly.
+    allowlist_path = stored_path(target, "allowlist_path", paths.default_allowlist_path(scope))
 
     # Drive the deterministic file-write + bundled-import + chown chain
     # through ``apply_config``. The CLI sink records each ApplyStep
@@ -1592,11 +1593,18 @@ deliberately NOT unhealthy.
     if any((s.detail or {}).get("token_left_behind") for s in report.steps):
         print()
         print(f"WARNING: {TOKEN_LEFT_BEHIND}")
+    for step in report.steps:
+        if note := (step.detail or {}).get("relative_path_note"):
+            print()
+            print(f"WARNING: {note}")
+        if step.name == "scaffold_allowlist" and step.status == "warning":
+            print()
+            print(f"WARNING: {step.message}")
 
     # Bundled-import message — apply_config already ran the import.
     # Resolve the same db_path string the alerting flow below queries
-    # against (the canonical default_db_path for this scope).
-    db_path_str = str(paths.default_db_path(scope))
+    # against: the one the config names, else the scope's default.
+    db_path_str = str(stored_path(target, "db_path", paths.default_db_path(scope)))
     print()
     if import_step.status == "ok":
         print(f"Imported bundled threat data: {bundled_msg}.")
@@ -1689,20 +1697,28 @@ deliberately NOT unhealthy.
     # bundled default_watchlist.csv auto-import above is the default,
     # --from-github is opt-in for the next refresh.
     print("Watchlist refresh (run later, optional):")
+    # The importer does not read lynceus.yaml, so a moved database is named.
+    moved_db = db_path_str != str(paths.default_db_path(scope))
+    db_arg = f" --db {shlex.quote(db_path_str)}" if moved_db else ""
     if scope == "system":
-        print("  sudo lynceus-import-argus --scope system --from-github         # network")
-        print("  sudo lynceus-import-argus --scope system --input <path-to-csv> # air-gapped")
+        print(f"  sudo lynceus-import-argus --scope system{db_arg} --from-github         # network")
+        print(
+            f"  sudo lynceus-import-argus --scope system{db_arg} --input <path-to-csv> # air-gapped"
+        )
         # Auto-refresh hint is system-scope only. The lynceus-refresh
         # units only ship via install.sh --system; a --user install has
         # no systemd integration and the operator would hit a
         # "Failed to enable unit" if we suggested the command here.
-        print(
-            "  sudo systemctl enable --now lynceus-refresh.timer"
-            "              # weekly auto-refresh"
-        )
+        if moved_db:
+            print("  lynceus-refresh.timer fills the default database, not yours.")
+        else:
+            print(
+                "  sudo systemctl enable --now lynceus-refresh.timer"
+                "              # weekly auto-refresh"
+            )
     else:
-        print("  lynceus-import-argus --from-github            # latest from GitHub")
-        print("  lynceus-import-argus --input <path-to-csv>    # air-gapped")
+        print(f"  lynceus-import-argus{db_arg} --from-github            # latest from GitHub")
+        print(f"  lynceus-import-argus{db_arg} --input <path-to-csv>    # air-gapped")
     print(
         "To start Lynceus: `lynceus-quickstart` for dev/demo, "
         "or enable the systemd service for production."

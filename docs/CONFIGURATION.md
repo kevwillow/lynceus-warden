@@ -55,7 +55,7 @@ Nested block. Both toggles govern whether broadcast metadata is stored on the de
 
 Nested block, **off by default**. This is a capture path of its own, not a decoder running over Kismet's data: Kismet's classic Bluetooth datasource surfaces no advertisement payload, so the bridge opens its own passive `bleak` scan to feed the `ble_uuid`, `ble_manufacturer_id`, `ble_device_class`, and drone Remote-ID matchers.
 
-It therefore needs a Bluetooth adapter **Kismet is not already capturing on**. Read [the enablement notes in the README](../README.md) before turning it on: three configurations make an enabled bridge silently useless or noisy, and `lynceus-setup` checks all three.
+It therefore needs a Bluetooth adapter **Kismet is not already capturing on**. Read [the enablement notes in the README](../README.md) before turning it on: some configurations make an enabled bridge silently useless or noisy, and `/settings` names the ones it finds.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -63,7 +63,7 @@ It therefore needs a Bluetooth adapter **Kismet is not already capturing on**. R
 | `ble_bridge.adapter` | string | `hci1` | HCI adapter the bridge scans on. Must not be an adapter Kismet holds. Kismet claims an adapter for the lifetime of the daemon. |
 | `ble_bridge.flush_interval` | integer \| null | `null` | Bridge tick interval in seconds, independent of the Kismet poll loop. Minimum `1`. `null` falls back to `poll_interval_seconds`. |
 
-Observations from the bridge are stamped with a synthetic source of `ble:<adapter>` (e.g. `ble:hci1`). If `kismet_sources` is set, that exact string must appear in it, or the poller's source gate drops every observation the bridge produces.
+Observations from the bridge are stamped with a synthetic source of `ble:<adapter>` (e.g. `ble:hci1`). `kismet_sources` and `min_rssi` filter only what Kismet reports. They are not applied to the bridge, so `kismet_sources` does not need that name.
 
 ### `co_observation`: co-observation explorer
 

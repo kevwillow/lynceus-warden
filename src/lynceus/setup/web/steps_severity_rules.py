@@ -39,7 +39,11 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 from lynceus import paths
 from lynceus.cli.import_argus import DEFAULT_GITHUB_REPO
-from lynceus.setup.core import DELEGATION_RULES, count_watchlist_by_pattern_type
+from lynceus.setup.core import (
+    DELEGATION_RULES,
+    count_watchlist_by_pattern_type,
+    stored_path,
+)
 from lynceus.setup.prompts import _looks_like_path
 
 if TYPE_CHECKING:
@@ -118,15 +122,16 @@ async def severity_post(request: Request) -> HTMLResponse:
 # ---- Step 12: Rules engine -----------------------------------------------
 
 
-def _rule_type_choices(scope: str) -> list[dict]:
+def _rule_type_choices(scope: str, target_path: Path) -> list[dict]:
     """Return the per-rule-type rows the rules form iterates over.
 
     Each row: ``{"rule_type", "label", "description", "count"}``.
-    Count comes from the daemon DB at ``paths.default_db_path(scope)``
-    when present, else 0 (the form still shows the row so the operator
-    can pre-stage opt-ins before any apply has happened).
+    Count comes from the database the config at ``target_path`` names, else
+    ``paths.default_db_path(scope)``, when present, else 0 (the form still
+    shows the row so the operator can pre-stage opt-ins before any apply has
+    happened).
     """
-    db_path = str(paths.default_db_path(scope))
+    db_path = str(stored_path(target_path, "db_path", paths.default_db_path(scope)))
     counts = count_watchlist_by_pattern_type(db_path)
     rows = []
     for name, rule_type, pattern_type, label, description in DELEGATION_RULES:
@@ -162,7 +167,7 @@ def _current_argus_answer(session) -> dict:
 async def rules_get(request: Request) -> HTMLResponse:
     state = request.app.state
     session = _session(request)
-    rows = _rule_type_choices(state.scope)
+    rows = _rule_type_choices(state.scope, state.target_path)
     return _render(
         request,
         "rules.html",
@@ -198,7 +203,7 @@ async def rules_post(request: Request) -> HTMLResponse:
     github_repo = (form.get("argus_github_repo") or "").strip()
     github_ref = (form.get("argus_github_ref") or "").strip()
 
-    rows = _rule_type_choices(state.scope)
+    rows = _rule_type_choices(state.scope, state.target_path)
     if mode not in _VALID_ARGUS_MODES:
         return _render(
             request,

@@ -58,7 +58,7 @@ from lynceus import paths
 from lynceus.cli.setup import _redact_kismet_api_key
 from lynceus.config import BleBridgeConfig, CaptureConfig, Config
 from lynceus.redact import redact_ntfy_topic, url_without_password
-from lynceus.setup.core import _previous_heartbeat_enabled, apply_config
+from lynceus.setup.core import _previous_heartbeat_enabled, apply_config, stored_path
 from lynceus.setup.models import ApplyReport, ApplyStep, ArgusChoice
 from lynceus.setup.web.session import WizardSession
 from lynceus.setup.web.sse_sink import SSEProgressSink, serialize_step
@@ -185,6 +185,7 @@ def _resolve_apply_args(
     session: WizardSession,
     scope: str,
     *,
+    target_path: Path,
     previous_heartbeat: bool,
 ) -> tuple[Config, Path, Path, set[str] | None, ArgusChoice]:
     """Build the apply_config arg tuple from session.answers.
@@ -201,6 +202,8 @@ def _resolve_apply_args(
     Argus step land on the operator-safe default (``skip``) so the
     apply pipeline doesn't auto-import behind their back.
 
+    ``target_path`` is the operator's config, whose allowlist path is kept.
+
     ``previous_heartbeat`` is the setting in the operator's existing file,
     kept when the wizard never asked. It has no default on purpose: leaving
     it out made Apply switch off a heartbeat the operator had turned on.
@@ -213,13 +216,13 @@ def _resolve_apply_args(
     if severity_str:
         severity_path = Path(severity_str)
     else:
-        # Match the CLI default: target_path.parent / "severity_overrides.yaml".
-        # We don't have target_path here, so reconstruct from paths module.
+        # The per-scope default, as the CLI offers it.
         severity_path = paths.default_config_dir(scope) / "severity_overrides.yaml"
-    # Allowlist path uses the per-scope default in the same config dir;
-    # no operator prompt today (v0.7.6 scaffolds an empty file so the
-    # dashboard's /allowlist page surfaces cleanly out of the box).
-    allowlist_path = paths.default_allowlist_path(scope)
+    # No prompt for the allowlist: the file the config already names, else the
+    # per-scope default (scaffolded empty so /allowlist surfaces cleanly).
+    allowlist_path = stored_path(
+        target_path, "allowlist_path", paths.default_allowlist_path(scope)
+    )
     enabled_list = answers.get("enabled_rule_types") or []
     enable_alerting = bool(answers.get("enable_alerting", False))
     if enable_alerting and enabled_list:
@@ -390,6 +393,13 @@ async def apply_preview_json(request: Request) -> JSONResponse:
             {"valid": False, "errors": _format_validation_errors(exc)},
             status_code=400,
         )
+    # Not asked, so not in the session: what Apply will write.
+    config.db_path = str(
+        stored_path(state.target_path, "db_path", paths.default_db_path(state.scope))
+    )
+    config.allowlist_path = str(
+        stored_path(state.target_path, "allowlist_path", paths.default_allowlist_path(state.scope))
+    )
     data = config.model_dump(mode="json")
     _redact_config_dict(data)
     argus_choice = _argus_choice_from_session(session.answers)
@@ -733,6 +743,7 @@ async def apply_post(request: Request) -> Response:
         ) = _resolve_apply_args(
             session,
             scope=state.scope,
+            target_path=state.target_path,
             previous_heartbeat=_previous_heartbeat_enabled(state.target_path),
         )
     except ValidationError:
