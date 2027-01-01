@@ -830,6 +830,26 @@ print_next_steps() {
     log "Post-install verification:       docs/SMOKE.md"
 }
 
+# An update replaces the files under services that are running, and they go on
+# with the old code until restarted. Say so, and leave the restart to the
+# operator. "activating" is a unit waiting to restart, which starts with the new
+# code by itself. lynceus-refresh is started fresh by its timer each time.
+say_restart_needed() {
+    local unit state
+    local running=()
+    for unit in lynceus.service lynceus-ui.service; do
+        # A failed call prints no state, and must not fail a finished install.
+        state="$(exec systemctl is-active "$unit" 2>/dev/null)" || true
+        if [[ "$state" == active || "$state" == reloading ]]; then
+            running+=("$unit")
+        fi
+    done
+    [[ ${#running[@]} -gt 0 ]] || return 0
+    log ""
+    log "Lynceus is still running with the files from before this install. To restart it:"
+    log "    sudo systemctl restart ${running[*]}"
+}
+
 # --- modes -----------------------------------------------------------------
 
 install_user() {
@@ -938,6 +958,10 @@ install_system() {
 
     log ""
     log "System install complete."
+    # A dry run replaces nothing.
+    if [[ "$DRY_RUN" -eq 0 ]]; then
+        say_restart_needed
+    fi
     print_next_steps system
 }
 

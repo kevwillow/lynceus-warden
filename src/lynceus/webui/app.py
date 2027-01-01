@@ -618,9 +618,11 @@ _TEXT_CHECKED_BY_ROUTE = {
 async def _refuse_unencodable_form(request: Request) -> None:
     """400 for a form field that is not valid UTF-8 text.
 
-    A multipart form names its own charset, and some (utf-7) can produce a lone
-    surrogate, which fails later wherever it is written out. Runs for every
-    route, so a new one is covered without being listed.
+    Before Starlette 1.11 a multipart form could name its own charset, and some
+    (utf-7) can produce a lone surrogate, which fails later wherever it is
+    written out. 1.11 ignores that charset, but pyproject.toml still allows
+    older versions. Runs for every route, so a new one is covered without being
+    listed.
     """
     if request.method != "POST":
         return
@@ -634,7 +636,7 @@ async def _refuse_unencodable_form(request: Request) -> None:
                 continue
             value.encode("utf-8")
     except UnicodeError:
-        # Also raised by the parser for a charset that cannot decode the form.
+        # An older parser also raises it for a charset that cannot decode the form.
         raise HTTPException(status_code=400, detail="form text is not valid UTF-8") from None
 
 

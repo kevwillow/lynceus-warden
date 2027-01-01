@@ -1,9 +1,9 @@
 """--system setup must not follow a symlink planted among the DB files.
 
-Setup runs as root and gives every ``lynceus.db*`` in the data directory to
+Setup runs as root and gives the database and SQLite's files beside it to
 ``lynceus:lynceus`` 0640. That directory is owned by the lynceus user, and
 ``is_file``/``os.chown``/``os.chmod`` all follow symlinks, so the daemon
-account could plant ``lynceus.db-x -> /etc/shadow`` and have root hand it the
+account could plant ``lynceus.db-wal -> /etc/shadow`` and have root hand it the
 file. Cold review 2026-12-12.
 """
 
@@ -40,7 +40,7 @@ def test_a_planted_symlink_is_not_followed(tmp_path, as_current_user):
     db = data / "lynceus.db"
     db.write_text("")
     db.chmod(0o666)
-    (data / "lynceus.db-planted").symlink_to(victim)
+    (data / "lynceus.db-wal").symlink_to(victim)
 
     chowned = core._chown_db_files(db)
 
@@ -88,7 +88,7 @@ def test_a_file_that_vanishes_after_enxio_is_skipped(tmp_path, as_current_user, 
     data.mkdir()
     db = data / "lynceus.db"
     db.write_text("")
-    gone = data / "lynceus.db-sock"
+    gone = data / "lynceus.db-shm"
     gone.write_text("")
     real_open, real_lstat = os.open, os.lstat
 
@@ -105,3 +105,18 @@ def test_a_file_that_vanishes_after_enxio_is_skipped(tmp_path, as_current_user, 
     monkeypatch.setattr(core.os, "open", _open)
     monkeypatch.setattr(core.os, "lstat", _lstat)
     assert core._chown_db_files(db) == [str(db)]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+def test_only_the_database_and_its_own_files_change_owner(tmp_path, as_current_user):
+    """A moved database can share its folder, and the start of its name, with
+    the operator's own files. Its name can hold glob characters too."""
+    db = tmp_path / "mine[1].db"
+    own = [db, *(tmp_path / f"mine[1].db{end}" for end in ("-journal", "-shm", "-wal"))]
+    others = [tmp_path / n for n in ("mine[1].db.bak", "mine[1].db-allow.yaml", "mine1.db")]
+    for path in (*own, *others):
+        path.write_text("")
+        path.chmod(0o666)
+
+    assert sorted(core._chown_db_files(db)) == sorted(map(str, own))
+    assert {stat.S_IMODE(p.stat().st_mode) for p in others} == {0o666}

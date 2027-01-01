@@ -977,6 +977,7 @@ def test_a_home_that_cannot_be_written_with_nothing_installed(open_box):
     ("program", "args", "action"),
     [
         ("systemctl", "is-active", "uninstall"),
+        ("systemctl", "is-active", "install"),
         ("pgrep", "-u", "uninstall"),
         ("readlink", "--", "uninstall"),
         ("id", "-u", "uninstall"),
@@ -1488,3 +1489,71 @@ def test_an_option_in_other_letters_stays_unknown(box, script):
                 env_extra={"BASHOPTS": "nocasematch"})
     assert r.returncode == 2, r.stdout + r.stderr
     assert "Unknown option: --SYSTEM" in r.stderr
+
+
+# ---- running services keep the old code -------------------------------------
+
+_OLD_CODE = "Lynceus is still running with the files from before this install. To restart it:\n"
+
+
+def _services(box, daemon: str, ui: str) -> None:
+    """The state systemctl prints for each service. "" is a call that fails."""
+    _stub(
+        box.bin / "systemctl",
+        f'echo "systemctl $*" >> "{box.calls}"\n'
+        '[[ "$1" == is-active ]] || exit 0\n'
+        f'case "$2" in lynceus.service) state="{daemon}" ;; '
+        f'lynceus-ui.service) state="{ui}" ;; *) state=active ;; esac\n'
+        '[[ -n "$state" ]] && echo "$state"\n'
+        '[[ "$state" == active ]]\n',
+    )
+
+
+def _restarts(box) -> list[str]:
+    return [c for c in box.called() if c.split()[:2] == ["systemctl", "restart"]]
+
+
+@pytest.mark.parametrize(
+    ("daemon", "ui", "units"),
+    [
+        ("active", "active", "lynceus.service lynceus-ui.service"),
+        ("active", "inactive", "lynceus.service"),
+        ("inactive", "active", "lynceus-ui.service"),
+        ("reloading", "failed", "lynceus.service"),
+        # Waiting to restart, so it starts with the new code by itself.
+        ("activating", "active", "lynceus-ui.service"),
+    ],
+)
+def test_an_update_says_which_running_services_need_a_restart(box, daemon, ui, units):
+    _installable(box)
+    _services(box, daemon, ui)
+    r = _install(box)
+    assert r.returncode == 0, r.stdout + r.stderr
+    message = f"{_OLD_CODE}    sudo systemctl restart {units}\n"
+    assert f"System install complete.\n\n{message}\nNext steps:\n" in r.stdout
+    assert _restarts(box) == []
+
+
+@pytest.mark.parametrize("state", ["inactive", "failed", "activating", ""])
+def test_no_restart_message_when_no_service_is_running(box, state):
+    """``""`` is ``is-active`` failing with nothing printed."""
+    _installable(box)
+    _services(box, state, state)
+    r = _install(box)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "System install complete.\n\nNext steps:\n" in r.stdout
+    assert "systemctl restart" not in r.stdout
+    assert "systemctl is-active lynceus.service" in box.called()
+    assert _restarts(box) == []
+
+
+@pytest.mark.parametrize("args", [("--system", "--dry-run"), ("--user",)])
+def test_dry_run_and_user_installs_do_not_ask_about_services(box, args):
+    _installable(box)
+    _services(box, "active", "active")
+    if args == ("--user",):
+        box.user(uid=1000)
+    r = box.run(*args, script=box.install_sh)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _OLD_CODE not in r.stdout
+    assert [c for c in box.called() if c.startswith("systemctl")] == []

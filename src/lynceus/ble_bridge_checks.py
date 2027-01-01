@@ -1,10 +1,10 @@
 """Pre-flight readiness checks for the passive BLE bridge — stdlib-only.
 
-Enabling the bridge has five known ways to produce an install that looks
-healthy and is not. Three are decidable from configuration alone, with no
+Enabling the bridge has several known ways to produce an install that looks
+healthy and is not. Some are decidable from configuration alone, with no
 adapter and no hardware, which is what lets the setup wizard warn an operator
 before they commit and lets the web UI explain a bridge that is switched on
-and contributing nothing. The other two are decidable only from the
+and contributing nothing. The others are decidable only from the
 environment, and live in their own functions so ``check_bridge_readiness``
 stays pure.
 
@@ -13,29 +13,28 @@ The config checks correspond to the enablement gates in ``BACKLOG.md``:
 - ``adapter_contention`` (BLE-G6) — Kismet holds a datasource for the life of
   the daemon, so if it is configured on the bridge's adapter the bridge can
   never open it.
-- ``source_gate`` (BLE-G2) — the poller admits an observation only when one of
-  its ``seen_by_sources`` is in ``kismet_sources``. The bridge stamps
-  ``ble:<adapter>``, which is a synthetic name Kismet's own source list will
-  never contain, so an operator who listed only real adapters silently drops
-  every bridge observation.
 - ``raw_company_id_rule`` (BLE-G1) — a rule matching ``ble_manufacturer_id``
   fires on a whole vendor. The Continuity decoder does not rescue this: that
   rule matches company id, not device class.
 
-The fourth check, ``check_bleak_available`` (BLE-G7), is the one an operator
+There is no check that ``kismet_sources`` names the bridge (BLE-G2). That
+filter runs in ``poll_once``, on what Kismet reports, and the bridge hands its
+observations to ``process_observation`` itself.
+
+``check_bleak_available`` (BLE-G7) is the one an operator
 hits by default rather than by misconfiguration: ``bleak`` is an optional
 extra, so a stock install does not have it and an enabled bridge logs a single
 warning at startup and then captures nothing for the rest of its life. It is
 kept out of ``check_bridge_readiness`` because that function is pure and
 answers from config alone; this one probes the interpreter.
 
-The fifth, ``check_bluez_advertisement_monitor`` (BLE-G8), is the one that
-actually bit. BlueZ only exposes ``AdvertisementMonitorManager1`` when
+``check_bluez_advertisement_monitor`` (BLE-G8) is the one that actually bit.
+BlueZ only exposes ``AdvertisementMonitorManager1`` when
 ``bluetoothd`` runs with experimental features on, and bleak's passive scan
 needs that interface. Measured on a host with BlueZ 5.72 and kernel 7.0.0 —
 both comfortably above the minimums the bridge's own error message quotes —
-with ``bleak`` installed, the adapter free, and the config clean: **every one
-of the four checks above returned green and the bridge still captured
+with ``bleak`` installed, the adapter free, and the config clean: **every
+check above returned green and the bridge still captured
 nothing**, looping "BLE scan failed (passive scanning on Linux requires
 BlueZ >= 5.56 with --experimental enabled...)" forever. The version floors
 were satisfied; the interface was simply absent, because ``Experimental`` was
@@ -69,7 +68,6 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 CHECK_ADAPTER_CONTENTION = "adapter_contention"
-CHECK_SOURCE_GATE = "source_gate"
 CHECK_NO_DECODED_CLASS_CONSUMER = "no_decoded_class_consumer"
 CHECK_RAW_COMPANY_ID_RULE = "raw_company_id_rule"
 CHECK_BLEAK_MISSING = "bleak_missing"
@@ -138,9 +136,8 @@ class BridgeWarning:
 def bridge_source_name(adapter: str) -> str:
     """Provenance the bridge stamps on its observations.
 
-    Single source of truth for the ``ble:<adapter>`` form, which appears both
-    in ``BleBridge._build_observation`` and in the source-gate allowlist an
-    operator has to write by hand.
+    Single source of truth for the ``ble:<adapter>`` form. The bridge stamps
+    it, ``/settings`` shows it, and setup must not take it for a Kismet source.
     """
     return f"ble:{adapter}"
 
@@ -151,8 +148,8 @@ def check_bleak_available() -> BridgeWarning | None:
     ``bleak`` is an optional extra, so the default install does not have it.
     An enabled bridge in that state logs one warning at daemon start and then
     behaves exactly like a working bridge that has heard nothing — which is
-    the failure this module exists to make legible, and the only one of the
-    four that an operator gets without misconfiguring anything.
+    the failure this module exists to make legible, and the only one that an
+    operator gets without misconfiguring anything.
 
     Uses ``find_spec`` rather than an import: the answer is wanted by the web
     UI and the setup wizard, and neither should pull bleak's asyncio and
@@ -278,7 +275,7 @@ def collect_bridge_warnings(
     an operator reading top-down fixes the thing that makes the rest academic:
     with no scan library nothing else matters, and with no
     ``AdvertisementMonitorManager1`` the bridge cannot open an adapter at all,
-    which makes the contention and source-gate findings moot.
+    which makes the contention finding moot.
 
     ⚠️ Spawns a subprocess via ``check_bluez_advertisement_monitor``. Fine for
     the setup wizard and a startup check; cache it on a per-request surface.
@@ -331,28 +328,8 @@ def check_bridge_readiness(
             )
         )
 
-    # An unset source list means no filter at all, so there is no gate to fail.
-    if sources and bridge_source_name(adapter) not in sources:
-        found.append(
-            BridgeWarning(
-                code=CHECK_SOURCE_GATE,
-                summary=(
-                    "kismet_sources is set but does not list "
-                    f"'{bridge_source_name(adapter)}'. The bridge stamps its "
-                    "observations with that name, so every one of them will be "
-                    "dropped by the source filter — it will scan and buffer "
-                    "correctly while contributing nothing."
-                ),
-                remedy=(
-                    f"Add '{bridge_source_name(adapter)}' to kismet_sources, or clear "
-                    "kismet_sources entirely to disable source filtering."
-                ),
-            )
-        )
-
-    # Sits AFTER the two gates that presume the bridge is actually feeding
-    # observations in (adapter_contention, source_gate): with either of those
-    # tripped, no decoded class ever lands, so a "nothing consumes it" warning
+    # Sits AFTER adapter_contention: with that one tripped the bridge feeds
+    # nothing in, no decoded class ever lands, and a "nothing consumes it" warning
     # would be noise the operator cannot act on. Sits BEFORE the noisy-rule
     # warning, because a missing consumer is the more-blocking failure --
     # even after disabling the noisy rule the bridge still alerts on nothing.
