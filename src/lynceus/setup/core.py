@@ -314,7 +314,7 @@ def _chown_db_files(db_path: Path, *, owner: str = "lynceus", group: str = "lync
 
     ⛔ **Through a descriptor opened with O_NOFOLLOW, never by path.** This
     runs as root inside the data directory, which the lynceus user owns, so
-    that user can plant ``lynceus.db-x -> /etc/shadow``. ``is_file``,
+    that user can plant ``lynceus.db-wal -> /etc/shadow``. ``is_file``,
     ``os.chown`` and ``os.chmod`` all follow symlinks and would hand root's
     file to the daemon account. A symlink fails the open (ELOOP) and is
     skipped; anything that is not a regular file is skipped too. Cold review
@@ -332,11 +332,13 @@ def _chown_db_files(db_path: Path, *, owner: str = "lynceus", group: str = "lync
             "Run `sudo ./install.sh --system` first to create the system user/group."
         ) from exc
     chowned: list[str] = []
-    for candidate in sorted(db_path.parent.glob(db_path.name + "*")):
+    # Only what SQLite makes: a backup beside a moved database is the operator's.
+    for suffix in ("", "-journal", "-shm", "-wal"):
+        candidate = db_path.with_name(db_path.name + suffix)
         try:
             fd = os.open(str(candidate), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except OSError as exc:
-            # A symlink (ELOOP), a file gone since the glob (ENOENT) or a
+            # A symlink (ELOOP), a file that is not there (ENOENT) or a
             # socket (ENXIO) is skipped. Anything else is a real failure: the
             # DB would stay root-owned, so it must not read as success.
             if exc.errno in (errno.ELOOP, errno.ENOENT):
@@ -530,6 +532,8 @@ def _yaml_str(value: str) -> str:
     if value is None:
         return "null"
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    # YAML reads a line break inside quotes as a space.
+    escaped = "".join(c if c.isprintable() else f"\\U{ord(c):08x}" for c in escaped)
     return f'"{escaped}"'
 
 
@@ -928,6 +932,41 @@ def render_carried_forward_block(preserved: dict) -> str:
         "# forward verbatim rather than reverting them to defaults. Edit freely.\n"
         + body
     )
+
+
+def _stored_text(target: Path, key: str) -> str | None:
+    """The path setting ``key`` as the existing file writes it, or None if unusable."""
+    try:
+        value = _existing_mapping(target)[0].get(key)
+        # Config takes a blank or a NUL, and neither names a file.
+        if not isinstance(value, str) or not value.strip() or "\0" in value:
+            return None
+        Config(**{key: value})
+    except (OSError, ValueError):  # a ValidationError is a ValueError
+        return None
+    return value
+
+
+def stored_path(target: Path, key: str, default: Path) -> Path:
+    """The operator's path for ``key`` in the existing config, else ``default``.
+
+    Setup keeps a path the operator moved. Writing the default back gave them a
+    new empty allowlist or database.
+    """
+    value = _stored_text(target, key)
+    return default if value is None else Path(value)
+
+
+def _relative_path_note(written: dict[str, str]) -> str | None:
+    keys = [key for key, value in written.items() if not os.path.isabs(value)]
+    if not keys:
+        return None
+    subject = (
+        f"{keys[0]} is a relative path, so it depends"
+        if len(keys) == 1
+        else f"{' and '.join(keys)} are relative paths, so they depend"
+    )
+    return f"{subject} on the folder a program is started in. A full path is safer."
 
 
 def scaffold_severity_overrides(path: Path) -> bool:
@@ -1721,31 +1760,39 @@ def apply_config(
     # local-known devices without first hand-editing lynceus.yaml).
     # Pre-v0.7.6 this field was None on every fresh install and the
     # dashboard read "No allowlist_path configured" indefinitely.
+    stored_allow = _stored_text(target_path, "allowlist_path")
+    if stored_allow is not None and Path(stored_allow) != allowlist_path:
+        stored_allow = None  # the caller chose another file
     content = (
         content
         + "\n# --- Allowlist ---\n"
         + "# Path to allowlist.yaml — local-known devices that should\n"
         + "# not raise alerts. Edits take effect on daemon restart.\n"
-        + f"allowlist_path: {_yaml_str(str(allowlist_path))}\n"
+        + f"allowlist_path: {_yaml_str(stored_allow or str(allowlist_path))}\n"
     )
     # Persist the canonical XDG/FHS database path so the daemon opens
     # the same SQLite file the wizard just imported the watchlist into.
     # Pre-Tier-3 the wizard never wrote db_path: into lynceus.yaml; the
     # daemon fell through to Config's "lynceus.db" default — a
     # CWD-relative path — and opened a different file than apply_config
-    # imported into (paths.default_db_path(scope)). On real hardware the
-    # watchlist appeared empty to the live process despite the import
-    # succeeding. Writing db_path: explicitly closes the gap on every
-    # fresh install; load_config back-fills legacy yamls without the
-    # field for backward compat.
-    scope_db_path = paths.default_db_path(scope)
+    # imported into. On real hardware the watchlist appeared empty to the
+    # live process despite the import succeeding. Writing db_path: explicitly
+    # closes the gap on every fresh install; load_config back-fills legacy
+    # yamls without the field for backward compat.
+    # A path the operator already has is kept, and written as they wrote it.
+    stored_db = _stored_text(target_path, "db_path")
+    db_path = stored_path(target_path, "db_path", paths.default_db_path(scope))
+    # Looked at before anything below makes a folder there.
+    db_folder_missing = db_path != paths.default_db_path(scope) and not os.path.isdir(
+        db_path.parent
+    )
     content = (
         content
         + "\n# --- Database ---\n"
         + "# Path to the SQLite database the daemon polls into and the\n"
         + "# UI reads from. Defaults to the XDG/FHS data path for the\n"
         + "# install scope; edit only if you have a reason to relocate.\n"
-        + f"db_path: {_yaml_str(str(scope_db_path))}\n"
+        + f"db_path: {_yaml_str(stored_db or str(db_path))}\n"
     )
     # Carry forward whatever the operator set that the wizard does not ask
     # about. Must be computed BEFORE write_config — that call is the atomic
@@ -1786,6 +1833,8 @@ def apply_config(
     write_config(target_path, content)
     if scope == "system":
         _apply_system_perms_to_file(target_path)
+    kept = {"db_path": stored_db, "allowlist_path": stored_allow}
+    relative_note = _relative_path_note({k: v for k, v in kept.items() if v is not None})
     # ⚠️ A previous config we could not read is reported as a WARNING, not
     # swallowed. "ok" here would tell the operator their settings were handled
     # when the truth is that we do not know what they were — and the file has
@@ -1793,7 +1842,11 @@ def apply_config(
     _emit(
         ApplyStep(
             name="write_config",
-            status="warning" if (preserve_error or dropped_keys or token_left_behind) else "ok",
+            status=(
+                "warning"
+                if (preserve_error or dropped_keys or token_left_behind or relative_note)
+                else "ok"
+            ),
             message=(
                 f"Config written to {target_path}. The previous config could not "
                 f"be read ({preserve_error}), so its settings were NOT carried "
@@ -1817,6 +1870,7 @@ def apply_config(
                         else ""
                     )
                     + (f". {TOKEN_LEFT_BEHIND}" if token_left_behind else "")
+                    + (f". {relative_note}" if relative_note else "")
                 )
             ),
             detail={
@@ -1826,6 +1880,7 @@ def apply_config(
                 "token_left_behind": token_left_behind,
                 "carry_forward_error": preserve_error,
                 "backup_path": str(backup_path) if backup_path else None,
+                **({"relative_path_note": relative_note} if relative_note else {}),
             },
         )
     )
@@ -1858,18 +1913,28 @@ def apply_config(
     # commented YAML at the allowlist_path if the operator doesn't
     # already have one, so the dashboard's /allowlist page reads a
     # real (empty) allowlist instead of "No allowlist_path configured."
-    allowlist_created = scaffold_allowlist(allowlist_path)
-    if scope == "system":
+    # A moved allowlist is the operator's file, so setup never creates or
+    # changes it.
+    moved = stored_allow is not None and allowlist_path != paths.default_allowlist_path(scope)
+    allowlist_created = False if moved else scaffold_allowlist(allowlist_path)
+    if scope == "system" and not moved:
         _apply_system_perms_to_file(allowlist_path)
+    missing = moved and not os.path.isfile(allowlist_path)
+    if missing:
+        allowlist_message = (
+            f"Allowlist {allowlist_path} is not there. Setup did not create it, "
+            "and the path stays in the config. Lynceus will not start while the "
+            "file is missing."
+        )
+    elif allowlist_created:
+        allowlist_message = f"Scaffolded {allowlist_path}"
+    else:
+        allowlist_message = f"Kept existing {allowlist_path}"
     _emit(
         ApplyStep(
             name="scaffold_allowlist",
-            status="ok",
-            message=(
-                f"Scaffolded {allowlist_path}"
-                if allowlist_created
-                else f"Kept existing {allowlist_path}"
-            ),
+            status="warning" if missing else "ok",
+            message=allowlist_message,
             detail={
                 "path": str(allowlist_path),
                 "scaffolded": allowlist_created,
@@ -1929,9 +1994,24 @@ def apply_config(
     # bool gates the auto-bundled-import path. The CLI wizard frontend
     # still relies on this default so its existing test surface keeps
     # passing.
-    db_path = paths.default_db_path(scope)
     bundled_ok = False
-    if argus_choice is not None:
+    # The importer would create a missing folder, so it is not run for a moved
+    # database without one. An unmounted disk must not get an empty database.
+    wants_import = argus_choice.mode != "skip" if argus_choice else run_bundled_import
+    if wants_import and db_folder_missing:
+        _emit(
+            ApplyStep(
+                name="import_bundled_watchlist",
+                status="failed",
+                message=(
+                    f"The database folder {db_path.parent} does not exist, so nothing "
+                    "was imported. Mount the disk or create the folder, then run "
+                    "setup again"
+                ),
+                detail={"db_path": str(db_path)},
+            )
+        )
+    elif argus_choice is not None:
         bundled_ok = _emit_argus_choice_step(
             choice=argus_choice,
             db_path=db_path,

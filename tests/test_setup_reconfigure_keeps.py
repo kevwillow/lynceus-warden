@@ -15,7 +15,7 @@ from lynceus import paths
 from lynceus.cli import setup as wiz
 from lynceus.config import Config, load_config
 from lynceus.setup import core
-from lynceus.setup.web import review, steps_capture, steps_kismet
+from lynceus.setup.web import review, steps_capture, steps_kismet, steps_severity_rules
 from lynceus.setup.web.app import create_wizard_app
 
 TOKEN = "t" * 40
@@ -361,15 +361,16 @@ class _Web:
         assert answer.status_code == 303, answer.text
         return answer.headers["location"]
 
-    def apply(self) -> None:
+    def apply(self):
         session = self.app.state.session_store.get(TOKEN)
         config, severity, allowlist, rules, argus = review._resolve_apply_args(
             session,
             scope="user",
+            target_path=self.target,
             previous_heartbeat=core._previous_heartbeat_enabled(self.target),
         )
         self.pages.append(self.client.get("/review").text)
-        core.apply_config(
+        return core.apply_config(
             config,
             scope="user",
             target_path=self.target,
@@ -381,13 +382,13 @@ class _Web:
         )
 
 
-def _walk(web: _Web, typed: dict[int, dict] | None = None) -> None:
+def _walk(web: _Web, typed: dict[int, dict] | None = None):
     step = 1
     while step <= 12:
         where = web.next(step, **(typed or {}).get(step, {}))
         assert where.startswith(("/step/", "/review")), where
         step = int(where.rsplit("/", 1)[1]) if where.startswith("/step/") else 99
-    web.apply()
+    return web.apply()
 
 
 @pytest.mark.parametrize(
@@ -495,3 +496,308 @@ def test_defaults_are_the_models(home):
     assert (problem, rejected) == (None, [])
     assert stored["kismet_url"] == Config().kismet_url
     assert stored["min_rssi"] is None and stored["kismet_sources"] is None
+
+
+# ---- the paths the operator already has ------------------------------------
+
+ALLOWED = "- pattern: aa:bb:cc:dd:ee:ff\n  pattern_type: mac\n"
+
+
+@pytest.fixture
+def imports(monkeypatch):
+    """The database each bundled import was pointed at."""
+    seen: list[str] = []
+
+    def fake(db_path, override_file):
+        seen.append(db_path)
+        return True, "stubbed"
+
+    monkeypatch.setattr(wiz, "import_bundled_watchlist", fake)
+    return seen
+
+
+@pytest.fixture
+def counted(monkeypatch):
+    """The database each row count for the alerting questions read."""
+    seen: list[str] = []
+
+    def fake(db_path):
+        seen.append(db_path)
+        return {}
+
+    monkeypatch.setattr(wiz, "count_watchlist_by_pattern_type", fake)
+    monkeypatch.setattr(steps_severity_rules, "count_watchlist_by_pattern_type", fake)
+    return seen
+
+
+def _moved(tmp_path: Path) -> tuple[Path, Path]:
+    """A database and an allowlist the operator has moved."""
+    (tmp_path / "moved").mkdir()
+    db, allow = tmp_path / "moved" / "mine.db", tmp_path / "moved" / "allow.yaml"
+    allow.write_text(ALLOWED, encoding="utf-8")
+    return db, allow
+
+
+def _written(target: Path) -> dict:
+    return yaml.safe_load(target.read_text(encoding="utf-8"))
+
+
+def _web_apply(target: Path, argus: str = "bundled"):
+    web = _Web(target)
+    web.app.state.session_store.get_or_create(TOKEN)
+    return web, _walk(web, {12: {"argus_mode": argus}})
+
+
+def _step(report, name: str):
+    [step] = [s for s in report.steps if s.name == name]
+    return step
+
+
+def test_cli_keeps_the_moved_database_and_allowlist(home, kismet, imports, counted):
+    db, allow = _moved(home)
+    target = _write(home, _settings(home, db_path=str(db), allowlist_path=str(allow)))
+    rc, _ = _cli(target, {"Enable Argus-backed alerting": "y"})
+    assert rc == 0
+    assert _written(target)["db_path"] == str(db)
+    assert _written(target)["allowlist_path"] == str(allow)
+    assert imports == [str(db)]
+    assert counted == [str(db)]
+    assert allow.read_text(encoding="utf-8") == ALLOWED
+    assert not paths.default_allowlist_path("user").exists()
+
+
+def test_web_keeps_the_moved_database_and_allowlist(home, kismet, imports, counted):
+    db, allow = _moved(home)
+    target = _write(home, _settings(home, db_path=str(db), allowlist_path=str(allow)))
+    _, report = _web_apply(target)
+    assert _written(target)["db_path"] == str(db)
+    assert _written(target)["allowlist_path"] == str(allow)
+    assert imports == [str(db)]
+    assert counted and set(counted) == {str(db)}
+    assert allow.read_text(encoding="utf-8") == ALLOWED
+    assert not paths.default_allowlist_path("user").exists()
+    assert "relative" not in _step(report, "write_config").message
+    assert "relative_path_note" not in _step(report, "write_config").detail
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        None,
+        "location_id: home\n",
+        "db_path:\n",
+        'db_path: ""\n',
+        'db_path: "  "\n',
+        "db_path: 7\n",
+        "db_path: [a]\n",
+        'db_path: "a\\0b"\n',
+        "db_path: /x\nbroken: [\n",
+        "- db_path\n",
+    ],
+    ids=["no-file", "no-key", "null", "empty", "blank", "int", "list", "nul", "broken", "list-doc"],
+)
+def test_an_unusable_stored_path_gives_the_default(tmp_path, text):
+    target = tmp_path / "lynceus.yaml"
+    if text is not None:
+        target.write_text(text, encoding="utf-8")
+    assert core.stored_path(target, "db_path", tmp_path / "default.db") == tmp_path / "default.db"
+
+
+RELATIVE = {"db_path": "./mine.db", "allowlist_path": "lists/allow.yaml"}
+
+
+def _relative(home: Path, monkeypatch) -> Path:
+    (home / "run" / "lists").mkdir(parents=True)
+    monkeypatch.chdir(home / "run")
+    return _write(home, _settings(home, **RELATIVE))
+
+
+def test_cli_keeps_relative_paths_and_says_so(home, kismet, imports, monkeypatch, capsys):
+    target = _relative(home, monkeypatch)
+    rc, _ = _cli(target)
+    assert rc == 0
+    assert {k: _written(target)[k] for k in RELATIVE} == RELATIVE
+    [line] = [ln for ln in capsys.readouterr().out.splitlines() if "relative path" in ln]
+    assert "db_path" in line and "allowlist_path" in line and "full path" in line
+
+
+def test_web_keeps_relative_paths_and_says_so(home, kismet, imports, monkeypatch):
+    target = _relative(home, monkeypatch)
+    _, report = _web_apply(target)
+    assert {k: _written(target)[k] for k in RELATIVE} == RELATIVE
+    step = _step(report, "write_config")
+    assert step.status == "warning"
+    assert step.detail["relative_path_note"] in step.message
+    assert "db_path and allowlist_path are relative paths" in step.message
+
+
+def test_cli_says_nothing_about_absolute_paths(home, kismet, capsys):
+    rc, _ = _cli(_write(home, _settings(home)))
+    assert rc == 0
+    assert "relative path" not in capsys.readouterr().out
+
+
+def _unmounted(home: Path) -> tuple[Path, Path]:
+    folder = home / "unmounted" / "lynceus"
+    return folder / "mine.db", folder / "allow.yaml"
+
+
+def test_cli_makes_no_folder_for_a_missing_disk(home, kismet, imports, capsys):
+    db, allow = _unmounted(home)
+    target = _write(home, _settings(home, db_path=str(db), allowlist_path=str(allow)))
+    rc, _ = _cli(target)
+    assert rc == 0
+    assert not (home / "unmounted").exists()
+    assert imports == []
+    assert _written(target)["db_path"] == str(db)
+    assert _written(target)["allowlist_path"] == str(allow)
+    out = capsys.readouterr().out
+    assert "Bundled threat-data import failed" in out and str(db.parent) in out
+    assert str(allow) in out and "did not create it" in out
+
+
+@pytest.mark.parametrize("argus", ["bundled", "github"])
+def test_web_makes_no_folder_for_a_missing_disk(home, kismet, imports, monkeypatch, argus):
+    monkeypatch.setattr(core, "_run_import_argus_subprocess", lambda *a, **k: pytest.fail("ran"))
+    db, allow = _unmounted(home)
+    target = _write(home, _settings(home, db_path=str(db), allowlist_path=str(allow)))
+    _, report = _web_apply(target, argus)
+    assert not (home / "unmounted").exists()
+    assert imports == []
+    assert _written(target)["db_path"] == str(db)
+    assert _step(report, "import_bundled_watchlist").status == "failed"
+    assert str(db.parent) in _step(report, "import_bundled_watchlist").message
+    step = _step(report, "scaffold_allowlist")
+    assert step.status == "warning" and str(allow) in step.message
+
+
+def test_a_severity_file_on_the_missing_disk_does_not_hide_that(home, kismet, imports):
+    """Setup makes the folder of the severity file. Looking for the database
+    folder after that would find it."""
+    db, allow = _unmounted(home)
+    severity = db.parent / "severity.yaml"
+    settings = _settings(
+        home, db_path=str(db), allowlist_path=str(allow), severity_overrides_path=str(severity)
+    )
+    rc, _ = _cli(_write(home, settings))
+    assert rc == 0
+    assert imports == []
+
+
+def test_refresh_commands_name_a_moved_database(home, kismet, imports, capsys):
+    db, allow = _moved(home)
+    db = db.with_name("my data.db")
+    rc, _ = _cli(_write(home, _settings(home, db_path=str(db), allowlist_path=str(allow))))
+    assert rc == 0
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if "lynceus-import-argus --" in ln]
+    assert len(lines) == 2
+    assert all(f"--db '{db}'" in ln for ln in lines)
+
+
+def test_refresh_commands_stay_short_for_the_default_database(home, kismet, imports, capsys):
+    rc, _ = _cli(_write(home, _settings(home)))
+    assert rc == 0
+    assert "--db" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", ["a\nb.db", "a\tb.db", "a\x85b.db", 'a"b\\c.db', "é 🛰.db"])
+def test_a_path_is_written_as_the_same_path(home, kismet, imports, name):
+    db, allow = _moved(home)
+    db = db.with_name(name)
+    target = _write(home, _settings(home, db_path=str(db), allowlist_path=str(allow)))
+    assert _cli(target)[0] == 0
+    assert _written(target)["db_path"] == str(db)
+    assert imports == [str(db)]
+
+
+def test_web_preview_shows_the_paths_apply_keeps(home, kismet):
+    db, allow = _moved(home)
+    web = _Web(_write(home, _settings(home, db_path=str(db), allowlist_path=str(allow))))
+    web.app.state.session_store.get_or_create(TOKEN)
+    config = web.client.get(f"/apply-preview.json?token={TOKEN}").json()["config"]
+    assert (config["db_path"], config["allowlist_path"]) == (str(db), str(allow))
+
+
+def _apply_moved(home: Path, allow: Path, scope: str = "user"):
+    """``apply_config`` as the wizards call it for a config that names ``allow``."""
+    target = _write(home, _settings(home, allowlist_path=str(allow)))
+    return core.apply_config(
+        load_config(str(target)),
+        scope=scope,
+        target_path=target,
+        severity_overrides_path=home / "mine.yaml",
+        allowlist_path=core.stored_path(
+            target, "allowlist_path", paths.default_allowlist_path(scope)
+        ),
+        enabled_rule_types=None,
+        run_bundled_import=False,
+    )
+
+
+@pytest.mark.parametrize("there", ["nothing", "a folder"])
+def test_a_moved_allowlist_is_never_created(home, there):
+    allow = home / "moved-allow.yaml"
+    if there == "a folder":
+        allow.mkdir()
+    step = _step(_apply_moved(home, allow), "scaffold_allowlist")
+    assert not allow.is_file()
+    assert step.status == "warning"
+    assert step.message == (
+        f"Allowlist {allow} is not there. Setup did not create it, and the path "
+        "stays in the config. Lynceus will not start while the file is missing."
+    )
+
+
+@pytest.fixture
+def system(home, monkeypatch):
+    """``--system`` with every default path in the temporary folder.
+
+    Returns the files handed to ``_apply_system_perms_to_file``. The stand-in
+    changes the mode the way the real one does, following a link.
+    """
+    root = home / "system"
+    (root / "etc").mkdir(parents=True)
+    for name, place in (
+        ("default_allowlist_path", root / "etc" / "allowlist.yaml"),
+        ("default_db_path", root / "lib" / "lynceus.db"),
+        ("default_data_dir", root / "lib"),
+        ("default_log_dir", root / "log"),
+    ):
+        monkeypatch.setattr(paths, name, lambda scope, place=place: place)
+    changed: list[Path] = []
+
+    def perms(path, **kwargs):
+        changed.append(Path(path))
+        Path(path).chmod(0o640)
+
+    monkeypatch.setattr(core, "_apply_system_perms_to_file", perms)
+    monkeypatch.setattr(core, "_apply_system_perms_to_dir", lambda *a, **k: None)
+    return changed
+
+
+@pytest.mark.parametrize("kind", ["file", "link", "missing"])
+def test_system_setup_does_not_change_a_moved_allowlist(home, system, kind):
+    victim = home / "victim"
+    victim.write_text("secret", encoding="utf-8")
+    victim.chmod(0o604)
+    allow = home / "moved-allow.yaml"
+    if kind == "file":
+        allow = victim
+    elif kind == "link":
+        allow.symlink_to(victim)
+    step = _step(_apply_moved(home, allow, "system"), "scaffold_allowlist")
+    assert allow not in system and system, "only the moved allowlist is left alone"
+    assert victim.read_text(encoding="utf-8") == "secret"
+    assert victim.stat().st_mode & 0o777 == 0o604
+    assert step.status == ("warning" if kind == "missing" else "ok")
+    if kind != "missing":
+        assert step.message == f"Kept existing {allow}"
+    else:
+        assert not allow.exists()
+
+
+def test_system_setup_still_owns_the_default_allowlist(home, system):
+    allow = paths.default_allowlist_path("system")
+    step = _step(_apply_moved(home, allow, "system"), "scaffold_allowlist")
+    assert allow in system
+    assert step.message == f"Scaffolded {allow}"

@@ -26,6 +26,9 @@ at all — the only tracked mention is a config-validation test for
 
 from __future__ import annotations
 
+import logging
+from types import SimpleNamespace
+
 import pytest
 
 from lynceus.allowlist import Allowlist
@@ -33,6 +36,7 @@ from lynceus.bridges.ble import BleBridge, _BufferEntry
 from lynceus.config import Config
 from lynceus.db import Database
 from lynceus.notify import RecordingNotifier
+from lynceus.poller import Poller
 from lynceus.rules import Rule, Ruleset
 
 _MAC = "c0:ff:ee:00:11:22"
@@ -112,6 +116,33 @@ def test_a_buffered_advert_reaches_device_sighting_alert_and_notifier(bridge):
     severity, title, _message = notifier.calls[0]
     assert severity == "high"
     assert "HIGH" in title
+
+
+def test_kismet_sources_does_not_filter_the_bridge(bridge):
+    """The list names Kismet's sources. The bridge is not one of them, so a
+    list without it must not cost a sighting or an alert."""
+    b, db, notifier = bridge
+    b.config = b.config.model_copy(update={"kismet_sources": ["my_wifi"]})
+    _buffer_one(b)
+
+    assert b._flush(_NOW) == 1
+    assert _MAC in {d["mac"] for d in db.list_devices()}
+    assert db.list_alerts() and notifier.calls
+
+
+def test_startup_does_not_call_the_bridge_a_missing_source(caplog):
+    """Setup used to ask for the bridge's name in kismet_sources. Kismet never
+    lists it, and nothing from the bridge is dropped."""
+    poller = SimpleNamespace(
+        config=Config(ble_bridge={"adapter": "hci3"}),
+        client=SimpleNamespace(list_sources=lambda: [{"name": "my_wifi"}]),
+        _source_allowlist=frozenset({"my_wifi", "gone_wifi", "ble:hci3"}),
+    )
+    with caplog.at_level(logging.WARNING):
+        Poller._warn_absent_allowlisted_sources(poller)
+    [record] = caplog.records
+    assert "gone_wifi" in record.getMessage()
+    assert "ble:hci3" not in record.getMessage()
 
 
 def test_the_device_is_stored_as_ble_not_wifi(bridge):
