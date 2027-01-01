@@ -45,6 +45,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A `--system` update builds a new venv when the old one still belongs to the
+  service account**, as on an install made with 1.5.1 or older and not updated
+  since, or when another account can write to it. Modules you added to it by hand
+  have to be installed again.
+- `install.sh` no longer picks up Python files from the folder it is started in.
 - **One taken `argus_record_id` no longer stops a seed run.**
   `lynceus-seed-watchlist` skips that entry with a warning naming the row that
   has the id, saves the rest, and exits 1.

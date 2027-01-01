@@ -4,12 +4,14 @@ without root. Everything runs in the throwaway root of ``test_install_sh``.
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import os
 import re
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -18,7 +20,13 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_install_sh import REPO_ROOT, _quoted, _Sandbox, _stub
+from tests.test_install_sh import (
+    REPO_ROOT,
+    _quoted,
+    _Sandbox,
+    _stub,
+    _usual_umask,  # noqa: F401  (autouse, so importing it is enough)
+)
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="install.sh is Linux-only")
 
@@ -38,19 +46,32 @@ _WHOLE = (
 )
 
 
+def _python(box: _Sandbox, build: str, first: str = "") -> None:
+    """A python3 that runs the real one for ``-c``, passes the venv check and
+    makes a venv with ``build``. A call without -I is refused."""
+    _stub(
+        box.bin / "python3",
+        '[[ "$1" == -I ]] || exit 97\n'
+        f"{first}"
+        f'[[ "$2" != -c ]] || exec "{sys.executable}" "$@"\n'
+        '[[ "$4" != --help ]] || exit 0\n'
+        'venv="${@: -1}"\nmkdir -p "$venv/bin"\necho new > "$venv/built"\n'
+        f"{build}",
+    )
+
+
 def _installable(box: _Sandbox, pause: str = "0") -> _Sandbox:
     """Stand-ins so that a real ``--system`` install runs in the sandbox."""
     shutil.copytree(REPO_ROOT / "systemd", box.install_sh.parent / "systemd")
-    _stub(
-        box.bin / "python3",
-        '[[ "$1" == -c || "$3" == --help ]] && exit 0\n'
+    _python(
+        box,
         f"sleep {pause}\n"
-        'venv="${@: -1}"\nmkdir -p "$venv/bin"\n'
         "printf '#!/usr/bin/env bash\\n[[ \"$1\" != show ]]\\n' > \"$venv/bin/pip\"\n"
         'chmod 0755 "$venv/bin/pip"\n',
     )
     _stub(box.bin / "chown", f'echo "chown $*" >> "{box.calls}"\n')
     _stub(box.bin / "useradd", "")
+    _stub(box.bin / "sync", f'echo "sync" >> "{box.calls}"\n')  # not the real disks
     return box
 
 
@@ -475,7 +496,7 @@ def test_a_dry_run_install_says_it_cannot_see_the_venv(closed_prefix):
     assert known in r.stdout
     assert "A real run reuses a venv that is there" in r.stdout
     assert "if it has bin/pip" in r.stdout
-    assert "Otherwise it rebuilds the venv:\nDRY-RUN: python3 -m venv " in r.stdout
+    assert "Otherwise it rebuilds the venv:\nDRY-RUN: python3 -I -m venv " in r.stdout
     assert "Installing fresh" not in r.stdout
     assert "Creating venv" not in r.stdout
 
@@ -1557,3 +1578,673 @@ def test_dry_run_and_user_installs_do_not_ask_about_services(box, args):
     assert r.returncode == 0, r.stdout + r.stderr
     assert _OLD_CODE not in r.stdout
     assert [c for c in box.called() if c.startswith("systemctl")] == []
+
+
+# ---- a venv that is not root's is built again ------------------------------
+#
+# Up to 1.5.1 a --system install gave /opt/lynceus to the service account, so
+# root must not run anything from a venv it left behind. Without root a test
+# gets that state with box.nothing_is_roots().
+
+_VENV = "opt/lynceus/.venv"
+_OLD = "opt/lynceus/.venv.being-replaced"
+_TRASH = "opt/lynceus/.venv.replaced"
+_BACK = "The update did not finish. The old venv is back at"
+
+
+def _old_venv(box, new_pip: str = "") -> Path:
+    """An installed venv whose pip leaves a mark when it is run. The venv built
+    after it has a pip that runs ``new_pip`` first."""
+    _installable(box)
+    pip = box.tmp / "new-pip"
+    _new_pip(box, new_pip)
+    _python(box, f'cp "{pip}" "$venv/bin/pip"\n')
+    venv = box.root / _VENV
+    box.file(f"{_VENV}/lib/by-hand.py")
+    box.file(f"{_VENV}/pyvenv.cfg", "old")
+    (venv / "bin").mkdir()
+    _stub(venv / "bin/pip", f'echo "$*" >> "{box.tmp}/old-pip-ran"\n[[ "$1" != show ]]\n')
+    (venv / "lib64").symlink_to("lib")
+    return venv
+
+
+def _new_pip(box, body: str = "") -> None:
+    _stub(box.tmp / "new-pip", f'{body}\n[[ "$1" != show ]]\n')
+
+
+def _tree(folder: Path) -> list:
+    return sorted(
+        (str(p.relative_to(folder)), p.lstat().st_uid, p.lstat().st_mode,
+         p.read_bytes() if p.is_file() and not p.is_symlink() else None)
+        for p in folder.rglob("*")
+    )
+
+
+def _real_chown(box) -> None:
+    """For a test that runs as root: owners do change. The machine need not
+    have a lynceus account, so those two calls are left out."""
+    _stub(
+        box.bin / "chown",
+        'for a in "$@"; do [[ "$a" != *:lynceus ]] || exit 0; done\n'
+        f'exec {shutil.which("chown")} "$@"\n',
+    )
+
+
+def _assert_rebuilt(box, r) -> None:
+    assert r.returncode == 0, r.stdout + r.stderr
+    venv = box.root / _VENV
+    assert (venv / "bin/pip").exists()
+    assert not (venv / "lib/by-hand.py").exists()
+    assert not (box.tmp / "old-pip-ran").exists()
+    assert not box.exists(_OLD) and not box.exists(_TRASH)
+    assert _AGAIN in r.stdout
+
+
+@_needs_root
+@pytest.mark.parametrize(
+    "foreign", ["everything", "one file", "the top folder", "a link"]
+)
+def test_a_venv_with_anything_not_roots_is_built_again(box, foreign):
+    venv = _old_venv(box)
+    _real_chown(box)
+    prefix = venv.parent
+    if foreign == "everything":
+        _give(prefix)
+    else:
+        path = {"one file": venv / "lib/by-hand.py", "the top folder": venv,
+                "a link": venv / "lib64"}[foreign]
+        os.lchown(path, _ACCOUNT, _ACCOUNT)
+    r = _install(box)
+    _assert_rebuilt(box, r)
+    assert prefix.stat().st_uid == 0
+
+
+@_needs_root
+def test_only_a_foreign_prefix_is_taken_back_and_its_venv_reused(box):
+    venv = _old_venv(box)
+    _real_chown(box)
+    os.chown(venv.parent, _ACCOUNT, _ACCOUNT)
+    venv.parent.chmod(0o777)
+    r = _install(box)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"Reusing existing venv at {venv}" in r.stdout
+    assert venv.parent.stat().st_uid == 0 and stat.S_IMODE(venv.parent.stat().st_mode) == 0o755
+
+
+def test_a_venv_that_is_all_roots_is_reused(box):
+    venv = _old_venv(box)
+    r = _install(box)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"Reusing existing venv at {venv}" in r.stdout
+    assert (box.tmp / "old-pip-ran").exists() and (venv / "lib/by-hand.py").exists()
+    assert not box.exists(_OLD) and not box.exists(_TRASH)
+
+
+def test_the_prefix_is_closed_before_the_old_venv_is_moved(box):
+    venv = _old_venv(box)
+    box.nothing_is_roots()
+    venv.parent.chmod(0o777)
+    _stub(
+        box.bin / "mv",
+        f'echo "mv $(stat -c %a "{venv.parent}")" >> "{box.calls}"\n'
+        f'exec {shutil.which("mv")} "$@"\n',
+    )
+    _assert_rebuilt(box, _install(box))
+    calls = box.called()
+    assert calls.index(f"chown root:root {venv.parent}") < calls.index("mv 755")
+    assert "mv 777" not in calls
+
+
+@pytest.mark.parametrize(
+    ("stop", "code"),
+    [("exit 1", 1), ('kill -TERM "$PPID"', 143), ('kill -INT "$PPID"', 130),
+     ('kill -HUP "$PPID"', 129), ('kill -PIPE "$PPID"', 141)],
+    ids=["pip fails", "TERM", "INT", "HUP", "PIPE"],
+)
+def test_a_stopped_rebuild_puts_the_old_venv_back(box, stop, code):
+    venv = _old_venv(box, f'[[ "$1" != install ]] || {{ {stop}; }}')
+    box.nothing_is_roots()
+    before = _tree(venv)
+    r = _install(box)
+    assert r.returncode == code, r.stdout + r.stderr
+    assert _BACK in r.stderr
+    assert _tree(venv) == before
+    assert not box.exists(_OLD) and not box.exists(_TRASH)
+    assert not (box.tmp / "old-pip-ran").exists()
+    assert not box.exists("usr/local/bin/lynceus")
+
+
+@pytest.mark.parametrize("then", ["succeeds", "fails"])
+def test_the_run_after_a_killed_rebuild_ends_well(box, then):
+    venv = _old_venv(box, 'kill -KILL "$PPID"')
+    box.nothing_is_roots()
+    before = _tree(venv)
+    assert _install(box).returncode != 0
+    assert _tree(box.root / _OLD) == before  # nothing ran to put it back
+    assert (venv / "bin/pip").exists()
+    if then == "succeeds":
+        _new_pip(box)
+        _assert_rebuilt(box, _install(box))
+    else:
+        _new_pip(box, "exit 1")
+        r = _install(box)
+        assert r.returncode != 0
+        assert _tree(venv) == before  # the old one, not the unfinished one
+        assert not box.exists(_OLD)
+
+
+def test_a_killed_run_between_the_move_and_the_build_is_picked_up(box):
+    venv = _old_venv(box, "exit 1")
+    box.nothing_is_roots()
+    before = _tree(venv)
+    venv.rename(box.root / _OLD)
+    box.file(f"{_TRASH}/left")
+    assert _install(box).returncode != 0
+    assert _tree(venv) == before
+    assert not box.exists(_OLD) and not box.exists(_TRASH)
+
+
+@pytest.mark.parametrize("dry", [[], ["--dry-run"]], ids=["", "dry"])
+@pytest.mark.parametrize("linked", ["venv", "prefix"])
+def test_a_link_to_what_is_not_roots_stops_before_any_change(box, linked, dry):
+    _installable(box).nothing_is_roots()
+    real = box.tmp / "real"
+    real.mkdir()
+    venv = _linked_venv(box, linked, real)
+    (venv / "bin").mkdir(parents=True)
+    _stub(venv / "bin/pip", f'echo "$*" >> "{box.tmp}/old-pip-ran"\n')
+    before = box.snapshot()
+    r = _install(box, *dry)
+    said = r.stdout if dry else r.stderr
+    link = box.root / "opt/lynceus" / (".venv" if linked == "venv" else "")
+    assert r.returncode == (0 if dry else 1), r.stdout + r.stderr
+    assert f"Remove the link {str(link).rstrip('/')}, then run this again." in said
+    assert box.snapshot() == before
+    assert not box.called()
+    assert not (box.tmp / "old-pip-ran").exists()
+    if dry:
+        assert r.stdout.endswith("A real run stops here.\n"), r.stdout
+
+
+@pytest.mark.parametrize("before", [True, False], ids=["swapped", "new"])
+def test_a_link_made_just_before_the_prefix_is_closed_is_not_followed(box, before):
+    """The account can write to the prefix until root has taken it back."""
+    _installable(box).nothing_is_roots()
+    real = box.tmp / "real"
+    (real / "bin").mkdir(parents=True)
+    _stub(real / "bin/pip", f'echo "$*" >> "{box.tmp}/old-pip-ran"\n[[ "$1" != show ]]\n')
+    venv = box.root / _VENV
+    if before:
+        box.file(f"{_VENV}/bin/pip").chmod(0o755)
+    else:
+        venv.parent.mkdir()
+    _stub(
+        box.bin / "chown",
+        f'if [[ "$*" == "root:root {venv.parent}" && ! -L "{venv}" ]]; then\n'
+        f'    [[ ! -e "{venv}" ]] || {shutil.which("mv")} "{venv}" "{venv.parent}/aside"\n'
+        f'    ln -s "{real}" "{venv}"\nfi\n',
+    )
+    r = _install(box)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert f"Remove the link {venv}, then run this again." in r.stderr
+    assert "Nothing was changed." not in r.stderr
+    assert not (box.tmp / "old-pip-ran").exists()
+
+
+@_needs_root
+@pytest.mark.parametrize("foreign", ["the link", "a file behind it"])
+def test_a_venv_link_is_followed_only_while_all_of_it_is_roots(box, foreign):
+    _installable(box)
+    real = box.tmp / "real"
+    real.mkdir()
+    venv = _linked_venv(box, "venv", real)
+    (venv / "bin").mkdir(parents=True)
+    _stub(venv / "bin/pip", f'echo "$*" >> "{box.tmp}/old-pip-ran"\n')
+    link = box.root / _VENV
+    os.lchown(link if foreign == "the link" else venv / "bin/pip", _ACCOUNT, _ACCOUNT)
+    r = _install(box)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "Nothing was changed." in r.stderr
+    assert link.is_symlink() and not (box.tmp / "old-pip-ran").exists()
+
+
+@pytest.mark.parametrize("leftover", [False, True], ids=["", "leftover"])
+def test_a_dry_run_says_the_venv_is_built_again(box, leftover):
+    venv = _old_venv(box)
+    box.nothing_is_roots()
+    if leftover:
+        venv.rename(box.root / _OLD)
+    before = box.snapshot()
+    r = _install(box, "--dry-run")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert box.snapshot() == before
+    assert not (box.tmp / "old-pip-ran").exists()
+    assert _AGAIN in r.stdout
+    assert f"DRY-RUN: mv -T -- {venv} {box.root / _OLD}\n" in r.stdout
+    assert f"DRY-RUN: python3 -I -m venv {venv}\n" in r.stdout
+    assert "Reusing" not in r.stdout
+    assert "old 'lynceus' distribution" not in r.stdout
+    assert (f"A real run first puts {box.root / _OLD} back" in r.stdout) is leftover
+
+
+@_needs_root
+@pytest.mark.parametrize("linked", [False, True], ids=["", "linked prefix"])
+@pytest.mark.parametrize("closed", ["lib", ""], ids=["a folder inside", "the venv"])
+def test_a_dry_run_that_cannot_see_all_of_the_venv_says_so(open_box, closed, linked):
+    box = open_box
+    prefix = box.root / "opt/lynceus"
+    if linked:
+        (box.tmp / "real").mkdir()
+        prefix.symlink_to(box.tmp / "real")
+    box.file(f"{_VENV}/bin/pip").chmod(0o755)
+    folder = box.root / _VENV / closed
+    folder.mkdir(exist_ok=True)
+    box.user(uid=65534)
+    folder.chmod(0o700)
+    r = _as_outsider(box)("--system", "--dry-run", script=box.install_sh)
+    assert r.returncode == 0, r.stdout + r.stderr
+    if linked:
+        assert f"Cannot see all of what {prefix} points to." in r.stdout
+    else:
+        assert "A real run builds a new venv if something in it is not root's alone." in r.stdout
+
+
+def test_a_user_install_reuses_its_venv_whoever_owns_it(box):
+    _installable(box).user(uid=1000)
+    box.nothing_is_roots()
+    pip = box.tmp / "home/.local/share/lynceus/.venv/bin/pip"
+    pip.parent.mkdir(parents=True)
+    _stub(pip, '[[ "$1" != show ]]\n')
+    r = box.run("--user", script=box.install_sh)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Reusing existing venv" in r.stdout
+
+
+@pytest.mark.parametrize("dry", [[], ["--dry-run"]], ids=["", "dry"])
+@pytest.mark.parametrize("purge", [[], ["--purge"]], ids=["", "purge"])
+def test_uninstall_removes_what_a_stopped_update_left(box, purge, dry):
+    box.install()
+    box.file(f"{_OLD}/bin/pip")
+    box.file(f"{_TRASH}/bin/pip")
+    r = box.run(*purge, *dry)
+    assert r.returncode == 0, r.stdout + r.stderr
+    for left in (_VENV, _OLD, _TRASH):
+        assert box.exists(left) is bool(dry), left
+    assert "it is not empty" not in r.stdout
+    if purge and not dry:
+        assert not box.exists("opt/lynceus")
+
+
+# ---- what the account could still do to the new venv -----------------------
+
+
+def _default_acl(folder: Path, name: str = "system.posix_acl_default") -> None:
+    """As ``setfacl -d -m u:<account>:rwx``, packed as the kernel keeps it."""
+    nobody = 0xFFFFFFFF
+    entries = [(0x01, 7, nobody), (0x02, 7, _ACCOUNT), (0x04, 5, nobody),
+               (0x10, 7, nobody), (0x20, 5, nobody)]
+    value = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *e) for e in entries)
+    try:
+        os.setxattr(folder, name, value)
+    except OSError as error:
+        if error.errno != errno.ENOTSUP:
+            raise
+        pytest.skip("this filesystem takes no ACLs")
+
+
+def _acls(path: Path) -> list[str]:
+    return [name for name in os.listxattr(path) if name.startswith("system.posix_acl")]
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["", "linked prefix"])
+def test_the_prefix_loses_its_default_acl_before_the_venv_is_built(box, linked):
+    prefix = box.root / "opt/lynceus"
+    if linked:
+        (box.tmp / "real").mkdir()
+        prefix.symlink_to(box.tmp / "real")
+        _installable(box)
+    else:
+        _old_venv(box)
+        box.nothing_is_roots()
+    _default_acl(prefix)
+    r = _install(box)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not _acls(prefix)
+    venv = prefix / ".venv"
+    assert (venv / "built").read_text() == "new\n"
+    for path in (venv, *venv.rglob("*")):
+        if not path.is_symlink():
+            assert not _acls(path), path
+            assert not path.stat().st_mode & 0o022, path
+
+
+def test_a_dry_run_leaves_the_default_acl_and_says_so(box):
+    venv = _old_venv(box)
+    box.nothing_is_roots()
+    _default_acl(venv.parent)
+    stub = box.bin / "python3"
+    stub.write_text(stub.read_text().replace("\n", f'\necho "python3 $*" >> "{box.calls}"\n', 1))
+    r = _install(box, "--dry-run")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"A real run removes ACLs of {venv.parent} that could let" in r.stdout
+    assert _acls(venv.parent)
+    assert not [call for call in box.called() if "removexattr" in call]
+
+
+def test_a_default_acl_that_cannot_be_removed_stops_the_run(box):
+    venv = _old_venv(box)
+    box.nothing_is_roots()
+    before = _tree(venv)
+    # The real code, pointed at a path that is not there.
+    _python(box, "", f'[[ "$3" != *removexattr* ]] || '
+                     f'exec "{sys.executable}" -I -c "$3" "{box.tmp}/gone" "${{@:5}}"\n')
+    r = _install(box)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert f"Could not remove the ACLs of {venv.parent}" in r.stderr
+    assert _tree(venv) == before and not box.exists(_OLD)
+
+
+@_needs_root
+def test_the_account_cannot_write_into_the_new_venv(open_box):
+    box = open_box
+    venv = _old_venv(box)
+    _real_chown(box)
+    _give(venv.parent)
+    _default_acl(venv.parent)
+
+    def account_writes(path: Path) -> bool:
+        return subprocess.run(
+            [shutil.which("touch"), str(path)], user=_ACCOUNT, group=_ACCOUNT,
+            extra_groups=[], capture_output=True,
+        ).returncode == 0
+
+    probe = venv.parent / "probe"
+    probe.mkdir()
+    assert account_writes(probe / "x")  # the ACL does give it write access
+    shutil.rmtree(probe)
+    _assert_rebuilt(box, _install(box))
+    made = [venv, *(p for p in venv.rglob("*") if not p.is_symlink())]
+    assert venv / "built" in made
+    for path in made:
+        assert not account_writes(path / "planted" if path.is_dir() else path), path
+
+
+def test_python_files_where_it_is_started_are_not_run(box):
+    _installable(box)
+    # The real python for both checks before the install, -I or not.
+    _stub(
+        box.bin / "python3",
+        '[[ "$1" != -c && "$2" != -c && "${@: -1}" != --help ]] '
+        f'|| exec "{sys.executable}" "$@"\n'
+        'mkdir -p "${@: -1}/bin"\n'
+        'printf \'#!/usr/bin/env bash\\nexec "%s" "%s" "$@"\\n\' '
+        f'"{sys.executable}" "{box.tmp}/pip.py" > "${{@: -1}}/bin/pip"\n'
+        'chmod 0755 "${@: -1}/bin/pip"\n',
+    )
+    planted, ran = box.tmp / "planted", box.tmp / "planted-ran"
+    planted.mkdir()
+    for name in ("venv.py", "runpy.py", "sitecustomize.py"):
+        (planted / name).write_text(f"open({str(ran)!r}, 'a').write({name!r})\n")
+    # As a real pip: a python script, started without -I.
+    (box.tmp / "pip.py").write_text("import sys; sys.exit('show' in sys.argv)\n")
+    r = _install(box, cwd=planted, env_extra={"PYTHONPATH": str(planted)})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (box.root / _VENV / "bin/pip").exists()
+    assert not ran.exists(), ran.read_text()
+
+
+@pytest.mark.parametrize("mode", [0o664, 0o646], ids=oct)
+def test_a_venv_others_may_write_to_is_built_again(box, mode):
+    venv = _old_venv(box)
+    (venv / "lib/by-hand.py").chmod(mode)
+    _assert_rebuilt(box, _install(box))
+
+
+@pytest.mark.parametrize("mode", [0o2775, 0o757], ids=oct)
+def test_a_linked_prefix_others_may_write_to_stops_the_run(box, mode):
+    _installable(box)
+    real = box.tmp / "real"
+    real.mkdir()
+    venv = _linked_venv(box, "prefix", real)
+    venv.mkdir()
+    real.chmod(mode)
+    before = box.snapshot()
+    r = _install(box)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "not all of it is root's alone" in r.stderr
+    assert box.snapshot() == before
+
+
+@_needs_root
+def test_a_linked_prefix_whose_folder_alone_is_the_accounts_stops_the_run(box):
+    _installable(box)
+    real = box.tmp / "real"
+    real.mkdir()
+    venv = _linked_venv(box, "prefix", real)
+    venv.mkdir()
+    os.chown(real, _ACCOUNT, _ACCOUNT)
+    before = box.snapshot()
+    r = _install(box)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert f"Remove the link {box.root / 'opt/lynceus'}, then run this again." in r.stderr
+    assert box.snapshot() == before
+
+
+# ---- a removal that fails, and the order of the last steps ------------------
+
+_STOP_ALL = "Stop the lynceus services and every other program of the lynceus account"
+
+
+@pytest.mark.parametrize("where", ["left over", "putting back", "at the end"])
+def test_an_old_venv_that_cannot_be_removed_stops_with_what_to_do(box, where):
+    venv = _old_venv(box)
+    box.nothing_is_roots()
+    if where == "left over":
+        box.file(f"{_TRASH}/left")
+        box.fail_on("rm", _TRASH)
+    elif where == "putting back":
+        venv.rename(box.root / _OLD)
+        box.file(f"{_VENV}/unfinished")
+        box.fail_on("rm", _VENV)
+    else:
+        box.fail_on("rm", _TRASH)
+    r = _install(box)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert _STOP_ALL in r.stderr
+    assert "install complete" not in r.stdout
+    if where == "putting back":
+        assert box.exists(_OLD)
+    if where == "at the end":
+        assert _BACK not in r.stderr
+        assert box.exists(_TRASH) and not (venv / "lib/by-hand.py").exists()
+
+
+def _logged(box, name: str, first: str = "") -> None:
+    """A ``name`` that notes the call, runs ``first`` and then the real one."""
+    _stub(
+        box.bin / name,
+        f'echo "{name} $*" >> "{box.calls}"\n{first}\nexec {shutil.which(name)} "$@"\n',
+    )
+
+
+def test_the_new_venv_is_on_disk_before_the_old_one_is_given_up(box):
+    venv = _old_venv(box)
+    box.nothing_is_roots()
+    _logged(box, "mv")
+    _assert_rebuilt(box, _install(box))
+    calls = box.called()
+    old, trash = box.root / _OLD, box.root / _TRASH
+    assert calls.index("sync") < calls.index(f"mv -T -- {old} {trash}")
+    # chown -R must not make an old venv look like root's.
+    assert calls.index(f"mv -T -- {old} {trash}") < calls.index(f"chown -R root:root {venv.parent}")
+
+
+def test_a_dry_run_lists_the_sync(box):
+    _old_venv(box)
+    box.nothing_is_roots()
+    r = _install(box, "--dry-run")
+    assert "DRY-RUN: sync\nDRY-RUN: mv -T -- " in r.stdout, r.stdout
+
+
+def test_a_kill_while_the_old_venv_is_deleted_keeps_the_new_one(box):
+    venv = _old_venv(box)
+    script = box.install_sh.read_text()
+    box.nothing_is_roots()
+    _stub(
+        box.bin / "rm",
+        f'[[ "${{!#}}" != "{box.root / _TRASH}" ]] || {{ kill -KILL "$PPID"; exit 1; }}\n'
+        f'exec {shutil.which("rm")} "$@"\n',
+    )
+    assert _install(box).returncode != 0
+    assert box.exists(_TRASH) and not (venv / "lib/by-hand.py").exists()
+    box.install_sh.write_text(script)  # the new venv is root's
+    box.fail_on()
+    r = _install(box)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"Reusing existing venv at {venv}" in r.stdout
+    assert not (venv / "lib/by-hand.py").exists()
+    assert not box.exists(_TRASH) and not box.exists(_OLD)
+
+
+def test_a_second_signal_does_not_stop_the_old_venv_going_back(box):
+    failed = box.tmp / "pip-failed"
+    venv = _old_venv(box, f'[[ "$1" != install ]] || {{ : > "{failed}"; exit 1; }}')
+    box.nothing_is_roots()
+    before = _tree(venv)
+    for name in ("rm", "mv"):
+        _logged(box, name, f'[[ ! -e "{failed}" ]] || kill -TERM "$PPID"')
+    r = _install(box)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert _BACK in r.stderr
+    assert _tree(venv) == before and not box.exists(_OLD)
+
+
+def test_a_link_planted_at_the_old_venv_name_is_removed_not_followed(box):
+    venv = _old_venv(box)
+    outside = box.tmp / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("keep")
+    (box.root / _OLD).symlink_to(outside)
+    r = _install(box)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not box.exists(_OLD)
+    assert (outside / "keep").read_text() == "keep"
+    assert not venv.is_symlink() and (venv / "lib/by-hand.py").exists()
+
+
+# ---- mounts, modes and ACLs the account may have left ------------------------
+
+
+def _mount(box, at: str, user_id: int = 1000, kind: str = "fuse.bindfs") -> None:
+    box.file(
+        "proc/self/mountinfo",
+        "29 1 259:2 / / rw,relatime shared:1 - ext4 /dev/x rw,user_id=1000\n"
+        f"99 29 0:71 / {at} rw,nosuid,nodev shared:9 - {kind} bindfs "
+        f"rw,user_id={user_id},group_id=1000,allow_other\n",
+    )
+
+
+@pytest.mark.parametrize("dry", [[], ["--dry-run"]], ids=["", "dry"])
+@pytest.mark.parametrize("at", ["", "/.venv", "/.venv/lib"], ids=["prefix", "venv", "inside"])
+def test_another_accounts_mount_stops_the_run(box, at, dry):
+    venv = _old_venv(box)
+    _mount(box, f"{venv.parent}{at}")
+    before = box.snapshot()
+    r = _install(box, *dry)
+    assert r.returncode == (0 if dry else 1), r.stdout + r.stderr
+    assert f"sudo umount {venv.parent}{at}" in (r.stdout if dry else r.stderr)
+    assert box.snapshot() == before
+    assert not box.called() and not (box.tmp / "old-pip-ran").exists()
+
+
+def test_another_accounts_mount_behind_a_link_stops_the_run(box):
+    _installable(box)
+    real = box.tmp / "a folder"
+    real.mkdir()
+    _linked_venv(box, "venv", real).mkdir()
+    _mount(box, str(real / "venv/lib").replace(" ", r"\040"))
+    r = _install(box)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "sudo umount " in r.stderr and "lib" in r.stderr
+
+
+def test_a_mount_made_after_the_first_look_stops_the_run(box):
+    """The account owns the old venv until it is moved, so it can mount there."""
+    venv = _old_venv(box)
+    _mount(box, str(venv))
+    info = box.root / "proc/self/mountinfo"
+    info.rename(box.tmp / "later")
+    _stub(
+        box.bin / "find",
+        f'[[ "$2" != "{venv}" ]] || cp "{box.tmp}/later" "{info}"\n'
+        f'exec {shutil.which("find")} "$@"\n',
+    )
+    r = _install(box)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert f"sudo umount {venv}" in r.stderr
+    assert not (box.tmp / "old-pip-ran").exists()
+
+
+@pytest.mark.parametrize("other", ["root's", "a neighbour", "not fuse"])
+def test_other_mounts_do_not_stop_the_run(box, other):
+    venv = _old_venv(box)
+    if other == "root's":
+        _mount(box, str(venv), user_id=0)
+    elif other == "a neighbour":
+        _mount(box, f"{venv.parent}-other")
+    else:
+        _mount(box, str(venv), kind="ext4")
+    r = _install(box)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["", "pip fails"])
+@pytest.mark.parametrize("mode", [0o700, 0o750, 0o777], ids=oct)
+def test_the_service_account_can_enter_the_prefix(box, mode, fails):
+    venv = _old_venv(box, '[[ "$1" != install ]] || exit 1' if fails else "")
+    box.nothing_is_roots()
+    venv.parent.chmod(mode)
+    r = _install(box)
+    assert r.returncode == int(fails), r.stdout + r.stderr
+    assert stat.S_IMODE(venv.parent.stat().st_mode) == 0o755
+
+
+def test_the_prefix_loses_its_access_acl(box):
+    venv = _old_venv(box)
+    box.nothing_is_roots()
+    _default_acl(venv.parent, "system.posix_acl_access")
+    assert _acls(venv.parent)
+    _assert_rebuilt(box, _install(box))
+    assert not _acls(venv.parent)
+    assert stat.S_IMODE(venv.parent.stat().st_mode) == 0o755
+
+
+def test_a_python_that_makes_group_writable_files_does_not_rebuild_each_time(box):
+    _installable(box)
+    _python(
+        box,
+        'printf \'#!/usr/bin/env bash\\n[[ "$1" != show ]]\\n\' > "$venv/bin/pip"\n'
+        'chmod 0755 "$venv/bin/pip"\necho x > "$venv/bin/activate"\n'
+        'chmod 0664 "$venv/bin/activate"\n',
+    )
+    assert _install(box).returncode == 0
+    r = _install(box)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Reusing existing venv" in r.stdout
+
+
+@pytest.mark.parametrize("linked", ["", "venv", "prefix"])
+def test_a_venv_that_cannot_be_looked_through_is_not_trusted(box, linked):
+    if linked:
+        _installable(box)
+        (box.tmp / "real").mkdir()
+        _linked_venv(box, linked, box.tmp / "real").mkdir()
+    else:
+        _old_venv(box)
+    _stub(box.bin / "find", "exit 1\n")
+    r = _install(box)
+    if linked:
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert "Nothing was changed." in r.stderr
+    else:
+        _assert_rebuilt(box, r)

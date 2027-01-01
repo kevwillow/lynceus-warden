@@ -42,10 +42,10 @@ fi
 set -euo pipefail
 # A start file named by BASH_ENV may have changed it.
 IFS=$' \t\n'
-# Inherited, these would change where cd goes, how deep functions may call and,
-# from BASHOPTS, whether == ignores case. Every variable read here is set here
+# Inherited, these would change where cd goes, how deep functions may call, where
+# python3 and pip look for code and, from BASHOPTS, whether == ignores case. Every variable read here is set here
 # first, except HOME and PATH, which are the caller's.
-unset CDPATH FUNCNEST
+unset CDPATH FUNCNEST PYTHONPATH PYTHONHOME
 shopt -u nocasematch
 
 # $0, not BASH_SOURCE: a BASH_SOURCE in the environment replaces bash's own.
@@ -68,6 +68,15 @@ USER_DATA_DIR="$HOME/.local/share/lynceus"
 USER_STATE_DIR="$HOME/.local/state/lynceus"
 SYSTEM_PREFIX="/opt/lynceus"
 SYSTEM_VENV="$SYSTEM_PREFIX/.venv"
+# While a new venv is built the old one is kept here. It is renamed to the
+# second name, then deleted, once the new one is finished. Names nobody would
+# pick for a copy of their own: a run takes what is at the first one back.
+SYSTEM_VENV_OLD="$SYSTEM_PREFIX/.venv.being-replaced"
+SYSTEM_VENV_TRASH="$SYSTEM_PREFIX/.venv.replaced"
+# The account that must own all of a --system venv, and alone may write it.
+ROOT_UID=0
+# 1 once install_system has decided not to reuse the venv.
+REBUILD=0
 SYSTEM_BIN_DIR="/usr/local/bin"
 # One install or uninstall at a time. Neither file is in a folder --purge
 # removes, and both are readable by their owner only.
@@ -278,9 +287,9 @@ require_python() {
         err "Python 3 not found on PATH. Install python3 (>=3.11) and re-run."
         exit 1
     fi
-    if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'; then
+    if ! python3 -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'; then
         local v
-        v="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+        v="$(python3 -I -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
         err "Python >= 3.11 required (found $v)."
         exit 1
     fi
@@ -291,7 +300,7 @@ require_venv_module() {
     # module; it lives in a separate apt package. Detect that here so
     # we fail fast with an actionable hint instead of crashing midway
     # through the install.
-    if ! python3 -m venv --help >/dev/null 2>&1; then
+    if ! python3 -I -m venv --help >/dev/null 2>&1; then
         err "python3-venv is required. On Debian/Ubuntu/Kali: sudo apt install python3-venv. Aborting."
         exit 1
     fi
@@ -471,6 +480,248 @@ note_unseen() {
     done
 }
 
+# What find calls not root's alone: another account owns it, or the group or
+# everyone may write it. Write access for one more account (an ACL) shows as
+# group write. A link's own mode means nothing. Call it in a $( ).
+not_roots_alone() {
+    exec find -H "$@" \( ! -user "$ROOT_UID" -o ! -type l \( -perm -020 -o -perm -002 \) \) -print -quit 2>/dev/null
+}
+
+# 0 if $1, or anything in it, is not root's alone, 1 if all of it is, and 2 if
+# none was found but not all of it could be looked at. A link at $1 is
+# followed, links inside it are not.
+not_roots() {
+    local found status=0
+    found="$(not_roots_alone "$1")" || status=$?
+    [[ -z "$found" ]] || return 0
+    [[ "$status" -eq 0 ]] || return 2
+    return 1
+}
+
+# True if the link or folder $1 itself is not root's. A link is not followed.
+owned_by_another() {
+    [[ -n "$(exec find "$1" -maxdepth 0 ! -user "$ROOT_UID" 2>/dev/null)" ]]
+}
+
+# Sets status to 3, which stops the run, if $1, reached through the link $2, is
+# not root's alone.
+check_behind() {
+    status=0
+    not_roots "$1" || status=$?
+    if [[ "$status" -eq 0 ]]; then
+        status=3
+    elif [[ "$status" -eq 2 ]]; then
+        if [[ "$DRY_RUN" -eq 1 ]]; then
+            log "Cannot see all of what $2 points to. A real run stops if something there is not root's alone."
+        else
+            status=3
+        fi
+    fi
+}
+
+# A FUSE mount can show its files as root's while another account decides what is
+# in them. Root makes none here with a user_id= other than 0.
+# kiss: a look, not a lock. Only with user_allow_other in /etc/fuse.conf (off by
+# default) can another account show root anything, and then mounts that come and
+# go at the right moments could still get past this.
+check_mounts() {
+    local path top at rest why tops=("$SYSTEM_PREFIX")
+    for path in "$SYSTEM_PREFIX" "$SYSTEM_VENV"; do
+        if top="$(exec readlink -f -- "$path" 2>/dev/null)"; then
+            tops+=("$top")
+        fi
+    done
+    [[ -r /proc/self/mountinfo ]] || return 0
+    while read -r _ _ _ _ at rest; do
+        [[ "$rest" =~ \ -\ fuse.*[\ ,]user_id=[1-9] ]] || continue
+        printf -v at '%b' "$at"  # a space is \040 there
+        for top in "${tops[@]}"; do
+            [[ "$at" == "$top" || "$at" == "$top"/* ]] || continue
+            why="Another account has mounted something at $(quoted "$at"), so what is there cannot be trusted. Unmount it (sudo umount $(quoted "$at")), then run this again."
+            if [[ "$DRY_RUN" -eq 1 ]]; then
+                log "$why A real run stops here."
+                exit 0
+            fi
+            err "$why"
+            exit 1
+        done
+    done < /proc/self/mountinfo
+}
+
+# A link at /opt/lynceus or at the venv is used as before only while all that is
+# behind it is root's alone. Otherwise nothing is run or moved through it: the
+# run stops here, a dry run too. $1 is the last thing a real run says.
+check_system_links() {
+    local link="" status=0
+    prefix_unseen && return 0  # only a dry run, which says so later
+    if [[ -L "$SYSTEM_VENV" ]]; then
+        link="$SYSTEM_VENV"
+        if owned_by_another "$link"; then
+            status=3
+        else
+            check_behind "$link" "$link"
+        fi
+    fi
+    # /opt is root's, so nobody else can have made a link at the prefix. The
+    # folder behind it must be root's alone, or an account could swap the venv.
+    if [[ "$status" -ne 3 && -L "$SYSTEM_PREFIX" ]]; then
+        link="$SYSTEM_PREFIX"
+        if [[ -n "$(not_roots_alone "$link" -maxdepth 0)" ]]; then
+            status=3
+        elif [[ -e "$SYSTEM_VENV" ]]; then
+            check_behind "$SYSTEM_VENV" "$link"
+        fi
+    fi
+    [[ "$status" -eq 3 ]] || return 0
+    local target why
+    target="$(exec readlink -- "$link")" || target="?"
+    why="$link is a link to $(quoted "$target"), and not all of it is root's alone (another account owns or can write to some of it), so nothing there is run or moved. Remove the link $link, then run this again."
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        # The rest of the plan would not happen.
+        log "$why A real run stops here."
+        exit 0
+    fi
+    err "$why"
+    err "$1"
+    exit 1
+}
+
+# chown and chmod leave ACLs. A default one would give an account write access to
+# everything made in the folder from here on. An access one is only switched off,
+# and the next setfacl would switch it on again. A folder behind a link passed
+# check_system_links, so what it has stays, except for the default one.
+drop_acls() {
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        log "A real run removes ACLs of $1 that could let another account write there, if it has any."
+        return 0
+    fi
+    local names=(system.posix_acl_default)
+    [[ -L "$1" ]] || names+=(system.posix_acl_access)
+    # Neither "there is none" nor "no ACLs on this filesystem" is an error.
+    if ! python3 -I -c 'import errno, os, sys
+for name in sys.argv[2:]:
+    try:
+        os.removexattr(sys.argv[1], name)
+    except OSError as e:
+        if e.errno not in (errno.ENODATA, errno.ENOTSUP):
+            sys.exit(str(e))' "$1" "${names[@]}"; then
+        err "Could not remove the ACLs of $1, so another account could write there. Nothing was installed."
+        exit 1
+    fi
+}
+
+# For a venv, or what is left of one, that the lynceus account may still be
+# writing in, which can make rm fail.
+remove_or_stop() {
+    run rm -rf --one-file-system -- "$1" && return 0
+    err "Could not remove all of $1. Stop the lynceus services and every other program of the lynceus account, then run this again."
+    exit 1
+}
+
+# While $SYSTEM_VENV_OLD is there, what is at $SYSTEM_VENV was not finished.
+put_old_venv_back() {
+    run rm -rf --one-file-system -- "$SYSTEM_VENV" \
+        && run mv -T -- "$SYSTEM_VENV_OLD" "$SYSTEM_VENV"
+}
+
+# The EXIT trap while a new venv is built. The old one goes back with the owners
+# it had, so the next run still sees that it is not root's and builds again.
+rebuild_stopped() {
+    local status=$?
+    trap '' HUP INT TERM PIPE  # a second signal must not stop this
+    set +e
+    if [[ -e "$SYSTEM_VENV_OLD" ]]; then
+        if put_old_venv_back; then
+            err "The update did not finish. The old venv is back at $SYSTEM_VENV. An account other than root could write to it, so do not run a lynceus command with sudo until an update has finished."
+        else
+            err "The update did not finish, and the old venv could not be put back. It is at $SYSTEM_VENV_OLD. Run this again."
+        fi
+    fi
+    exit "$status"
+}
+
+# Releases up to 1.5.1 gave /opt/lynceus to the service account. Nothing in a
+# venv that is not all root's alone is run: it is moved aside and a new one is
+# built at the same path, as a venv cannot be moved once it is built.
+prepare_system_venv() {
+    local venv="$SYSTEM_VENV" status=0
+    if prefix_unseen; then  # only a dry run
+        log "Cannot see inside $SYSTEM_PREFIX. A real run builds a new venv if something in $venv is not root's alone."
+        return 0
+    fi
+    # First the prefix itself, so that nothing in it can be swapped from here
+    # on. /opt is root's, so the prefix cannot become a link after this check.
+    if [[ ! -L "$SYSTEM_PREFIX" ]]; then
+        run chown root:root "$SYSTEM_PREFIX"
+        run chmod go-w "$SYSTEM_PREFIX"
+    fi
+    # Again, as its account could still make a link there until now. In a dry
+    # run nothing has changed since the first time.
+    if [[ "$DRY_RUN" -eq 0 ]]; then
+        check_system_links "Nothing was installed."
+        check_mounts
+    fi
+    # After the check, so a folder behind a link is only changed if it passed.
+    drop_acls "$SYSTEM_PREFIX"
+    # The service account has to get in. It owned the folder before, so the
+    # folder may have a mode that lets only its owner in.
+    if [[ ! -L "$SYSTEM_PREFIX" ]]; then
+        run chmod 0755 "$SYSTEM_PREFIX"
+    fi
+    # Left by a run that was killed. We never make a link at the old name.
+    if [[ -e "$SYSTEM_VENV_TRASH" || -L "$SYSTEM_VENV_TRASH" ]]; then
+        remove_or_stop "$SYSTEM_VENV_TRASH"
+    fi
+    if [[ -L "$SYSTEM_VENV_OLD" ]]; then
+        run rm -f -- "$SYSTEM_VENV_OLD"
+    elif [[ -e "$SYSTEM_VENV_OLD" ]]; then
+        if [[ "$DRY_RUN" -eq 1 ]]; then
+            log "A real run first puts $SYSTEM_VENV_OLD back, left by a run that was stopped."
+            venv="$SYSTEM_VENV_OLD"
+        else
+            log "Putting back $SYSTEM_VENV_OLD, left by a run that was stopped."
+        fi
+        remove_or_stop "$SYSTEM_VENV"
+        run mv -T -- "$SYSTEM_VENV_OLD" "$SYSTEM_VENV"
+    fi
+    # check_system_links has seen to a link.
+    [[ -e "$venv" && ! -L "$venv" ]] || return 0
+    not_roots "$venv" || status=$?
+    if [[ "$status" -eq 1 ]]; then
+        check_mounts  # again, one made since would look like root's
+        return 0
+    fi
+    # A real run that cannot look at all of it builds again too.
+    if [[ "$DRY_RUN" -eq 1 && "$status" -eq 2 ]]; then
+        log "Cannot see all of $venv. A real run builds a new venv if something in it is not root's alone."
+        return 0
+    fi
+    REBUILD=1
+    log "Not all of $SYSTEM_VENV is root's alone (another account owns or can write to some of it), so nothing in it is run and a new venv is built. Modules you added to it by hand have to be installed again."
+    if [[ "$DRY_RUN" -eq 0 ]]; then
+        trap rebuild_stopped EXIT
+        trap 'exit 129' HUP
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        trap 'exit 141' PIPE
+    fi
+    if ! run mv -T -- "$SYSTEM_VENV" "$SYSTEM_VENV_OLD"; then
+        err "Could not move $SYSTEM_VENV aside. Nothing in it was run."
+        exit 1
+    fi
+}
+
+# The new venv is finished. One rename marks that, then the old one is deleted.
+drop_old_venv() {
+    [[ "$REBUILD" -eq 1 ]] || return 0
+    # The rename must not reach the disk before the new venv does: after a power
+    # cut the next run would keep a half-written venv and delete the old one.
+    run sync
+    run mv -T -- "$SYSTEM_VENV_OLD" "$SYSTEM_VENV_TRASH"
+    trap - EXIT HUP INT TERM PIPE
+    remove_or_stop "$SYSTEM_VENV_TRASH"
+}
+
 create_or_update_venv() {
     local venv="$1"
     # editable=1 installs `pip install -e` (an __editable__*.pth pointing
@@ -487,16 +738,20 @@ create_or_update_venv() {
         top="$HOME"
     fi
     # Only a dry run guesses. A real run does what it finds.
-    if [[ "$DRY_RUN" -eq 1 ]] && { cannot_reach "${venv%/*/*}" || cannot_see_into "${venv%/*}" \
+    if [[ "$REBUILD" -eq 1 ]]; then
+        # A dry run moved nothing, so do not look at what is still there.
+        log "Creating venv at $venv"
+        run python3 -I -m venv "$venv"
+    elif [[ "$DRY_RUN" -eq 1 ]] && { cannot_reach "${venv%/*/*}" || cannot_see_into "${venv%/*}" \
        || cannot_see_into "$venv" || cannot_see_into "$venv/bin"; }; then
         log "Cannot see inside $venv or a folder above it. A real run reuses a venv that is there if it has bin/pip, and removes an old 'lynceus' distribution from it. Otherwise it rebuilds the venv:"
-        run python3 -m venv "$venv"
+        run python3 -I -m venv "$venv"
     elif [[ -d "$venv" && -x "$venv/bin/pip" ]]; then
         log "Reusing existing venv at $venv"
     elif [[ "$DRY_RUN" -eq 1 && ( -L "$venv/bin/pip" || ( -e "$venv/bin/pip" && ! -O "$venv/bin/pip" ) ) ]]; then
         # There, but not for this account to run. Root may well be able to.
         log "Cannot tell whether $venv/bin/pip can be run. A real run reuses a venv that has it, and otherwise rebuilds it."
-        run python3 -m venv "$venv"
+        run python3 -I -m venv "$venv"
     elif [[ -d "$venv" ]] && link_on_the_way "$venv" "$top" \
          && [[ -e "$venv/bin" || -e "$venv/lib" || -e "$venv/pyvenv.cfg" ]]; then
         local why="$venv has no bin/pip and is reached through a link, so nothing in it is removed. Remove the folder $venv by hand, then run this again."
@@ -513,10 +768,10 @@ create_or_update_venv() {
         for part in bin include lib lib64 pyvenv.cfg; do
             run rm -rf --one-file-system -- "$venv/$part"
         done
-        run python3 -m venv "$venv"
+        run python3 -I -m venv "$venv"
     else
         log "Creating venv at $venv"
-        run python3 -m venv "$venv"
+        run python3 -I -m venv "$venv"
     fi
     run "$venv/bin/pip" install --upgrade pip
     # The distribution was renamed lynceus -> lynceus-warden (the PyPI name).
@@ -525,7 +780,7 @@ create_or_update_venv() {
     # install under the old name goes first. Config and data are untouched.
     if [[ "$DRY_RUN" -eq 1 ]]; then
         # A dry run starts nothing from the venv, so it cannot ask.
-        if [[ -e "$venv/bin/pip" ]]; then
+        if [[ "$REBUILD" -eq 0 && -e "$venv/bin/pip" ]]; then
             log "A real run removes an old 'lynceus' distribution from this venv if there is one."
         fi
     elif [[ -x "$venv/bin/pip" ]] && "$venv/bin/pip" show -q lynceus >/dev/null 2>&1; then
@@ -725,7 +980,8 @@ remove_prefix_if_empty() {
     for entry in "$SYSTEM_PREFIX"/* "$SYSTEM_PREFIX"/.[!.]* "$SYSTEM_PREFIX"/..?*; do
         [[ -e "$entry" || -L "$entry" ]] || continue
         # A dry run removed nothing, so skip the venv the real run removes.
-        if [[ "$DRY_RUN" -eq 1 && "$entry" == "$SYSTEM_VENV" ]] \
+        if [[ "$DRY_RUN" -eq 1 && ( "$entry" == "$SYSTEM_VENV" \
+              || "$entry" == "$SYSTEM_VENV_OLD" || "$entry" == "$SYSTEM_VENV_TRASH" ) ]] \
            && [[ -L "$entry" || -d "$entry" ]]; then
             continue
         fi
@@ -893,21 +1149,30 @@ install_system() {
         log "Installing fresh."
     fi
 
+    check_mounts
+    check_system_links "Nothing was changed."
+
     if ! id -u lynceus >/dev/null 2>&1; then
         log "Creating system user 'lynceus'."
         run useradd --system --user-group --no-create-home --shell /usr/sbin/nologin lynceus
     fi
 
     run mkdir -p "$SYSTEM_PREFIX"
+    prepare_system_venv
     create_or_update_venv "$SYSTEM_VENV" 0  # non-editable: $HOME-independent
+    # Before the chown below, which must not make an old venv look like root's.
+    drop_old_venv
     # root:root, not the daemon user. root runs these entry points
     # (sudo lynceus-setup, lynceus-import-argus, lynceus-bootstrap-kismet via
     # the /usr/local/bin symlinks), so a lynceus-owned venv let the service
     # account rewrite code root executes. The units never write here:
     # ProtectSystem=strict, and /opt is not in ReadWritePaths. Explicit rather
-    # than implied so an update also repairs an install that an earlier
-    # release chowned to lynceus.
+    # than implied. This does not make an old lynceus-owned venv safe to use:
+    # prepare_system_venv has built a new one in its place by now.
     run chown -R root:root "$SYSTEM_PREFIX"
+    # Some builds of Python make files in a venv that the group may write. Left
+    # like that, the next update would not reuse it.
+    run chmod -R go-w "$SYSTEM_VENV"
 
     create_symlinks "$SYSTEM_VENV" "$SYSTEM_BIN_DIR"
 
@@ -1050,6 +1315,9 @@ uninstall_system() {
         log "Cannot see inside $SYSTEM_PREFIX. A real run removes $SYSTEM_VENV if it is there."
     else
         remove_tree "$SYSTEM_VENV"
+        # Left by an update that was stopped.
+        remove_tree "$SYSTEM_VENV_OLD"
+        remove_tree "$SYSTEM_VENV_TRASH"
     fi
 
     if [[ "$PURGE" -eq 1 ]]; then

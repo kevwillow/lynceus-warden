@@ -94,6 +94,20 @@ To update, get the new code and run the same command again. A
 `--system` update does not restart running services, so they keep the
 old code until you do. The installer prints the command.
 
+A `--system` update reuses the venv only when all of it is owned by root and
+no other account can write to it. An install made with 1.5.1 or older, and not
+updated since, left it to the `lynceus` account, so the installer builds a new
+one and does not run anything from the old one. Modules you added by hand have
+to be installed again. If the update does not finish, the old venv is put back
+and the services can still start. After a power cut the next run does that. Run
+the update again before you use a `lynceus-*` command with sudo.
+
+The installer also sets `/opt/lynceus` to mode 0755 and removes its ACLs,
+because they could let another account write there. If `/opt/lynceus` or the
+venv is a link to something another account owns or can write to, the installer
+stops and says which link to remove. It also stops at a FUSE mount that another
+account made in there.
+
 **Troubleshoot:**
 - `python3 -m venv` errors: `sudo apt install python3-venv` on
   Debian/Ubuntu/Kali. The installer surface lists the per-distro

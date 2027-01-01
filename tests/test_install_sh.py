@@ -221,7 +221,7 @@ def test_install_sh_user_with_sudo_dry_run_proceeds(tmp_path):
     out = r.stdout + r.stderr
     assert "Refusing to install --user under sudo" not in out
     # Dry-run still produces the user-scope plan.
-    assert "python3 -m venv" in out
+    assert "python3 -I -m venv" in out
     assert ".local/share/lynceus/.venv" in out
 
 
@@ -305,7 +305,7 @@ def test_install_sh_user_dry_run_prints_venv_and_pip_commands(tmp_path):
     assert r.returncode == 0, f"stderr:\n{r.stderr}\nstdout:\n{r.stdout}"
     out = r.stdout + r.stderr
     # Dry-run must reveal both the venv creation and a pip-in-venv install.
-    assert "python3 -m venv" in out
+    assert "python3 -I -m venv" in out
     assert "pip install" in out
     # PEP 668 compliance: install.sh must NOT bypass the system policy.
     assert "--break-system-packages" not in out
@@ -377,7 +377,7 @@ def test_install_sh_system_dry_run_mentions_venv_path():
     assert r.returncode == 0, f"stderr:\n{r.stderr}\nstdout:\n{r.stdout}"
     out = r.stdout + r.stderr
     assert "/opt/lynceus/.venv" in out
-    assert "python3 -m venv" in out
+    assert "python3 -I -m venv" in out
     assert "pip install" in out
     assert "--break-system-packages" not in out
     # Symlinks land in /usr/local/bin under --system.
@@ -485,9 +485,9 @@ def test_install_sh_aborts_when_python3_venv_unavailable(tmp_path):
     fake_python3.write_text(
         "#!/usr/bin/env bash\n"
         "# Stub python3: passes through to the real interpreter for everything\n"
-        "# except 'python3 -m venv ...', which exits non-zero to simulate a\n"
+        "# except 'python3 -I -m venv ...', which exits non-zero to simulate a\n"
         "# system that's missing the python3-venv apt package.\n"
-        'if [[ "${1:-}" == "-m" && "${2:-}" == "venv" ]]; then\n'
+        'if [[ "${1:-}" == "-I" && "${2:-}" == "-m" && "${3:-}" == "venv" ]]; then\n'
         "    echo 'Error: No module named venv' >&2\n"
         "    exit 1\n"
         "fi\n"
@@ -1038,6 +1038,10 @@ class _Sandbox:
                 # HOME, unless a test names another with roots_home().
                 assert text.count("\nROOT_HOME=~root\n") == 1
                 text = text.replace("\nROOT_HOME=~root\n", f"\nROOT_HOME={tmp_path}/home\n")
+                # A test can't make root's files without root, so the account
+                # that runs it stands in for root.
+                assert text.count("\nROOT_UID=0\n") == 1
+                text = text.replace("\nROOT_UID=0\n", f"\nROOT_UID={os.geteuid()}\n")
             # A path the rewrite missed would reach the real machine.
             assert not re.search(pattern, text)
             (repo / name).write_text(text)
@@ -1059,6 +1063,13 @@ class _Sandbox:
         old = f"\nROOT_HOME={self.tmp}/home\n"
         assert text.count(old) == 1
         self.install_sh.write_text(text.replace(old, f"\nROOT_HOME={path}\n"))
+
+    def nothing_is_roots(self) -> None:
+        """From here on every file looks like another account's to install.sh."""
+        text = self.install_sh.read_text()
+        old = f"\nROOT_UID={os.geteuid()}\n"
+        assert text.count(old) == 1
+        self.install_sh.write_text(text.replace(old, f"\nROOT_UID={os.geteuid() + 1}\n"))
 
     def systemctl(self, state: str = "inactive", failing: tuple[str, ...] = ()) -> None:
         """Every unit is in ``state``, and enabled when it is active."""
@@ -1172,6 +1183,15 @@ class _Sandbox:
             for p in self.tmp.rglob("*")
             if p not in logs and p.name != "lynceus-install.lock"
         )
+
+
+@pytest.fixture(autouse=True)
+def _usual_umask():
+    """Some machines have umask 002. Files made here would then be writable by
+    the group, and install.sh does not reuse such a venv."""
+    old = os.umask(0o022)
+    yield
+    os.umask(old)
 
 
 @pytest.fixture
