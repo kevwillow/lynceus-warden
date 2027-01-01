@@ -1745,8 +1745,7 @@ Already in place: `SECURITY.md`, Dependabot for pip and Actions, CodeQL, read-on
   even after an uninstall; removing it helps.
 - **`lynceus-setup --system` sets 0750 on the data folder over a stricter mode**, and leaves
   `/var/log/lynceus` at 0750 where `install.sh` leaves it 0755.
-- **An update keeps the modes `/opt/lynceus` and `/var/log/lynceus` got from the umask of an earlier
-  install.**
+- **An update keeps the mode `/var/log/lynceus` got from the umask of an earlier install.**
 
 ## Folders you may not open (2026-12-24)
 
@@ -1868,3 +1867,23 @@ reads the config, it takes a drop-in with `--db` in `ExecStart` and the folder i
   does not store the joined network, so the walk test cannot tell. Fix if home networks prove
   useful on a rig (the item above): store the last joined network per device, or drop the label
   for such devices.
+
+## Six small known problems (2027-01-01)
+
+- **`install.sh --uninstall --user` deletes commands named like ours in `~/.local/bin`**
+  without checking that they are our links. The system uninstall does check
+  (`remove_symlinks` against `remove_system_symlinks`).
+- **The download of Kismet's signing key has no limit on size or total time**, only 30 s per
+  read (`_download_kismet_gpg_key` in `cli/bootstrap_kismet.py`).
+- **A form can answer 403 although nothing is wrong**, because the form cookie ends 8 hours after
+  it was given and is not renewed (`CSRF_COOKIE_MAX_AGE` in `webui/csrf.py`). Reloading the page
+  helps.
+- **The web form for the allowlist cuts spaces off the start and end of a network name.** The
+  match is exact, so such a network can't be added there and keeps alerting (`allowlist_add`
+  in `webui/app.py`).
+- **On overlayfs, where the venv folder can't be renamed (it comes from a lower layer, such as a
+  container image), moving it aside is a copy**, and a signal or a full disk during it can leave
+  an incomplete old venv (`prepare_system_venv` in `install.sh`).
+- **The folders above the target of a link at `/opt/lynceus` or the venv are not checked**, nor
+  is a mount that holds the target. If another account owns one of them, it can swap the target
+  (`check_system_links` in `install.sh`).

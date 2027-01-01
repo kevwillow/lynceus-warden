@@ -34,9 +34,9 @@ Before you start, confirm:
   can still run Lynceus on the BT controller alone, but coverage
   will be narrow.
 - Network connectivity for the install steps that pull packages
-  (`install.sh` is offline; `lynceus-bootstrap-kismet` and
-  `lynceus-import-argus --from-github` are the network-using
-  helpers).
+  (`install.sh` contacts only the Python package index;
+  `lynceus-bootstrap-kismet` and `lynceus-import-argus
+  --from-github` are the other network-using helpers).
 - An ntfy broker decision: ntfy.sh (free, public), self-hosted
   ntfy, or skip notifications entirely. See
   [docs/NTFY_SETUP.md](NTFY_SETUP.md) for the trade-offs.
@@ -84,8 +84,8 @@ lynceus --version
 # lynceus 0.5.0 (or your target version)
 ```
 
-**Explanation:** `install.sh` is the offline install path.
-It does not call the network. It uses a dedicated venv to comply
+**Explanation:** `install.sh` contacts nothing but the Python
+package index. It uses a dedicated venv to comply
 with PEP 668 on Debian-family distros where the system Python is
 externally-managed. See `README.md` §Installation for the full
 flag set (`--dry-run`, `--uninstall`, `--purge`).
@@ -93,6 +93,23 @@ flag set (`--dry-run`, `--uninstall`, `--purge`).
 To update, get the new code and run the same command again. A
 `--system` update does not restart running services, so they keep the
 old code until you do. The installer prints the command.
+
+A `--system` update from 1.6.0 or older builds a new venv, once, and does not
+run anything from the old one, because up to 1.5.1 it belonged to the `lynceus`
+account. Later updates reuse the venv while all of it is owned by root and no
+other account can write to it. If the old venv had `bleak`, which the Bluetooth
+bridge needs, the new one gets it too. Other modules you added by hand have to
+be installed again. If the new venv can't be finished, the old one is put back
+and the services can still start. After a power cut the next run does that. Run
+the update again before you use a `lynceus-*` command with sudo.
+
+The installer also sets `/opt/lynceus` to mode 0755 and removes its ACLs,
+because they could let another account write there. Behind a link at
+`/opt/lynceus` the mode stays and only a default ACL is removed. If
+`/opt/lynceus` or the venv is a link to something another account owns or can
+write to, the installer stops and says which link to remove. A venv behind a
+link that passes this check is reused, also one from 1.6.0 or older. The
+installer also stops at a FUSE mount that another account made in there.
 
 **Troubleshoot:**
 - `python3 -m venv` errors: `sudo apt install python3-venv` on
@@ -154,10 +171,9 @@ sudo systemctl status kismet  # should be enabled (may not yet be running)
 
 **Explanation:** Lynceus does not capture directly. It polls
 Kismet over its REST API. Kismet handles the radio capture, channel
-hopping, and source attribution. `lynceus-bootstrap-kismet` is the
-ONE Lynceus CLI that touches the network during install (the
-`install.sh` invariant of "offline" is preserved by keeping the
-network-using helper as a separate, opt-in step).
+hopping, and source attribution. `lynceus-bootstrap-kismet` is a
+separate, opt-in step, so that `install.sh` contacts only the Python
+package index.
 
 ## 4. Start Kismet and create the API key
 

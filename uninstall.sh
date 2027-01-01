@@ -8,8 +8,8 @@
 # auto-detects the install scope by looking for the venv marker
 # directories and execs install.sh with the right flags.
 #
-# Like install.sh, this is intentionally self-contained and OFFLINE,
-# no network access of any kind.
+# This is intentionally self-contained and OFFLINE, no network access of
+# any kind.
 
 # Functions exported by the calling shell would stand in for the programs and
 # builtins used here, so all are dropped before anything else runs. In POSIX

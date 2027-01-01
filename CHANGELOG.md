@@ -45,6 +45,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A `--system` update from 1.6.0 or older builds a new venv, once**, because up
+  to 1.5.1 it belonged to the service account; later ones reuse it while only root
+  can write to it. `bleak` is installed again if the old one had it. Other modules
+  you added by hand have to be installed again.
+- `install.sh` no longer picks up Python files from the folder it is started in.
 - **One taken `argus_record_id` no longer stops a seed run.**
   `lynceus-seed-watchlist` skips that entry with a warning naming the row that
   has the id, saves the rest, and exits 1.

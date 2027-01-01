@@ -6,14 +6,14 @@ for the operator to launch the web UI, set the admin password, and
 generate an API key." Closes the "what do I do before running
 lynceus-setup?" gap for new operators.
 
-Contrast with ``install.sh``: install.sh is OFFLINE by design (its
-threat-model invariant — codified in its header comment). This script
+Contrast with ``install.sh``: there only pip uses the network, for
+packages from the Python package index. This script
 IS allowed network calls — it adds the Kismet apt repo, runs apt
 update, and installs the kismet package.
 
 Operator flow:
 
-  1. git clone + ./install.sh                (Lynceus, offline)
+  1. git clone + ./install.sh                (Lynceus)
   2. install Kismet (distro pkg manager, or `--install` on apt distros)
   3. sudo lynceus-bootstrap-kismet           (configure sources + group)
   4. open http://localhost:2501              (set password)
@@ -1354,10 +1354,9 @@ def _build_parser() -> argparse.ArgumentParser:
             "lynceus-setup picks up afterward. By default it assumes Kismet "
             "is already installed; pass --install to also install it via apt "
             "on Debian/Ubuntu/Kali. Idempotent: safe to re-run. Requires "
-            "root (apt, setcap, /etc/kismet ownership). install.sh remains "
-            "offline; this script is the one Lynceus CLI that uses the "
-            "network beyond lynceus-import-argus, and only when --install "
-            "is given."
+            "root (apt, setcap, /etc/kismet ownership). This is the "
+            "one Lynceus CLI that uses the network beyond "
+            "lynceus-import-argus, and only when --install is given."
         ),
     )
     p.add_argument(
